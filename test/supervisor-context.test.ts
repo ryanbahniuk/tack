@@ -151,3 +151,25 @@ test("personal guidance is last and omitted when missing", async () => {
 test("project guidance directs the supervisor to check current projects", () => {
   expect(context(true)).toContain("This list is as of session start. `list_projects` is always current; check it and sync from it when the human names a project not listed here.");
 });
+
+describe("supervisor context: per-call status line", () => {
+  const variants: [string, () => string][] = [
+    ["autoOpenPrs on", () => context(true)],
+    ["autoOpenPrs off", () => context(false)],
+    ["interactive session with an artifacts dir", () => {
+      buildSupervisorContext("ses_test", { projects: [], autoOpenPrs: false } as unknown as TackConfig, { artifactsDir: "/tmp/artifacts" });
+      return written;
+    }],
+  ];
+  for (const [name, build] of variants) {
+    test(`${name}: asks for one plain-language line naming targets before each tack-supervisor call or batch`, () => {
+      const reporting = build().split("## Reporting to the human")[1]!.split("\n## ")[0]!;
+      expect(reporting).toContain("Before each `tack-supervisor` tool call, or each batch of parallel calls, write ONE");
+      expect(reporting).toContain("project names, agent ids plus what they're working on, PR");
+      expect(reporting).toContain("\"Waiting on agent ag_123 (penny: refund endpoint) to finish.\"");
+      expect(reporting).toContain("Keep it to that one line.");
+      expect(reporting).toContain("Say what you're doing and on what, never how Tack works");
+      expect(reporting).not.toContain("Don't narrate normal operation");
+    });
+  }
+});

@@ -403,6 +403,9 @@ Adapter specifics, hidden behind the interface:
   runs keep the original no-write posture; Codex ignores the writable-dir options.
   The supervisor server also marks its read-only tools `readOnlyHint`, including
   `sync_projects`, whose only writes are Tack-owned snapshot worktrees.
+  Claude Code collapses runs of those calls into one line, so every tool also has a
+  human-readable `title`, and the supervisor context asks for one plain-language
+  status line (what, on which projects/agents/PRs) before each call or parallel batch.
 - **codex** (`src/runtimes/codex.ts`): `codex exec --json --skip-git-repo-check -m
   <id> -a never -s <workspace-write|read-only>`; session id captured from
   `session_meta`; cost computed from the final `token_count` × pricing. Codex's
