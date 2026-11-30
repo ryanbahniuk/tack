@@ -38,12 +38,15 @@ const RUBY = {
   allowedDomains: ["*.jfrog.io", "rubygems.org"],
   readPaths: ["/h/.rbenv", "/h/.bundle"],
   writePaths: ["/h/.rbenv/versions", "/h/.gem"],
+  unixSockets: [],
 };
+const AGENT_SOCK = "/h/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock";
+const NONE = { allowedDomains: [], readPaths: [], writePaths: [], unixSockets: [] };
 
 describe("agentSandbox config", () => {
   test("each list defaults to empty", () => {
     const parsed = ConfigSchema.parse({ roles: { agent: "x", supervisor: "x", summary: "x" }, agentSandbox: {} });
-    expect(parsed.agentSandbox).toEqual({ allowedDomains: [], readPaths: [], writePaths: [] });
+    expect(parsed.agentSandbox).toEqual(NONE);
   });
 
   test("no block anywhere yields no sandbox allowances", async () => {
@@ -69,12 +72,26 @@ describe("agentSandbox config", () => {
       allowedDomains: ["rubygems.org", "*.jfrog.io"],
       readPaths: [join(home, ".bundle"), join(home, ".rbenv")],
       writePaths: [join(home, ".gem")],
+      unixSockets: [],
     });
     expect(effectiveAgentSandbox(config, "q")).toEqual({
       allowedDomains: ["rubygems.org"],
       readPaths: [join(home, ".bundle")],
       writePaths: [join(home, ".gem")],
+      unixSockets: [],
     });
+  });
+
+  test("unix sockets are unioned, de-duplicated, and home-expanded across global and project blocks", async () => {
+    const sock = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock";
+    const config = await loadConfig(configFile(CONFIG(`agentSandbox: { unixSockets: ["${sock}"] },
+  projects: [
+    { name: "p", path: "/p", description: "P.", agentSandbox: { unixSockets: ["${sock}", "/run/ssh-agent.sock"] } },
+    { name: "q", path: "/q", description: "Q." },
+  ],`)));
+    const expanded = join(homedir(), "Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock");
+    expect(effectiveAgentSandbox(config, "p")).toEqual({ ...NONE, unixSockets: [expanded, "/run/ssh-agent.sock"] });
+    expect(effectiveAgentSandbox(config, "q")).toEqual({ ...NONE, unixSockets: [expanded] });
   });
 
   test("a project-only block applies to that project alone", async () => {
@@ -82,7 +99,7 @@ describe("agentSandbox config", () => {
     { name: "p", path: "/p", description: "P.", agentSandbox: { writePaths: ["/opt/gems"] } },
     { name: "q", path: "/q", description: "Q." },
   ],`)));
-    expect(effectiveAgentSandbox(config, "p")).toEqual({ allowedDomains: [], readPaths: [], writePaths: ["/opt/gems"] });
+    expect(effectiveAgentSandbox(config, "p")).toEqual({ ...NONE, writePaths: ["/opt/gems"] });
     expect(effectiveAgentSandbox(config, "q")).toBeUndefined();
   });
 });
@@ -94,7 +111,7 @@ describe("claude worktree agent sandbox settings", () => {
     const plain = argv(new ClaudeRuntime(), base);
     expect(settingsArg(plain)).toEqual(JSON.parse(DEFAULT));
     expect(plain[plain.indexOf("--settings") + 1]).toBe(DEFAULT);
-    expect(argv(new ClaudeRuntime(), { ...base, sandbox: { allowedDomains: [], readPaths: [], writePaths: [] } })).toEqual(plain);
+    expect(argv(new ClaudeRuntime(), { ...base, sandbox: NONE })).toEqual(plain);
   });
 
   test("allowances merge into the sandbox blob while the hard gates stay", () => {
@@ -114,14 +131,14 @@ describe("claude worktree agent sandbox settings", () => {
   });
 
   test("read paths are granted read-only, never as add-dirs or write paths", () => {
-    const sandbox = { allowedDomains: [], readPaths: ["/h/.bundle"], writePaths: [] };
+    const sandbox = { ...NONE, readPaths: ["/h/.bundle"] };
     const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
     expect(cmd).not.toContain("--add-dir");
     expect(settingsArg(cmd).sandbox.filesystem).toEqual({ allowRead: ["/h/.bundle"] });
   });
 
   test("domains alone add only the network allowlist", () => {
-    expect(agentSandboxSettings({ allowedDomains: ["rubygems.org"], readPaths: [], writePaths: [] }).sandbox).toEqual({
+    expect(agentSandboxSettings({ ...NONE, allowedDomains: ["rubygems.org"] }).sandbox).toEqual({
       enabled: true,
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
@@ -129,9 +146,32 @@ describe("claude worktree agent sandbox settings", () => {
     } as any);
   });
 
+  test("unix sockets join domains in a single network object", () => {
+    const sandbox = { ...RUBY, unixSockets: [AGENT_SOCK] };
+    expect(settingsArg(argv(new ClaudeRuntime(), { ...base, sandbox })).sandbox.network).toEqual({
+      allowedDomains: ["*.jfrog.io", "rubygems.org"],
+      allowUnixSockets: [AGENT_SOCK],
+    });
+  });
+
+  test("unix sockets alone add only the network socket allowlist", () => {
+    expect(agentSandboxSettings({ ...NONE, unixSockets: [AGENT_SOCK] })).toEqual({
+      sandbox: {
+        enabled: true,
+        failIfUnavailable: true,
+        allowUnsandboxedCommands: false,
+        network: { allowUnixSockets: [AGENT_SOCK] },
+      },
+      permissions: { blockReadsOutsideWorkingDirectories: true },
+    } as any);
+  });
+
   test("read-only runs never carry the agent sandbox", () => {
     const cmd = argv(new ClaudeRuntime(), { ...base, readOnly: true, sandbox: RUBY });
     expect(cmd).not.toContain("--settings");
+    const withSocket = argv(new ClaudeRuntime(), { ...base, readOnly: true, sandbox: { ...NONE, unixSockets: [AGENT_SOCK] } });
+    expect(withSocket).not.toContain("--settings");
+    expect(withSocket.join(" ")).not.toContain("agent.sock");
   });
 });
 
@@ -140,8 +180,8 @@ describe("codex worktree agent sandbox flags", () => {
 
   test("no allowances add no flags", () => {
     expect(codexSandboxFlags(undefined)).toEqual([]);
-    expect(codexSandboxFlags({ allowedDomains: [], readPaths: ["/h/.rbenv"], writePaths: [] })).toEqual([]);
-    expect(argv(new CodexRuntime(), { ...opts, sandbox: { allowedDomains: [], readPaths: [], writePaths: [] } }))
+    expect(codexSandboxFlags({ ...NONE, readPaths: ["/h/.rbenv"] })).toEqual([]);
+    expect(argv(new CodexRuntime(), { ...opts, sandbox: NONE }))
       .toEqual(argv(new CodexRuntime(), opts));
   });
 
@@ -162,6 +202,13 @@ describe("codex worktree agent sandbox flags", () => {
     expect(cmd.slice(resume)).toEqual(["resume", "ref", "Go"]);
     expect(cmd.indexOf("sandbox_workspace_write.network_access=true")).toBeLessThan(resume);
     expect(cmd.lastIndexOf("--add-dir")).toBeLessThan(resume);
+  });
+
+  test("unix sockets add no flags since codex has no per-socket allowance", () => {
+    expect(codexSandboxFlags({ ...NONE, unixSockets: [AGENT_SOCK] })).toEqual([]);
+    expect(argv(new CodexRuntime(), { ...opts, sandbox: { ...NONE, unixSockets: [AGENT_SOCK] } }))
+      .toEqual(argv(new CodexRuntime(), opts));
+    expect(codexSandboxFlags({ ...RUBY, unixSockets: [AGENT_SOCK] })).toEqual(codexSandboxFlags(RUBY));
   });
 
   test("read-only runs ignore allowances", () => {

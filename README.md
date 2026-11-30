@@ -374,7 +374,7 @@ export default ({
 | `personas` | `[]` | Reviewer lenses for persona reviews. |
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
-| `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths }`: extra hosts and paths worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Human-only. |
+| `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths, unixSockets }`: extra hosts, paths and Unix sockets worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Human-only. |
 | `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only. |
 | `prWatch` | see below | Background PR polling and auto-fix. |
 | `agentReuse` | `{ enabled: true, maxIdleHours: 24 }` | Continue a PR's previous agent conversation for fixes. |
@@ -420,6 +420,8 @@ agentSandbox: {
   allowedDomains: ["*.jfrog.io", "rubygems.org", "index.rubygems.org"],
   readPaths: ["~/.rbenv", "~/.bundle"],         // read-only
   writePaths: ["~/.rbenv/versions", "~/.gem"],  // writable (and readable)
+  // 1Password SSH agent, so `op-ssh-sign` can sign commits (Claude only)
+  unixSockets: ["~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"],
 },
 ```
 
@@ -436,9 +438,14 @@ agentSandbox: {
   network access for all hosts (`sandbox_workspace_write.network_access=true`).
   `writePaths` become `--add-dir`s. `readPaths` are a no-op because Codex's sandbox
   already reads the whole disk.
+- **Unix sockets:** Claude adds `unixSockets` to `sandbox.network.allowUnixSockets`.
+  macOS sandboxes treat connecting to a socket as network access, so a read path
+  can't allow it. Codex ignores `unixSockets`: it has no per-socket allowance, and
+  turning on full network access for one socket would be too broad.
 - **Credentials:** a read path like `~/.bundle` exposes the credentials in it (e.g.
   a JFrog token in `~/.bundle/config`) to every agent shell command. List only
-  what the toolchain needs.
+  what the toolchain needs. Likewise, allowing an SSH agent socket lets every agent
+  shell command sign, and authenticate over SSH, as you.
 - It widens the sandbox, so sessions can't change it: `update_config` refuses
   `agentSandbox` and `projects.<name>.agentSandbox`. Edit it with
   `tack config edit`.

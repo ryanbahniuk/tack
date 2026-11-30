@@ -296,7 +296,9 @@ export class CodexRuntime implements Runtime {
  * `writePaths` become writable roots (`--add-dir`), and any `allowedDomains` turn
  * on `sandbox_workspace_write.network_access`. Codex can't scope network access by
  * host, so it is all-or-nothing here. `readPaths` need nothing: workspace-write
- * already reads the whole disk. Like the rest of exec's flags these precede the
+ * already reads the whole disk. `unixSockets` add nothing either: Codex has no
+ * per-socket allowance, and full network access just for a socket would be too
+ * broad, so socket allowances are Claude-only. Like the rest of exec's flags these precede the
  * `resume` subcommand, which rejects `--add-dir` after it.
  */
 export function codexSandboxFlags(sandbox?: RunOptions["sandbox"]): string[] {

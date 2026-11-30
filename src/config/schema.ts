@@ -39,7 +39,7 @@ const allowAuthorsSchema = (bots: string[]) => z.preprocess(
 export const AllowAuthorsSchema = allowAuthorsSchema([]);
 export type AllowAuthors = z.infer<typeof AllowAuthorsSchema>;
 /**
- * Extra network hosts and paths a worktree agent's shell commands may use, for
+ * Extra network hosts, paths, and Unix sockets a worktree agent's shell commands may use, for
  * toolchains (private gem/npm registries, version managers) the default sandbox
  * blocks. Human-only: it widens the agent sandbox, so sessions can't change it.
  */
@@ -47,6 +47,7 @@ export const AgentSandboxSchema = z.object({
   allowedDomains: z.array(z.string().min(1)).default([]),
   readPaths: z.array(z.string().min(1)).default([]),
   writePaths: z.array(z.string().min(1)).default([]),
+  unixSockets: z.array(z.string().min(1)).default([]),
 });
 export type AgentSandbox = z.infer<typeof AgentSandboxSchema>;
 

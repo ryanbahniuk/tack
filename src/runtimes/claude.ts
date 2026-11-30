@@ -47,7 +47,9 @@ const AGENT_SANDBOX_SETTINGS = {
  * The worktree agent's `--settings` blob, with any human-configured `agentSandbox`
  * allowances layered onto the hard gates above (which never change). Keys are
  * Claude Code's own sandbox settings: `network.allowedDomains` admits hosts for
- * sandboxed commands; `filesystem.allowRead` re-opens reads inside the
+ * sandboxed commands; `network.allowUnixSockets` admits Unix socket paths they may
+ * connect to (e.g. an SSH agent for commit signing — macOS treats the connect as
+ * network access, so a read allowance can't grant it); `filesystem.allowRead` re-opens reads inside the
  * outside-working-directories block without granting writes, which `--add-dir`
  * would; `filesystem.allowWrite` adds writable paths. Writable paths are re-opened
  * for reading too, since the read block covers the home directory and installers
@@ -58,12 +60,17 @@ export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]): typeof AG
   const domains = sandbox?.allowedDomains ?? [];
   const writes = sandbox?.writePaths ?? [];
   const reads = [...new Set([...(sandbox?.readPaths ?? []), ...writes])];
-  if (!domains.length && !reads.length) return AGENT_SANDBOX_SETTINGS;
+  const sockets = sandbox?.unixSockets ?? [];
+  if (!domains.length && !reads.length && !sockets.length) return AGENT_SANDBOX_SETTINGS;
+  const network = {
+    ...(domains.length ? { allowedDomains: domains } : {}),
+    ...(sockets.length ? { allowUnixSockets: sockets } : {}),
+  };
   return {
     ...AGENT_SANDBOX_SETTINGS,
     sandbox: {
       ...AGENT_SANDBOX_SETTINGS.sandbox,
-      ...(domains.length ? { network: { allowedDomains: domains } } : {}),
+      ...(domains.length || sockets.length ? { network } : {}),
       ...(reads.length
         ? { filesystem: { allowRead: reads, ...(writes.length ? { allowWrite: writes } : {}) } }
         : {}),

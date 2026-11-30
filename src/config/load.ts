@@ -104,7 +104,12 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
 }
 
 function expandSandbox(s: AgentSandbox): AgentSandbox {
-  return { allowedDomains: s.allowedDomains, readPaths: s.readPaths.map(expandHome), writePaths: s.writePaths.map(expandHome) };
+  return {
+    allowedDomains: s.allowedDomains,
+    readPaths: s.readPaths.map(expandHome),
+    writePaths: s.writePaths.map(expandHome),
+    unixSockets: s.unixSockets.map(expandHome),
+  };
 }
 
 /**
@@ -116,7 +121,12 @@ export function effectiveAgentSandbox(config: TackConfig, projectName: string): 
   const project = config.projects.find((p) => p.name === projectName)?.agentSandbox;
   const blocks = [config.agentSandbox, project].filter((b): b is AgentSandbox => !!b);
   const union = (key: keyof AgentSandbox) => [...new Set(blocks.flatMap((b) => b[key]))];
-  const sandbox = { allowedDomains: union("allowedDomains"), readPaths: union("readPaths"), writePaths: union("writePaths") };
+  const sandbox = {
+    allowedDomains: union("allowedDomains"),
+    readPaths: union("readPaths"),
+    writePaths: union("writePaths"),
+    unixSockets: union("unixSockets"),
+  };
   return Object.values(sandbox).some((v) => v.length) ? sandbox : undefined;
 }
 

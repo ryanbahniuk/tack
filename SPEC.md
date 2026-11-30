@@ -1010,15 +1010,19 @@ supervisor never uses them to change an existing one.
   (top-level unioned with `projects[].agentSandbox`, paths home-expanded) passes
   through `RunOptions.sandbox`, which only `runAgent` sets. Claude merges it into
   the same `--settings` blob: `sandbox.network.allowedDomains`,
+  `sandbox.network.allowUnixSockets` (in the same `network` object as the domains;
+  macOS treats a socket connect as network access, so read paths can't grant it),
   `sandbox.filesystem.allowRead` (read paths plus write paths, since the read block
   covers `$HOME`) and `sandbox.filesystem.allowWrite`. It never uses `--add-dir`,
   which would make read paths editable. Codex maps `writePaths` to `--add-dir` and
   any domain to `-c sandbox_workspace_write.network_access=true`, which is
   all-or-nothing because Codex can't filter by host. Its workspace-write sandbox
-  already reads the full disk, so `readPaths` are a no-op. These flags precede
-  `resume` like the rest. With nothing configured, the argv is unchanged. Read
-  paths expose whatever credentials they hold (e.g. `~/.bundle/config`) to agent
-  shell commands.
+  already reads the full disk, so `readPaths` are a no-op. `unixSockets` are
+  Claude-only: Codex has no per-socket allowance, and full network access would be
+  too broad. These flags precede `resume` like the rest. With nothing configured,
+  the argv is unchanged. Read paths expose whatever credentials they hold (e.g.
+  `~/.bundle/config`) to agent shell commands, and an allowed SSH agent socket
+  lets them sign and authenticate over SSH as the user.
 - **Codex context injection** is a `developer_instructions` directive to read the
   context file, so it relies on the agent actually reading it. The file-based
   alternative (`model_instructions_file`, née `experimental_instructions_file` —
