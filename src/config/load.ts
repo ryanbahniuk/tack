@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { CONFIG_PATH, expandHome } from "../paths";
-import { ConfigSchema, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
+import { ConfigSchema, isHttpMcpServer, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
 
 /**
  * Loads and validates the user's config. The config file is a `.ts` module that
@@ -53,11 +53,18 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
 
   // `jira.mcpServer` must name a mounted server — a typo would otherwise surface only
   // as a silent "jira unavailable" on the dashboard, so fail loudly here instead.
-  if (parsed.jira && !parsed.supervisorMcpServers.some((s) => s.name === parsed.jira!.mcpServer)) {
-    const known = parsed.supervisorMcpServers.map((s) => s.name).join(", ") || "(none)";
-    throw new Error(
-      `jira.mcpServer = "${parsed.jira.mcpServer}" is not a supervisorMcpServers entry. Known: ${known}`,
-    );
+  if (parsed.jira) {
+    const server = parsed.supervisorMcpServers.find((s) => s.name === parsed.jira!.mcpServer);
+    if (!server) {
+      const known = parsed.supervisorMcpServers.map((s) => s.name).join(", ") || "(none)";
+      throw new Error(
+        `jira.mcpServer = "${parsed.jira.mcpServer}" is not a supervisorMcpServers entry. Known: ${known}`,
+      );
+    }
+    if (isHttpMcpServer(server))
+      throw new Error(
+        `jira.mcpServer = "${server.name}" is an HTTP server; Tack's Jira watcher needs a command-based (stdio) server`,
+      );
   }
 
   for (const project of parsed.projects) {
@@ -88,10 +95,9 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     ...(parsed.agentSandbox ? { agentSandbox: expandSandbox(parsed.agentSandbox) } : {}),
     // Home-expand each server's command so a `~/bin/...` launcher resolves; args
     // are left verbatim (they're the server's own flags, not Tack-owned paths).
-    supervisorMcpServers: parsed.supervisorMcpServers.map((s) => ({
-      ...s,
-      command: expandHome(s.command),
-    })),
+    supervisorMcpServers: parsed.supervisorMcpServers.map((s) =>
+      isHttpMcpServer(s) ? s : { ...s, command: expandHome(s.command) },
+    ),
     prWatch: parsed.prWatch,
     baseCache: parsed.baseCache,
     dashboard: parsed.dashboard,

@@ -1,4 +1,4 @@
-import type { Model, RuntimeKind } from "../config/schema";
+import type { McpServer, Model, RuntimeKind } from "../config/schema";
 
 /** What Tack hands a runtime to execute one agent turn in a worktree. */
 export interface RunOptions {
@@ -32,15 +32,10 @@ export interface RunOptions {
    * MCP servers to mount for this run. Agents get the coordination server; the
    * supervisor gets its own tool server (both `tack __…` subcommands) plus any
    * extra servers the user mounts via config (e.g. a JIRA/Atlassian server so the
-   * supervisor can read a ticket). `env` passes credentials/settings through to the
-   * server process. Each adapter wires them the way its CLI expects.
+   * supervisor can read a ticket), either stdio or HTTP. Tack's own servers are
+   * always stdio. Each adapter wires them the way its CLI expects.
    */
-  mcpServers?: Array<{
-    name: string;
-    command: string;
-    args: string[];
-    env?: Record<string, string>;
-  }>;
+  mcpServers?: McpServer[];
   /**
    * Read-only posture — for the supervisor, which only investigates and delegates,
    * never edits code. Adapters translate to their CLI's read-only sandbox/permissions.

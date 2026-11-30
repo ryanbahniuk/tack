@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isHttpMcpServer } from "../config/schema";
 import type {
   AgentEvent,
   InteractiveSpec,
@@ -545,18 +546,17 @@ function readOnlyDisallowed(opts: RunOptions): string {
 
 /**
  * The `mcpServers` map for claude's `--mcp-config` JSON, keyed by server name. We
- * emit `env` only when a server carries one so the common Tack-owned servers (which
- * don't) produce the same minimal `{command,args}` shape as before. Paired with
+ * emit `env`/`headers` only when a server carries them so the common Tack-owned
+ * servers produce the same minimal `{command,args}` shape as before. Paired with
  * `--strict-mcp-config`, this is the complete set of servers a run sees — exactly
  * Tack's own plus whatever the user explicitly mounted (never the filesystem's).
  */
-function mcpConfig(
-  opts: RunOptions,
-): Record<string, { command: string; args: string[]; env?: Record<string, string> }> {
-  const servers: Record<string, { command: string; args: string[]; env?: Record<string, string> }> =
-    {};
+export function mcpConfig(opts: RunOptions): Record<string, Record<string, unknown>> {
+  const servers: Record<string, Record<string, unknown>> = {};
   for (const s of opts.mcpServers ?? [])
-    servers[s.name] = { command: s.command, args: s.args, ...(s.env ? { env: s.env } : {}) };
+    servers[s.name] = isHttpMcpServer(s)
+      ? { type: "http", url: s.url, ...(s.headers ? { headers: s.headers } : {}) }
+      : { command: s.command, args: s.args, ...(s.env ? { env: s.env } : {}) };
   return servers;
 }
 

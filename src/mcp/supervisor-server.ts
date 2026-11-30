@@ -232,8 +232,8 @@ export async function requestPlanApproval(
 
 /**
  * What `read_config` returns: the raw authored config (so the supervisor edits
- * what the human actually wrote, not defaults) with MCP server `env` values
- * redacted — they routinely hold credentials and nothing here needs them — plus
+ * what the human actually wrote, not defaults) with MCP server `env`/`headers`
+ * values redacted — they routinely hold credentials and nothing here needs them — plus
  * the effective resolved values of the scalar settings, and the denylist so the
  * supervisor knows up front what it must send the human to `tack config edit` for.
  */
@@ -943,7 +943,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Read Tack config",
       description:
-        "Show the human's Tack config: the raw authored config (MCP server env values redacted), the effective " +
+        "Show the human's Tack config: the raw authored config (MCP server env and header values redacted), the effective " +
         "values of scalar settings, and the denylisted paths update_config can't change.",
       inputSchema: {},
       annotations: { readOnlyHint: true },

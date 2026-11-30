@@ -134,7 +134,18 @@ supervisorMcpServers: [
 jira: { mcpServer: "Atlassian", siteUrl: "https://chime.atlassian.net" },
 ```
 
-- **Auth:** Tack passes no tokens. The server inherits your environment and reuses the OAuth cache that the `chime-atlassian` plugin keeps at `~/.cache/chime-atlassian-mcp/`. Seed that cache once from an interactive client (the plugin, or an interactive Tack supervisor, which can answer the OAuth prompt). After that, headless runs reuse it. Never put tokens in `config.ts`.
+To also let the supervisor search Glean, add Chime's hosted Glean server as an HTTP entry. It has no static token; you sign in with OAuth once (see **Auth** below).
+
+```ts
+supervisorMcpServers: [
+  { name: "Atlassian", command: "uvx", /* … as above … */ },
+  { name: "glean", url: "https://chime-prod-be.glean.com/mcp/default" },
+],
+```
+
+- **Auth:** Tack passes no tokens and runs no OAuth flow itself. Never put tokens in `config.ts`.
+  - The Atlassian server inherits your environment and reuses the OAuth cache that the `chime-atlassian` plugin keeps at `~/.cache/chime-atlassian-mcp/`. Seed that cache once from an interactive client (the plugin, or an interactive Tack supervisor, which can answer the OAuth prompt). After that, headless runs reuse it.
+  - HTTP servers such as Glean are signed in by the runtime CLI. With a claude supervisor, open the interactive supervisor (`tack session resume <session>`), run `/mcp`, pick `glean` and complete the browser sign-in. Claude Code caches the token and later runs, headless ones included, reuse it. With a codex supervisor, run `codex mcp login glean` once.
 - **Permissions:** a mounted server's tools are auto-allowed under the supervisor's read-only posture, including any write tools the server exposes. Only mount servers you're comfortable with it calling.
 - **Tickets:** with `jira` set, the supervisor links the tickets a session works on. `tack dashboard` refreshes their status every 2 minutes (`t` → `p` polls now, `t` → `o` opens a session's tickets, `t` → `t` lists every session's tickets, archived included) and `tack session show` lists them. `cloudId` is optional and falls back to the server's `CONFLUENCE_CLOUD_ID`.
 - **Existing PRs:** paste a GitHub PR URL (in one of your configured projects) into any message to the supervisor and Tack adopts it into the session automatically (`autoLinkPrs`, default on), telling the supervisor what it linked; the supervisor calls `link_pr` only for URLs that weren't auto-linked, and never opens a second PR; follow-up changes go onto that PR's branch via `fix_pr`. Like ticket linking it's local bookkeeping (read-only `gh` calls, never a write to GitHub). Feedback and failing CI that predate the link count as already handled; use `fix_pr` with `includeExisting: true` to address existing comments. The watcher never auto-promotes a linked draft, and fork or merged/closed PRs are refused. `unlink_pr` drops one linked by mistake; the dashboard tags linked PRs `linked`.
@@ -375,7 +386,7 @@ export default ({
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
 | `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths }`: extra hosts and paths worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Human-only. |
-| `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only. |
+| `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only: stdio `{ name, command, args?, env? }` or HTTP `{ name, url, headers? }`. Human-only. |
 | `prWatch` | see below | Background PR polling and auto-fix. |
 | `agentReuse` | `{ enabled: true, maxIdleHours: 24 }` | Continue a PR's previous agent conversation for fixes. |
 | `baseCache` | `{ enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 }` | Background refresh of project default branches, so agents start fast. |
@@ -541,10 +552,19 @@ different from the author's when one is available.
 
 - `readAllowlist: ["~/Code/shared-docs"]` gives the supervisor extra read-only
   directories.
-- `supervisorMcpServers` entries take `{ name, command, args?, env? }`. These
-  servers are mounted for the supervisor only; agents don't get them.
+- `supervisorMcpServers` entries take one of two forms, with exactly one of
+  `command` or `url`. These servers are mounted for the supervisor only; agents
+  don't get them.
+  - stdio: `{ name, command, args?, env? }`. The runtime spawns `command`; `env`
+    is passed to the process.
+  - HTTP (streamable HTTP): `{ name, url, headers? }`. `url` must be `http(s)://`.
+    `headers` is only for servers that need static, non-secret headers. OAuth
+    servers need no `headers`; sign in through the runtime (`/mcp` in claude,
+    `codex mcp login <name>`). `read_config` redacts `env` and `headers` values.
 - `jira` takes `{ mcpServer, siteUrl, cloudId? }`. `mcpServer` names one of
   `supervisorMcpServers`, and `siteUrl` builds `<siteUrl>/browse/<KEY>` links.
+  Tack's Jira watcher connects to that server itself, so it must be a stdio
+  (`command`) entry; an HTTP entry is a config error.
 
 See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 
@@ -569,6 +589,7 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | Session or agents died after the laptop slept or the network dropped | `tack session restart <session>` (or `--all`), or dashboard `S` → `r`. |
 | `stale` badge after updating Tack | `tack session restart <session>` (or `--all`), or dashboard `S` → `r`. |
 | `jira unavailable` in the dashboard | Check that the `supervisorMcpServers` entry runs (`uvx` on PATH) and its OAuth cache is seeded. |
+| Supervisor says an HTTP MCP server (e.g. `glean`) needs authentication | In the interactive supervisor run `/mcp` and sign in to that server (claude), or run `codex mcp login <name>` (codex). |
 | `t` → `o` says no Jira site is configured | Add a `jira` block with `siteUrl`. |
 | `Config has errors` | `tack config edit`; the message names the failing key. |
 | Detached and lost the supervisor | `tack session list`, then `tack session resume <session>`. |

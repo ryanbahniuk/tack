@@ -357,13 +357,15 @@ export function unifiedDiff(a: string, b: string, name = "config.ts", context = 
 /** Placeholder for values that must never leave the config (MCP server credentials). */
 export const REDACTED = "<redacted>";
 
-/** A copy of the raw config with every `supervisorMcpServers[].env` value redacted. */
+/** A copy of the raw config with every `supervisorMcpServers[].env` / `.headers` value redacted. */
 export function redactConfig(raw: Record<string, unknown>): Record<string, unknown> {
   const copy = structuredClone(raw);
   if (Array.isArray(copy.supervisorMcpServers)) {
     for (const server of copy.supervisorMcpServers) {
-      if (isObject(server) && isObject(server.env)) {
-        server.env = Object.fromEntries(Object.keys(server.env).map((k) => [k, REDACTED]));
+      if (!isObject(server)) continue;
+      for (const field of ["env", "headers"] as const) {
+        const values = server[field];
+        if (isObject(values)) server[field] = Object.fromEntries(Object.keys(values).map((k) => [k, REDACTED]));
       }
     }
   }

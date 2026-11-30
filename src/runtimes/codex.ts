@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ModelSchema, type Model } from "../config/schema";
+import { isHttpMcpServer, ModelSchema, type Model } from "../config/schema";
 import { versionFromId } from "./catalog";
 import type {
   AgentEvent,
@@ -313,6 +313,12 @@ function sharedFlags(opts: RunOptions): string[] {
   for (const dir of opts.addDirs ?? []) flags.push("--add-dir", dir);
   flags.push(...contextFlags(opts.contextFile));
   for (const s of opts.mcpServers ?? []) {
+    if (isHttpMcpServer(s)) {
+      flags.push("-c", `mcp_servers.${s.name}.url=${tomlString(s.url)}`);
+      for (const [k, v] of Object.entries(s.headers ?? {}))
+        flags.push("-c", `mcp_servers.${s.name}.http_headers.${tomlKey(k)}=${tomlString(v)}`);
+      continue;
+    }
     flags.push("-c", `mcp_servers.${s.name}.command=${tomlString(s.command)}`);
     flags.push("-c", `mcp_servers.${s.name}.args=${JSON.stringify(s.args)}`);
     for (const [k, v] of Object.entries(s.env ?? {}))
@@ -328,6 +334,10 @@ function sharedFlags(opts: RunOptions): string[] {
  */
 function tomlString(s: string): string {
   return JSON.stringify(s);
+}
+
+function tomlKey(k: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k);
 }
 
 /**

@@ -567,6 +567,14 @@ normal Claude session. First-run OAuth uses an MCP elicitation prompt, which nee
 interactive client to answer — so the cache is seeded once (via the plugin or an
 interactive `tack` supervisor), after which headless runs reuse the refresh token.
 
+An entry is either stdio (`{ name, command, args?, env? }`) or streamable HTTP
+(`{ name, url, headers? }`), never both. HTTP entries go to the runtime as-is —
+claude's `--mcp-config` gets `{ type: "http", url, headers? }`, codex gets
+`mcp_servers.<name>.url` / `http_headers` — and get the same read-only auto-allow.
+The runtime CLI owns their OAuth (claude's `/mcp` in the interactive supervisor,
+`codex mcp login <name>`) and token cache; Tack never runs an OAuth flow.
+`headers` is for static, non-secret headers only.
+
 `jira` (optional) turns on **session ticket tracking**. In update mode the Jira watcher may transition a ticket to Done and add one comment. The supervisor links the keys a session
 works on (`link_jira_ticket`, local state in `session_jira_tickets`), and Tack
 refreshes their title/status by acting as an MCP *client* of the
@@ -576,7 +584,8 @@ environment as above, so it rides that server's cached auth and handles no token
 the server's `env.CONFLUENCE_CLOUD_ID`, then to `getAccessibleAtlassianResources`.
 Refresh is best-effort: an unconfigured, unreachable, or not-yet-authenticated
 server just leaves statuses stale (the dashboard says "jira unavailable"). Loading
-fails if `mcpServer` doesn't name a configured server.
+fails if `mcpServer` doesn't name a configured server, or names an HTTP one (Tack's
+in-process client is stdio-only).
 
 Every functional role (supervisor / agent / summary) accepts a model key or a
 non-empty list, e.g. `agent: ["gpt-5-codex", "opus"]`. Loading normalizes each role
@@ -740,7 +749,7 @@ of `CONFIG_PATH` contents, read fresh on every check. A live component is stale 
 either code or config differs; missing/unreadable config returns `unknown`.
 
 Supervisor config edits: `read_config` returns the raw authored config (with
-`supervisorMcpServers[].env` values redacted), the effective scalar settings, and
+`supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings, and
 the denylist. `update_config` takes ordered `set`/`unset` changes on segment paths;
 `projects`/`personas` entries are addressed by `name` and `models` by `key`, since
 keys like `gpt-5.1` contain dots. It edits the raw export, so defaults are never
