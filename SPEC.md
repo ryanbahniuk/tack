@@ -690,8 +690,17 @@ refresh tick.
   first runs stay fresh; continuation retries keep resuming the active conversation. Unarchive does not launch the
   supervisor: rejoin via `tack session resume <id>` or dashboard `enter/o`.
   Hold sets the status and turns PR auto-fix (`pr_fix_enabled`) off; unhold returns it to active and turns auto-fix back on, even if it was off before the hold. Neither stops running processes; on-hold sessions remain open and sort below other dashboard sessions. Dashboard `h` toggles hold.
-  Dashboard `a` archives immediately, confirms unarchive with the interrupted
-  count, and reports the resumed count; `z` reveals archived sessions.
+  Archive and delete first close the session's PRs that Tack opened and that are
+  still open (`closeSessionPrs`): `gh pr close` with a comment naming the session,
+  without deleting the branch, then the row is marked `closed`. Linked (`link_pr`)
+  PRs stay open. Delete must close first because its PR rows cascade away. A failed
+  close (unconfigured project, missing `gh`, GitHub error) never blocks the archive
+  or delete; the CLI, dashboard and ops tools report it with the PR URL. Unarchive
+  does not reopen PRs.
+  Dashboard `a` archives immediately when there are no PRs to close and otherwise
+  asks first (`y` only); delete's confirm names the PR count. Closing runs in the
+  background and the notice reports closed/failed counts. `a` confirms unarchive
+  with the interrupted count and reports the resumed count; `z` reveals archived sessions.
 
 ### Pre-PR agent continuation
 

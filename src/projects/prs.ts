@@ -876,6 +876,15 @@ export function buildReplyBody(input: {
   return `${parts.join("\n")}\n${PR_WATCH_MARKER}`;
 }
 
+export function buildSessionCloseComment(sessionId: string, reason: "archived" | "deleted", sender?: string | null): string {
+  return `Closed automatically because Tack session \`${sessionId}\` was ${reason}.\n\n${agentAttribution(sender)}\n${PR_WATCH_MARKER}`;
+}
+
+/** Closes without `--delete-branch` so the PR can still be reopened by hand. */
+export async function closePr(repoPath: string, number: number, comment: string): Promise<void> {
+  await runOk(["gh", "pr", "close", String(number), "--comment", comment], repoPath, "gh pr close");
+}
+
 /** Quote only visible text: bot comments often start with multiline HTML metadata. */
 export function feedbackQuote(original: string, kind?: PrFeedbackKind): string {
   if (kind === "ci_check") return `Failing check: ${original.split("\n")[0] || "ci"}`;

@@ -69,6 +69,7 @@ import { AUTO_LINK_BUDGET_MS, autoLinkNote, autoLinkPromptPrs, autoLinkablePromp
 import { summarizeProject } from "../src/projects/summarize";
 import {
   archiveSession,
+  closeSessionPrs,
   holdSession,
   unholdSession,
   deleteSession,
@@ -920,13 +921,26 @@ const sessionApprove = defineCommand({
   },
 });
 
+async function closePrsBefore(id: string, reason: "archived" | "deleted"): Promise<void> {
+  const config = await requireConfig().catch((error: Error) => {
+    console.warn(pc.yellow(`config unavailable, open PRs were not closed: ${error.message}`));
+    return null;
+  });
+  if (!config) return;
+  const { closed, failed } = await closeSessionPrs(id, config, reason);
+  console.log(pc.dim(`closed ${closed.length} PR(s)`));
+  for (const { pr, error } of failed) console.warn(pc.yellow(`could not close ${pr.url}: ${error}`));
+}
+
 const archive = defineCommand({
   meta: { name: "archive", description: "Archive a session (hide from the default view)" },
   args: { session: { type: "positional", description: "Session id" } },
   async run({ args }) {
-    requireSession(String(args.session));
-    archiveSession(String(args.session));
-    console.log(pc.dim(`archived ${args.session}`));
+    const id = String(args.session);
+    requireSession(id);
+    await closePrsBefore(id, "archived");
+    archiveSession(id);
+    console.log(pc.dim(`archived ${id}`));
   },
 });
 
@@ -975,9 +989,11 @@ const del = defineCommand({
   meta: { name: "delete", description: "Delete a session, its worktrees, and its artifacts" },
   args: { session: { type: "positional", description: "Session id" } },
   async run({ args }) {
-    requireSession(String(args.session));
-    deleteSession(String(args.session));
-    console.log(pc.dim(`deleted ${args.session}`));
+    const id = String(args.session);
+    requireSession(id);
+    await closePrsBefore(id, "deleted");
+    deleteSession(id);
+    console.log(pc.dim(`deleted ${id}`));
   },
 });
 
