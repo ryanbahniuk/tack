@@ -96,7 +96,12 @@ export default ({
   // tack supervisor, which can answer the OAuth elicitation prompt); headless
   // supervisor runs then reuse the cached refresh token. Requires uvx on PATH (brew
   // install uv).
+  //
+  // HTTP servers take { name, url, headers? } instead of command/args/env. The
+  // runtime CLI owns their OAuth sign-in: run /mcp once in an interactive claude
+  // supervisor, or \`codex mcp login <name>\`. Never put tokens in headers.
   supervisorMcpServers: [
+    // { name: "glean", url: "https://chime-prod-be.glean.com/mcp/default" },
     // {
     //   name: "Atlassian",
     //   command: "uvx",

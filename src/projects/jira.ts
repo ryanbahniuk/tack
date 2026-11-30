@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import type { McpServer, TackConfig } from "../config/schema";
+import { isHttpMcpServer, type McpStdioServer, type TackConfig } from "../config/schema";
 import { listSessionJiraTickets, upsertSessionJiraTicket, type SessionJiraTicketRow } from "../db";
 
 /**
@@ -83,9 +83,10 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-function jiraServer(config: TackConfig): McpServer | null {
+function jiraServer(config: TackConfig): McpStdioServer | null {
   if (!config.jira) return null;
-  return config.supervisorMcpServers.find((s) => s.name === config.jira!.mcpServer) ?? null;
+  const server = config.supervisorMcpServers.find((s) => s.name === config.jira!.mcpServer);
+  return server && !isHttpMcpServer(server) ? server : null;
 }
 
 async function getConn(config: TackConfig): Promise<JiraConn> {

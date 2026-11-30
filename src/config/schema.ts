@@ -161,18 +161,58 @@ export type Runtimes = z.infer<typeof RuntimesSchema>;
  * plus whatever is listed here — it never inherits the user's global or plugin MCP
  * config from the filesystem. Use this to give the supervisor read access to an
  * external source it must reason over (e.g. a JIRA/Atlassian MCP server so it can
- * open a ticket named in the problem). `env` passes credentials/settings through to
- * the server process. NOTE: a mounted server's tools are auto-allowed under the
- * supervisor's read-only posture, so only mount servers whose use you accept —
- * including any write tools they expose.
+ * open a ticket named in the problem). NOTE: a mounted server's tools are
+ * auto-allowed under the supervisor's read-only posture, so only mount servers
+ * whose use you accept — including any write tools they expose.
+ *
+ * Two forms, exactly one of `command` / `url`:
+ *  - stdio `{ name, command, args?, env? }` — Tack's runtime spawns the process;
+ *    `env` passes settings through to it.
+ *  - http `{ name, url, headers? }` — a streamable-HTTP server. The runtime CLI
+ *    owns any OAuth sign-in and token cache; `headers` is only for static,
+ *    non-secret headers.
  */
-export const McpServerSchema = z.object({
-  name: z.string().min(1),
-  command: z.string().min(1),
-  args: z.array(z.string()).default([]),
-  env: z.record(z.string(), z.string()).optional(),
-});
-export type McpServer = z.infer<typeof McpServerSchema>;
+export type McpStdioServer = { name: string; command: string; args: string[]; env?: Record<string, string> };
+export type McpHttpServer = { name: string; url: string; headers?: Record<string, string> };
+export type McpServer = McpStdioServer | McpHttpServer;
+
+export function isHttpMcpServer(s: McpServer): s is McpHttpServer {
+  return "url" in s;
+}
+
+const httpUrl = z.string().refine((v) => {
+  try {
+    const { protocol } = new URL(v);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}, "must be an http(s) URL");
+
+export const McpServerSchema = z
+  .object({
+    name: z.string().min(1),
+    command: z.string().min(1).optional(),
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    url: httpUrl.optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+  })
+  .superRefine((s, ctx) => {
+    if (s.command !== undefined && s.url !== undefined)
+      ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" sets both command and url; use command for a stdio server or url for an HTTP server, not both` });
+    else if (s.command === undefined && s.url === undefined)
+      ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" needs either command (stdio) or url (HTTP)` });
+    else if (s.url !== undefined && (s.args !== undefined || s.env !== undefined))
+      ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" is an HTTP server; args and env apply only to command-based servers` });
+    else if (s.command !== undefined && s.headers !== undefined)
+      ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" is a command-based server; headers apply only to url-based servers` });
+  })
+  .transform((s): McpServer =>
+    s.url !== undefined
+      ? { name: s.name, url: s.url, ...(s.headers ? { headers: s.headers } : {}) }
+      : { name: s.name, command: s.command!, args: s.args ?? [], ...(s.env ? { env: s.env } : {}) },
+  );
 
 /**
  * PR watch: each session with open PRs runs a background watcher that polls them

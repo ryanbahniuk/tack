@@ -1,0 +1,179 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "../src/config/load";
+import { redactConfig } from "../src/config/mutate";
+import { McpServerSchema, type McpServer } from "../src/config/schema";
+import { ClaudeRuntime, mcpConfig, supervisorAllowRules } from "../src/runtimes/claude";
+import { CodexRuntime } from "../src/runtimes/codex";
+import type { RunOptions } from "../src/runtimes/types";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function configFile(extra: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tack-mcp-http-")));
+  dirs.push(dir);
+  const path = join(dir, "config.ts");
+  writeFileSync(path, `export default {
+  models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
+  roles: { supervisor: "a", agent: "a", summary: "a" },
+  ${extra}
+};
+`);
+  return path;
+}
+
+const GLEAN_URL = "https://chime-prod-be.glean.com/mcp/default";
+const model = { key: "a", provider: "p", name: "A", version: "1", runtime: "claude" as const, id: "a" };
+const base: RunOptions = { bin: "x", cwd: "/w", prompt: "Go", model, logPath: "/tmp/log" };
+const argv = (runtime: object, opts: RunOptions) => (runtime as { buildCmd(o: RunOptions): string[] }).buildCmd(opts);
+
+const SERVERS: McpServer[] = [
+  { name: "tack-supervisor", command: "tack", args: ["__supervisor-mcp"] },
+  { name: "glean", url: GLEAN_URL },
+  { name: "static", url: "http://localhost:9000/mcp", headers: { "X-Team": "eng" } },
+];
+
+describe("McpServerSchema", () => {
+  test("a stdio entry parses exactly as before, with args defaulting to []", () => {
+    expect(McpServerSchema.parse({ name: "Atlassian", command: "uvx" })).toEqual({ name: "Atlassian", command: "uvx", args: [] });
+    expect(McpServerSchema.parse({ name: "a", command: "uvx", args: ["x"], env: { K: "v" } }))
+      .toEqual({ name: "a", command: "uvx", args: ["x"], env: { K: "v" } });
+  });
+
+  test("an http entry parses with or without headers", () => {
+    expect(McpServerSchema.parse({ name: "glean", url: GLEAN_URL })).toEqual({ name: "glean", url: GLEAN_URL });
+    expect(McpServerSchema.parse({ name: "s", url: "http://localhost/mcp", headers: { A: "b" } }))
+      .toEqual({ name: "s", url: "http://localhost/mcp", headers: { A: "b" } });
+  });
+
+  test("an entry with both command and url is rejected", () => {
+    const r = McpServerSchema.safeParse({ name: "x", command: "uvx", url: GLEAN_URL });
+    expect(r.success).toBe(false);
+    expect(r.error!.message).toContain("both command and url");
+  });
+
+  test("an entry with neither command nor url is rejected", () => {
+    const r = McpServerSchema.safeParse({ name: "x" });
+    expect(r.success).toBe(false);
+    expect(r.error!.message).toContain("needs either command (stdio) or url (HTTP)");
+  });
+
+  test("a non-http(s) or malformed url is rejected", () => {
+    for (const url of ["ftp://example.com/mcp", "file:///tmp/mcp", "not a url"]) {
+      const r = McpServerSchema.safeParse({ name: "x", url });
+      expect(r.success).toBe(false);
+      expect(r.error!.message).toContain("must be an http(s) URL");
+    }
+  });
+
+  test("stdio-only fields on an http entry, and headers on a stdio entry, are rejected", () => {
+    expect(McpServerSchema.safeParse({ name: "x", url: GLEAN_URL, env: { K: "v" } }).success).toBe(false);
+    expect(McpServerSchema.safeParse({ name: "x", url: GLEAN_URL, args: [] }).success).toBe(false);
+    expect(McpServerSchema.safeParse({ name: "x", command: "uvx", headers: { A: "b" } }).success).toBe(false);
+  });
+});
+
+describe("claude --mcp-config for mixed stdio and http servers", () => {
+  test("http servers emit {type:'http',url} plus headers only when set; stdio is unchanged", () => {
+    expect(mcpConfig({ ...base, mcpServers: SERVERS })).toEqual({
+      "tack-supervisor": { command: "tack", args: ["__supervisor-mcp"] },
+      glean: { type: "http", url: GLEAN_URL },
+      static: { type: "http", url: "http://localhost:9000/mcp", headers: { "X-Team": "eng" } },
+    });
+  });
+
+  test("headless runs pass the same JSON via --mcp-config under --strict-mcp-config", () => {
+    const cmd = argv(new ClaudeRuntime(), { ...base, mcpServers: SERVERS });
+    expect(JSON.parse(cmd[cmd.indexOf("--mcp-config") + 1]!).mcpServers.glean).toEqual({ type: "http", url: GLEAN_URL });
+    expect(cmd).toContain("--strict-mcp-config");
+  });
+
+  test("the read-only supervisor auto-allows http servers through the hook, settings rules and --allowedTools", () => {
+    const opts: RunOptions = { ...base, readOnly: true, mcpServers: SERVERS, approvalTools: ["mcp__tack-supervisor__open_pr"] };
+    expect(supervisorAllowRules(opts)).toEqual(["mcp__tack-supervisor", "mcp__glean", "mcp__static"]);
+
+    const { args } = new ClaudeRuntime().interactiveCommand({ ...opts, prompt: "" });
+    const settings = JSON.parse(args[args.indexOf("--settings") + 1]!);
+    expect(settings.permissions.allow).toEqual(expect.arrayContaining(["mcp__glean", "mcp__static"]));
+    expect(settings.permissions.ask).toEqual(["mcp__tack-supervisor__open_pr"]);
+    expect(args.filter((_, i) => args[i - 1] === "--allowedTools")).toEqual(["mcp__tack-supervisor", "mcp__glean", "mcp__static"]);
+
+    const allowMatchers = (settings.hooks.PreToolUse as Array<{ matcher: string; hooks: Array<{ command: string }> }>)
+      .filter((e) => e.hooks.some((h) => h.command.includes('"permissionDecision":"allow"')))
+      .map((e) => new RegExp(e.matcher));
+    expect(allowMatchers.some((re) => re.test("mcp__glean__search"))).toBe(true);
+    expect(allowMatchers.some((re) => re.test("mcp__tack-supervisor__open_pr"))).toBe(false);
+  });
+});
+
+describe("codex -c flags for http servers", () => {
+  const codex = { ...base, model: { ...model, runtime: "codex" as const, id: "gpt" } };
+
+  test("an http server without headers sets only its url", () => {
+    const cmd = argv(new CodexRuntime(), { ...codex, mcpServers: [{ name: "glean", url: GLEAN_URL }] });
+    const flags = cmd.filter((a) => a.startsWith("mcp_servers."));
+    expect(flags).toEqual([`mcp_servers.glean.url="${GLEAN_URL}"`]);
+  });
+
+  test("each header becomes an http_headers entry, quoting keys that aren't bare TOML keys", () => {
+    const cmd = argv(new CodexRuntime(), {
+      ...codex,
+      mcpServers: [{ name: "s", url: "http://localhost/mcp", headers: { "X-Team": "eng", "a.b": "c" } }],
+    });
+    expect(cmd.filter((a) => a.startsWith("mcp_servers."))).toEqual([
+      'mcp_servers.s.url="http://localhost/mcp"',
+      'mcp_servers.s.http_headers.X-Team="eng"',
+      'mcp_servers.s.http_headers."a.b"="c"',
+    ]);
+  });
+
+  test("stdio servers keep their command/args/env flags", () => {
+    const cmd = argv(new CodexRuntime(), { ...codex, mcpServers: [{ name: "t", command: "tack", args: ["x"], env: { K: "v" } }] });
+    expect(cmd.filter((a) => a.startsWith("mcp_servers."))).toEqual([
+      'mcp_servers.t.command="tack"',
+      'mcp_servers.t.args=["x"]',
+      'mcp_servers.t.env.K="v"',
+    ]);
+  });
+});
+
+describe("loadConfig with http servers", () => {
+  test("jira.mcpServer naming an http server fails at load time", async () => {
+    const path = configFile(`supervisorMcpServers: [{ name: "atl", url: "https://mcp.example/mcp" }],
+  jira: { mcpServer: "atl", siteUrl: "https://jira.example" },`);
+    await expect(loadConfig(path)).rejects.toThrow(
+      `jira.mcpServer = "atl" is an HTTP server; Tack's Jira watcher needs a command-based (stdio) server`,
+    );
+  });
+
+  test("stdio commands are still home-expanded and http entries pass through untouched", async () => {
+    const path = configFile(`supervisorMcpServers: [
+    { name: "local", command: "~/bin/mcp" },
+    { name: "glean", url: "${GLEAN_URL}" },
+  ],`);
+    const config = await loadConfig(path);
+    expect(config.supervisorMcpServers).toEqual([
+      { name: "local", command: join(homedir(), "bin/mcp"), args: [] },
+      { name: "glean", url: GLEAN_URL },
+    ]);
+  });
+});
+
+test("read_config redaction covers http headers as well as stdio env", () => {
+  const view = redactConfig({
+    supervisorMcpServers: [
+      { name: "s", url: "https://x/mcp", headers: { Authorization: "Bearer t0ken", "X-Team": "eng" } },
+      { name: "a", command: "uvx", env: { TOKEN: "s3cret" } },
+    ],
+  });
+  expect(JSON.stringify(view)).not.toContain("t0ken");
+  expect(view.supervisorMcpServers).toEqual([
+    { name: "s", url: "https://x/mcp", headers: { Authorization: "<redacted>", "X-Team": "<redacted>" } },
+    { name: "a", command: "uvx", env: { TOKEN: "<redacted>" } },
+  ]);
+});
