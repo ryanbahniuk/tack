@@ -365,8 +365,16 @@ export function createConfigReloader(path: string, initial: TackConfig) {
  */
 export async function runSupervisorServer(sessionId: string): Promise<void> {
   const config = await loadConfig();
-  const reloader = createConfigReloader(CONFIG_PATH, config);
   const stopBaseCache = startBaseCacheRefresher(config);
+  const server = createSupervisorServer(sessionId, config);
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  const previousClose = transport.onclose;
+  transport.onclose = () => { stopBaseCache(); previousClose?.(); };
+}
+
+export function createSupervisorServer(sessionId: string, config: TackConfig, configPath = CONFIG_PATH): McpServer {
+  const reloader = createConfigReloader(configPath, config);
   const server = new McpServer({ name: "tack-supervisor", version: "1.0.0" });
 
   const requireSession = () => {
@@ -378,6 +386,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "list_projects",
     {
+      title: "List projects",
       description: "List the projects available to work in, with their descriptions.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
@@ -394,11 +403,13 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   );
 
   server.registerTool("list_personas", {
+    title: "List reviewer personas",
     description: "List configured reviewer personas when the human explicitly asks.",
     inputSchema: {}, annotations: { readOnlyHint: true },
   }, async () => text((await reloader.get()).personas));
 
   server.registerTool("review_agent", {
+    title: "Start persona review",
     description: "Run a persona review only when the human explicitly asks. Returns immediately.",
     inputSchema: { persona: z.string(), agentId: z.string(), prompt: z.string().optional(), model: z.string().optional() },
   }, async ({ persona: name, agentId, prompt, model }) => {
@@ -416,6 +427,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "sync_projects",
     {
+      title: "Sync project snapshots",
       description:
         "Call this FIRST, with the projects the task affects, before reading any code. Fetches each project " +
         "and checks out its latest default branch into a read-only snapshot worktree, returning the path. " +
@@ -461,6 +473,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "set_shared_context",
     {
+      title: "Update shared contract",
       description:
         "Author or update the shared contract all agents must follow (the cross-agent coordination context). " +
         "Call this before spawning agents, and again when the plan changes.",
@@ -481,6 +494,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "request_plan_approval",
     {
+      title: "Request plan approval",
       description:
         "Present your full plan in an Accept/Decline form. Accept approves. Decline prompts the human for the " +
         "changes they want, which come back as feedback: revise the plan and call this again. If they dismiss the " +
@@ -505,6 +519,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "spawn_agent",
     {
+      title: "Spawn agent",
       description:
         "Delegate a task to a new agent in the given project. The agent runs autonomously in its own " +
         "worktree; prefer continue_agent for follow-ups on an existing agent's unit before its PR is open. " +
@@ -605,6 +620,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "continue_agent",
     {
+      title: "Continue agent",
       description:
         "Continue a done or failed agent's conversation in its existing worktree for follow-up work on its unit " +
         "before a PR is open, including reconciling its own work. Plan-gated like spawn_agent. " +
@@ -628,6 +644,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "open_pr",
     {
+      title: "Open pull request",
       description:
         "Open a pull request for a finished agent's committed work. YOU own PRs — agents no longer open their " +
         "own. " +
@@ -784,6 +801,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "fix_pr",
     {
+      title: "Fix pull request",
       description:
         "Update an existing session PR (opened by this session or adopted with link_pr): use this for any change to an open PR, including follow-ups the " +
         "human asked for (put them in `prompt`), a conflict that persists, or a failed fix run (pass `model` " +
@@ -923,6 +941,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "read_config",
     {
+      title: "Read Tack config",
       description:
         "Show the human's Tack config: the raw authored config (MCP server env values redacted), the effective " +
         "values of scalar settings, and the denylisted paths update_config can't change.",
@@ -935,6 +954,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "update_config",
     {
+      title: "Update Tack config",
       description:
         "Change the human's Tack config, only when the human asks. The human sees the diff and must confirm; " +
         "nothing is written otherwise. Paths are segment lists; in projects/personas a segment names the entry " +
@@ -955,7 +975,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
     },
   );
 
-  server.registerTool("set_pr_fix", { description: "Set PR auto-fix only when the human asks.", inputSchema: { enabled: z.boolean() } }, async ({ enabled }) => {
+  server.registerTool("set_pr_fix", { title: "Set PR auto-fix", description: "Set PR auto-fix only when the human asks.", inputSchema: { enabled: z.boolean() } }, async ({ enabled }) => {
     const config = await reloader.get();
     requireSession();
     await setPrFix(sessionId, enabled, config);
@@ -965,6 +985,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "check_prs",
     {
+      title: "Check pull requests",
       description:
         "Snapshot of this session's pull requests as the PR watcher sees them: state, mergeability, " +
         "review feedback and failing CI checks (pending, and handled with the decision + reply link), and the pr_fix agents Tack " +
@@ -1046,6 +1067,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "link_jira_ticket",
     {
+      title: "Link Jira ticket",
       description:
         "Link a JIRA ticket this session is working on (e.g. one named in the problem, or one you found via " +
         "the Atlassian MCP) so the human sees it beside the session's agents and PRs, with its live status. " +
@@ -1083,6 +1105,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "unlink_jira_ticket",
     {
+      title: "Unlink Jira ticket",
       description:
         "Stop tracking a JIRA ticket on this session (e.g. linked by mistake). Local only — Jira is untouched.",
       inputSchema: { key: z.string().describe("Ticket key, e.g. ABC-123") },
@@ -1098,6 +1121,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "link_readme",
     {
+      title: "Link session README",
       description: "Set or replace this session's README link to an existing page URL (e.g. a claude.ai artifact) when the human asks, or for a page just published at their request. Local only; no network or model call. A later tack session readme regenerate republishes into that URL.",
       inputSchema: { url: z.string().describe("Existing page URL to link as this session's README") },
     },
@@ -1106,6 +1130,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "unlink_readme",
     {
+      title: "Unlink session README",
       description: "Clear this session's README link when the human asks. Local only; no network or model call. A linked URL would otherwise be republished into by a later tack session readme regenerate.",
       inputSchema: {},
     },
@@ -1118,6 +1143,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "link_pr",
     {
+      title: "Link pull request",
       description:
         "Adopt an existing GitHub PR (e.g. a PR URL in the problem) in one of your projects into this session, so " +
         "check_prs, the PR watcher and fix_pr cover it. Read-only on GitHub. Refuses merged/closed and fork PRs. " +
@@ -1150,6 +1176,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "unlink_pr",
     {
+      title: "Unlink pull request",
       description:
         "Stop tracking a PR adopted with link_pr (e.g. linked by mistake). Refuses PRs this session opened and " +
         "PRs with a fix still running or awaiting its push. Local only — GitHub is untouched.",
@@ -1177,6 +1204,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "search_past_sessions",
     {
+      title: "Search past sessions",
       description:
         "Search summaries of PAST sessions (archived included; never this one) that opened at least one PR, " +
         "most recent first, to find similar prior work and its PRs. Every whitespace-separated query term must " +
@@ -1197,6 +1225,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "read_past_session",
     {
+      title: "Read past session",
       description:
         "Read a past session's full summary (goal/contract and the PRs it opened with their descriptions), plus " +
         "per PR its state and how review feedback was addressed (author, location, decision, comment and reply). " +
@@ -1214,6 +1243,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "check_agents",
     {
+      title: "Check agents",
       description: "Snapshot of this session's agents: status, model, cost (non-blocking).",
       inputSchema: {},
       annotations: { readOnlyHint: true },
@@ -1224,6 +1254,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "wait_for_agents",
     {
+      title: "Wait for agents",
       description:
         "Block until the given agents (or all agents) reach a terminal state (done/failed/stopped), or the " +
         "timeout elapses. Returns their final status. Prefer this over polling check_agents.\n\n" +
@@ -1274,6 +1305,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "read_agent_output",
     {
+      title: "Read agent output",
       description: "Read an agent's final result and a preview of its diff.",
       inputSchema: { agentId: z.string() },
       annotations: { readOnlyHint: true },
@@ -1305,6 +1337,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "check_conflicts",
     {
+      title: "Check conflicts",
       description:
         "Check for collisions across the session's agents BEFORE opening PRs: files that more than one agent " +
         "changed in the same project (a merge conflict waiting to happen across the N branches). Run this once " +
@@ -1328,6 +1361,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "list_amendments",
     {
+      title: "List amendments",
       description: "Pending amendment proposals from agents, awaiting your adjudication.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
@@ -1345,6 +1379,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   server.registerTool(
     "resolve_amendment",
     {
+      title: "Resolve amendment",
       description:
         "Adjudicate a pending amendment. On accept you may supply revised shared-context text, which becomes " +
         "the new contract version.",
@@ -1368,10 +1403,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
     },
   );
 
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  const previousClose = transport.onclose;
-  transport.onclose = () => { stopBaseCache(); previousClose?.(); };
+  return server;
 }
 
 function text(value: unknown) {
