@@ -171,9 +171,9 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | `S` | Session actions: `c` new, `m` view amendments, `D` README actions, `r` restart, `b` boot, `B` unboot, `h` hold/unhold, `x` stop, `a` archive/unarchive, `d` delete. Restart asks first, parks the supervisor in tmux, revives dropped agents and restarts a dead or stale PR watcher. README actions offer `r` refresh (regenerate and republish to the current destination, or the default; asks first and names it), `o` open, `c` copy and `p` publish to… (pick Claude Artifact / Confluence / Google Doc / local, then confirm); open and copy need an existing README |
 | `t` | Ticket actions: `o` open this session's tickets, `t` browse all tickets, `p` poll Jira now. The tickets view: every Jira ticket linked to any session, archived ones included whatever `z` says (open work first, newest link first), with its session and state. `f` cycles the status filter (all, open, in progress, to do, done), `a` hides or shows archived sessions, `/` filters by ticket key or title and session id or title (`enter` keeps it, `esc` clears it). `enter`/`o` opens a ticket, `g` jumps to its session (showing archived sessions if needed), `P` polls the filtered tickets’ sessions; `esc`/`q` goes back |
 | `p` | PR actions menu. First pick the target: `All PRs (N)` or one PR (skipped when the session has a single PR; PRs with their own auto-fix off say `pr-fix off`). Then pick an action: `o` open in the browser (every PR for All PRs), `c` copy the link (single PR only), `p` poll now, `R` review with a persona, `f` toggle auto-fix (the session switch for All PRs, that PR's own switch otherwise). `j`/`k` + `enter` also work; `esc`/`q` cancels |
-| `a` | Archive, or unarchive (asks first); also in Session actions |
+| `a` | Archive, or unarchive (asks first); also in Session actions. Archiving asks first when it would close open PRs |
 | `h` | Also in Session actions. Toggle hold; on-hold sessions remain visible below other sessions and keep running. Hold turns PR auto-fix off; unhold turns it back on |
-| `d` | Delete (asks first); also in Session actions |
+| `d` | Delete (asks first, naming how many open PRs it will close); also in Session actions |
 | `z` | Show or hide archived sessions |
 | `C` | Edit the Tack config, then reload it and refresh stale sessions |
 | `s` | Cycle layout: split → list-only → full-screen Insights |
@@ -221,9 +221,9 @@ Bare `tack session` lists sessions. `sessions` is accepted as an alias.
 | `tack session restart <session> \| --all` | Get a session healthy and current after a Tack update (`stale`), sleep, or a lost connection: restart the supervisor (even mid-turn; a pending plan is re-presented), revive dropped agents, restart a dead or stale PR watcher, then park the supervisor detached in tmux and hand the terminal back (attach with `resume`). Without tmux the supervisor stays stopped until `tack session resume`. `--all` covers every active session. `refresh` and `reconnect` remain available as deprecated aliases. |
 | `tack session stop <session>` | Stop the session and its agents. |
 | `tack session hold <session>` / `unhold <session>` | Organize a session on hold or return it to active without stopping running processes. Hold turns PR auto-fix off; unhold turns it back on. |
-| `tack session archive <session>` | Stop and hide it, remembering which agents were interrupted. |
+| `tack session archive <session>` | Close its open Tack-opened PRs, then stop and hide it, remembering which agents were interrupted. Unarchive doesn't reopen them. |
 | `tack session unarchive <session>` | Restore it and resume the interrupted agents (then rejoin with `resume`). |
-| `tack session delete <session>` | Kill processes and purge worktrees, artifacts and DB rows. This can't be undone. |
+| `tack session delete <session>` | Close its open Tack-opened PRs, then kill processes and purge worktrees, artifacts and DB rows. This can't be undone. |
 
 `tack session resume` refreshes stale Tack processes automatically when the session
 is idle. Dashboard config saves also refresh idle stale processes; without tmux,

@@ -7,6 +7,9 @@ import {
   getAgent,
   getSession,
   listAgents,
+  listSessionPrs,
+  setSessionPrState,
+  type SessionPrRow,
   listInterruptedAgents,
   markAgentInterrupted,
   clearAgentInterrupted,
@@ -21,6 +24,7 @@ import { isAlive } from "../process/self";
 import { tmuxKillSession } from "./tmux";
 import { setPrFix } from "./pr-fix";
 import type { TackConfig } from "../config/schema";
+import { buildSessionCloseComment, closePr, ghViewerLogin } from "../projects/prs";
 import { purgeSessionWorktrees, sessionSnapshotsRoot } from "../worktree/worktree";
 
 function kill(pid: number | null | undefined): void {
@@ -133,4 +137,36 @@ export function deleteSession(sessionId: string): void {
   for (const dir of [ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR]) {
     rmSync(join(dir, sessionId), { recursive: true, force: true });
   }
+}
+
+/** PRs Tack opened that are still open; adopted (`link_pr`) PRs are never closed. */
+export function closableSessionPrs(sessionId: string): SessionPrRow[] {
+  return listSessionPrs(sessionId).filter(pr => pr.state === "open" && pr.linked_at == null);
+}
+
+export interface ClosePrsResult {
+  closed: SessionPrRow[];
+  failed: Array<{ pr: SessionPrRow; error: string }>;
+}
+
+/**
+ * Closes the session's Tack-opened PRs before an archive or delete. Never throws:
+ * each failure is reported so the caller can surface it and still archive/delete.
+ */
+export async function closeSessionPrs(sessionId: string, config: TackConfig, reason: "archived" | "deleted"): Promise<ClosePrsResult> {
+  const result: ClosePrsResult = { closed: [], failed: [] };
+  for (const pr of closableSessionPrs(sessionId)) {
+    try {
+      const repoPath = config.projects.find(p => p.name === pr.project_name)?.path;
+      if (!repoPath) throw new Error(`project ${pr.project_name ?? "(none)"} is not configured`);
+      if (pr.number == null) throw new Error("PR number is unknown");
+      const sender = await ghViewerLogin(repoPath).catch(() => null);
+      await closePr(repoPath, pr.number, buildSessionCloseComment(sessionId, reason, sender));
+      setSessionPrState(pr.id, "closed");
+      result.closed.push(pr);
+    } catch (error) {
+      result.failed.push({ pr, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return result;
 }

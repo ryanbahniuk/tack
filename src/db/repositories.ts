@@ -864,6 +864,10 @@ export function setSessionPrStatus(
     );
 }
 
+export function setSessionPrState(id: string, state: string): void {
+  getDb().prepare(`UPDATE session_prs SET state = ?, updated_at = ? WHERE id = ?`).run(state, nowIso(), id);
+}
+
 /** Records where the PR's description body (as passed to `open_pr`) lives on disk. */
 export function setSessionPrBodyRef(id: string, ref: string): void {
   getDb().prepare(`UPDATE session_prs SET body_ref = ? WHERE id = ?`).run(ref, id);

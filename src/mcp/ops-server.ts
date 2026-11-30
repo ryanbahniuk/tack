@@ -13,7 +13,7 @@ import { claudeReportTranscriptPath, extractReportTranscript, readReportFile, re
 import { tmuxCapturePane } from '../session/tmux';
 import { readPastSession, searchPastSessions, sessionSummaryText } from '../session/summary';
 import { LOGS_DIR } from '../paths';
-import { archiveSession, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from '../session/lifecycle';
+import { archiveSession, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from '../session/lifecycle';
 import { restartSession, parkRestartedSupervisor } from '../session/restart';
 import { startRemoteReview } from '../session/review';
 import { setPrFix } from '../session/pr-fix';
@@ -77,10 +77,11 @@ export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<voi
   server.registerTool('start_review', { description: 'Start a requested review.', inputSchema: { sessionId: sid, persona: sid, prompt: z.string().optional(), prId: z.string().optional() } }, async ({ sessionId, persona, prompt, prId }) => result(startRemoteReview(await loadConfig(), sessionId, { persona, prompt, prId })));
   server.registerTool('set_pr_fix', { description: 'Set automatic PR fixes.', inputSchema: { sessionId: sid, enabled: z.boolean(), prId: z.string().optional() } }, async ({ sessionId, enabled, prId }) => { await setPrFix(sessionId, enabled, await loadConfig(), { prId }); return result('ok'); });
   server.registerTool('poll_prs', { description: 'Poll PRs.', inputSchema: { sessionId: sid, prId: z.string().optional() } }, async ({ sessionId, prId }) => result(await triggerPrWatch(sessionId, await loadConfig(), undefined, { prId })));
+  const closePrsFor = async (sessionId: string, reason: 'archived' | 'deleted') => { const { closed, failed } = await closeSessionPrs(sessionId, await loadConfig(), reason); return { closedPrs: closed.map(pr => pr.url), failedPrs: failed.map(f => ({ url: f.pr.url, error: f.error })) }; };
   const requireApprovalSupport = () => { if (process.env.TACK_OPS_GATED_DISABLED === '1') throw new Error('This runtime cannot enforce per-call approval for this action.'); };
-  server.registerTool('archive_session', { description: 'Archive a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); archiveSession(sessionId); return result('ok'); });
+  server.registerTool('archive_session', { description: "Archive a session. Closes the session's open PRs that Tack opened (adopted PRs stay open) before archiving.", inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); const prs = await closePrsFor(sessionId, 'archived'); archiveSession(sessionId); return result({ archived: sessionId, ...prs }); });
   server.registerTool('stop_session', { description: 'Stop a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); stopSession(sessionId); return result('ok'); });
   server.registerTool('restart_session', { description: 'Restart a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); const config = await loadConfig(), restart = await restartSession(sessionId, config), parked = await parkRestartedSupervisor(sessionId, config); return result({ restart, parked }); });
-  server.registerTool('delete_session', { description: 'Delete a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); deleteSession(sessionId); return result('ok'); });
+  server.registerTool('delete_session', { description: "Delete a session. Closes the session's open PRs that Tack opened (adopted PRs stay open) before deleting.", inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); const prs = await closePrsFor(sessionId, 'deleted'); deleteSession(sessionId); return result({ deleted: sessionId, ...prs }); });
   await server.connect(new StdioServerTransport());
 }

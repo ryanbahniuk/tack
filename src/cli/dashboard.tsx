@@ -39,7 +39,7 @@ import {
 import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionWorking } from "./liveness";
 import { refreshAllStaleSessions, staleSessionIds } from "../session/refresh";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../session/restart";
-import { archiveSession, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
+import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
 import { CONFIG_PATH, collapseHome } from "../paths";
 import { editorInvocation } from "../util/editor";
 import { resolveEditTarget } from "../session/edit";
@@ -262,7 +262,8 @@ export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "
 
 /** A pending yes/no confirmation for stopping, deleting, or restoring work. */
 type Confirm =
-  | { action: "delete" | "stop"; id: string }
+  | { action: "stop"; id: string }
+  | { action: "archive" | "delete"; id: string; count: number }
   | { action: "edit"; agentId: string; path: string }
   | { action: "unarchive"; id: string; count: number }
   | { action: "restart"; id: string; count: number; planPending: boolean; stale: boolean; midTurn: boolean }
@@ -830,6 +831,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     case "a":
       if (view.session.status === "archived") {
         setConfirm({ action: "unarchive", id: view.session.id, count: listInterruptedAgents(view.session.id).length });
+      } else if (closableSessionPrs(view.session.id).length > 0) {
+        setConfirm({ action: "archive", id: view.session.id, count: closableSessionPrs(view.session.id).length });
       } else {
         archiveSession(view.session.id);
         setNotice(`archived ${view.session.id} · z to show archived, a to restore`);
@@ -837,7 +840,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       }
       break;
     case "d":
-      setConfirm({ action: "delete", id: view.session.id });
+      setConfirm({ action: "delete", id: view.session.id, count: closableSessionPrs(view.session.id).length });
       break;
     }
   };
@@ -927,9 +930,28 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
             else setNotice(`${summary} · could not park in tmux · enter to resume`);
           })().catch(err => setNotice(`restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
           return;
-        } else if (confirm.action === "delete") {
-          deleteSession(confirm.id);
-          setNotice(`deleted ${confirm.id}`);
+        } else if (confirm.action === "archive" || confirm.action === "delete") {
+          const { action, id, count } = confirm;
+          setConfirm(null);
+          const finish = (prs?: string) => {
+            const suffix = prs ? ` · ${prs}` : "";
+            if (action === "archive") {
+              archiveSession(id);
+              setNotice(`archived ${id}${suffix} · z to show archived, a to restore`);
+            } else {
+              deleteSession(id);
+              setNotice(`deleted ${id}${suffix}`);
+            }
+          };
+          if (count === 0) { finish(); refresh(); return; }
+          if (!config) { finish("config unavailable, PRs left open"); refresh(); return; }
+          setSessionRefreshing(true);
+          setNotice(`closing ${count} PR(s) for ${id}…`);
+          void (async () => {
+            const { closed, failed } = await closeSessionPrs(id, config, action === "archive" ? "archived" : "deleted");
+            finish(`closed ${closed.length} PR(s)${failed.length ? ` · ${failed.length} failed: ${failed.map(f => `${f.pr.url} (${f.error})`).join(", ")}` : ""}`);
+          })().catch(err => setNotice(`${action} failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
+          return;
         } else if (confirm.action === "unarchive") {
           const { resumedAgents } = unarchiveSession(confirm.id);
           setCursorId(confirm.id);
@@ -1236,7 +1258,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     : confirm.action === "steal"
       ? `Steal ${confirm.projects.join(", ")} from ${[...new Set(confirm.holders)].join(", ")}? (y/N)`
     : confirm.action === "delete"
-    ? `Delete ${confirm.id} and its worktrees + artifacts? This can't be undone. (y/N)`
+    ? `Delete ${confirm.id} and its worktrees + artifacts${confirm.count ? `, and close ${confirm.count} open PR(s)` : ""}? This can't be undone. (y/N)`
+    : confirm.action === "archive"
+    ? `Archive ${confirm.id} and close ${confirm.count} open PR(s)? (y/N)`
     : confirm.action === "restart"
       ? `Restart ${confirm.id}? Restarts the supervisor detached in tmux${confirm.count ? `, revives ${confirm.count} dropped agent(s)` : ""}${confirm.stale ? " · onto new Tack code (stale)" : ""}${confirm.midTurn ? " · interrupts the current turn" : ""}${confirm.planPending ? " · pending plan will be re-presented" : ""}. (y/N)`
     : confirm.action === "unarchive"
