@@ -161,6 +161,7 @@ describe("open_pr draft defaults", () => {
         const open = spyOn(prs, "openSessionPr").mockResolvedValue({ url: `https://github.com/acme/app/pull/${session.id}`, number: 7, headBranch: "pr" });
         const spies = [open,
           spyOn(config, "loadConfig").mockResolvedValue(cfg),
+          spyOn(worktree, "ensureSignedCommits").mockResolvedValue({ status: "skipped" }),
           spyOn(worktree, "commitWorktreeAsync").mockResolvedValue(false),
           spyOn(worktree, "syncBranchWithBase").mockResolvedValue({ status: "up_to_date", base: "main", fetched: true }),
           spyOn(watch, "spawnPrWatcher").mockReturnValue(null),
