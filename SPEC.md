@@ -664,7 +664,7 @@ refresh tick.
 - **PRs** — `gh pr list` per touched repo, matched to `tack/pr/<sessionId>/…`
   branches or stored session PR head branches, upserted into `session_prs`. `p` opens the PR actions menu: pick All PRs
   or one PR (skipped for a single PR), then open, copy link (single PR), poll, review
-  with a persona, or toggle auto-fix for that target.
+  with a persona, toggle auto-fix for that target, or use `s` to squash and rebase a single PR onto its base.
   Existing PRs adopted with `link_pr` (`src/session/link-pr.ts`) are ordinary rows with
   `linked_at` set (discovery never clobbers or drops them): `ready_promoted_at` is latched so they
   are never auto-promoted, and pre-link feedback/CI is baselined as handled

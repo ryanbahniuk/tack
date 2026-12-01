@@ -19,12 +19,12 @@ const URL_BASE = "https://github.com/acme/app/pull";
 
 async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[] }) {
   const config = {
-    projects: [], personas: (opts.personas ?? []).map(name => ({ name, description: name })),
+    projects: [{ name: "app", path: process.cwd() }], personas: (opts.personas ?? []).map(name => ({ name, description: name })),
     readme: { publisher: "local" }, prWatch: { intervalSeconds: 3600, enabled: true },
   } as unknown as TackConfig;
   const session = createSession({});
   for (let n = 1; n <= opts.prs; n++)
-    upsertSessionPr({ sessionId: session.id, url: `${URL_BASE}/${n}`, number: n, title: `Change ${n}`, state: "open", projectName: "app", headBranch: `b${n}` });
+    upsertSessionPr({ sessionId: session.id, url: `${URL_BASE}/${n}`, number: n, title: `Change ${n}`, state: "open", projectName: "app", headBranch: `b${n}`, baseBranch: "main" });
   const prRows = listSessionPrs(session.id).sort((a, b) => a.number! - b.number!);
   // Flags are set before the first render; the dashboard only re-snapshots every second.
   if (opts.sessionFixOff) setSessionPrFixEnabled(session.id, false);
@@ -82,9 +82,9 @@ test("one PR skips the target step and shows the PR header and url", async () =>
     expect(ui.frame()).not.toContain("All PRs");
     expect(ui.frame()).toContain("#1 · Change 1");
     expect(ui.frame()).toContain(`${URL_BASE}/1`);
-    for (const label of ["o  Open in browser", "c  Copy link", "p  Poll now", "R  Review with persona…", "f  Auto-fix: on → turn off"])
+    for (const label of ["o  Open in browser", "c  Copy link", "p  Poll now", "R  Review with persona…", "f  Auto-fix: on → turn off", "s  Squash & rebase onto base"])
       expect(ui.frame()).toContain(label);
-    expect(ui.frame()).toContain("j/k move · enter select · o/c/p/R/f · esc/q cancel");
+    expect(ui.frame()).toContain("j/k move · enter select · o/c/p/R/f/s · esc/q cancel");
     await ui.press("\u001b");
     expect(ui.frame()).toContain("cancelled");
     expect(ui.frame()).not.toContain("Poll now");
@@ -239,4 +239,30 @@ test("the old R and F PR shortcuts no longer act (O now opens ops)", async () =>
     expect(ui.frame()).not.toContain("choose a persona");
     expect(getSession(ui.id)!.pr_fix_enabled).toBe(1);
   } finally { ui.cleanup(); }
+});
+
+
+test("squash requires a single PR", async () => {
+  const ui = await mount({ prs: 2 });
+  try { await ui.press("p"); await ui.press("\r"); await ui.press("s"); expect(ui.frame()).toContain("pick a single PR to squash"); }
+  finally { ui.cleanup(); }
+});
+
+
+test("squash confirmation cancels without starting git", async () => {
+  const ui = await mount({ prs: 1 });
+  const worktree = await import("../src/worktree/worktree");
+  const squash = spyOn(worktree, "squashPrBranch");
+  try {
+    await ui.press("p"); await ui.press("s");
+    expect(ui.frame()).toContain("Squash #1 onto main and force-push? (y/n)");
+    await ui.press("n"); expect(ui.frame()).toContain("cancelled"); expect(squash).not.toHaveBeenCalled();
+  } finally { squash.mockRestore(); ui.cleanup(); }
+});
+
+test("squash refuses a busy PR fix", async () => {
+  const ui = await mount({ prs: 1 });
+  const busy = spyOn(prwatch, "prFixBusy").mockReturnValue(true);
+  try { await ui.press("p"); await ui.press("s"); expect(ui.frame()).toContain("a PR fix is running on #1 · try again when it finishes"); }
+  finally { busy.mockRestore(); ui.cleanup(); }
 });

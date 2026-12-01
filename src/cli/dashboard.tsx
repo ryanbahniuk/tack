@@ -48,8 +48,9 @@ import { optionWorkspace, runWorkspaceShell, shellExitNotice, shellPickerOptions
 import { selfCommand } from "../process/self";
 import { isTerminalAgentStatus } from "./follow";
 import { agentArtifactPath, readArtifact } from "../artifacts/store";
-import { refreshSessionPrs } from "../projects/prs";
-import { isWatchablePr, spawnPrWatcher, triggerPrWatch } from "../prwatch/watch";
+import { refreshSessionPrs, fetchPrBody } from "../projects/prs";
+import { remoteDefaultBranch, squashCommitMessage, squashPrBranch } from "../worktree/worktree";
+import { isWatchablePr, prFixBusy, spawnPrWatcher, triggerPrWatch } from "../prwatch/watch";
 import { isAlive } from "../process/self";
 import { closeJiraClient, refreshSessionJiraTickets, resolveTicketUrl, type JiraRefreshResult } from "../projects/jira";
 import { ensureConfigExists } from "../config/ensure";
@@ -220,6 +221,7 @@ const PR_ACTIONS = [
   { key: "p", label: "Poll now", single: false },
   { key: "R", label: "Review with persona…", single: false },
   { key: "f", label: "Toggle auto-fix", single: false },
+  { key: "s", label: "Squash & rebase onto base", single: true },
 ] as const;
 type PrAction = (typeof PR_ACTIONS)[number]["key"];
 
@@ -265,6 +267,7 @@ export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "
 
 /** A pending yes/no confirmation for stopping, deleting, or restoring work. */
 type Confirm =
+  | { action: "squash"; sessionId: string; prId: string; label: string; base: string }
   | { action: "stop"; id: string }
   | { action: "archive" | "delete"; id: string; count: number }
   | { action: "edit"; agentId: string; path: string }
@@ -743,6 +746,17 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     if (target !== "all" && !pr) return setNotice("that PR is no longer in this session");
     const label = pr ? `#${pr.number ?? "?"}` : id;
     switch (action) {
+      case "s": {
+        if (!pr) return setNotice("pick a single PR to squash");
+        if (pr.state !== "open" && pr.state !== "draft") return setNotice(`${label} is not open`);
+        if (!pr.head_branch) return setNotice(`${label} has no head branch`);
+        const project = config?.projects.find(p => p.name === pr.project_name);
+        if (!project) return setNotice(`project for ${label} is not configured`);
+        if (prFixBusy(pr.id)) return setNotice(`a PR fix is running on ${label} · try again when it finishes`);
+        const base = pr.base_branch || remoteDefaultBranch(project.path)?.replace(/^origin\//, "");
+        if (!base) return setNotice(`cannot determine the base branch for ${label}`);
+        return setConfirm({ action: "squash", sessionId: id, prId: pr.id, label, base });
+      }
       case "o": {
         const urls = pr ? [pr.url] : view.prs.map((p) => p.url);
         for (const url of urls) openUrl(url);
@@ -919,7 +933,24 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     // worktrees and artifacts irreversibly.
     if (confirm) {
       if (input === "y" || input === "Y" || (key.return && (confirm.action === "delete" || confirm.action === "stop"))) {
-        if (confirm.action === "readme") {
+        if (confirm.action === "squash") {
+          const pending = confirm;
+          setConfirm(null);
+          const pr = listSessionPrs(pending.sessionId).find(p => p.id === pending.prId);
+          const project = config?.projects.find(p => p.name === pr?.project_name);
+          if (!config || !pr || !project || !pr.head_branch || !pr.number) return setNotice("PR or project is no longer available");
+          if (prFixBusy(pr.id)) return setNotice(`a PR fix is running on ${pending.label} · try again when it finishes`);
+          setNotice(`squashing ${pending.label}…`);
+          void (async () => {
+            const body = await fetchPrBody(project.path, pr.number!);
+            const result = await squashPrBranch(project.path, { headBranch: pr.head_branch!, baseBranch: pending.base, message: subjects => squashCommitMessage({ title: pr.title ?? pending.label, body, commitSubjects: subjects }) });
+            if (result.status === "squashed") setNotice(`squashed ${pending.label} into 1 signed commit (${result.sha.slice(0, 7)}) on ${result.base}`);
+            else if (result.status === "unchanged") setNotice(`${pending.label} is already one signed commit on ${pending.base}`);
+            else if (result.status === "conflict") setNotice(`squash failed for ${pending.label}: conflicts with ${pending.base} in ${result.files.join(", ")}`);
+            else setNotice(`squash failed for ${pending.label}: ${result.error}`);
+          })().catch(err => setNotice(`squash failed for ${pending.label}: ${String(err.message ?? err).split("\n")[0]}`)).finally(() => { refresh(); void triggerPrWatch(pending.sessionId, config, undefined, { prId: pending.prId }).catch(() => {}); });
+          return;
+        } else if (confirm.action === "readme") {
           if (confirm.publisher) spawnSessionReadmer(confirm.id, confirm.publisher);
           else spawnSessionReadmer(confirm.id);
           setNotice(`generating README for ${confirm.id} · tack session show ${confirm.id} for the link`);
@@ -1288,7 +1319,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     }
   });
 
-  const confirmText = confirm ? (confirm.action === "readme"
+  const confirmText = confirm ? (confirm.action === "squash"
+    ? `Squash ${confirm.label} onto ${confirm.base} and force-push? (y/n)`
+    : confirm.action === "readme"
     ? `Generate a README for ${confirm.id} ${confirm.local ? "and save it locally" : `and publish it to ${confirm.label} (private)`}? (y/N)`
     : confirm.action === "discard"
     ? `Discard ${confirm.label}? ${confirm.risk.length ? `Loses ${confirm.risk.join(", ")}.` : "Nothing uncommitted or unpushed."} Removes its worktree and local branch; remote branches are kept. (y/N)`
@@ -1355,7 +1388,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         const label = a.key === "f" ? `Auto-fix: ${fixOn ? "on → turn off" : "off → turn on"}` : a.label;
         return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.single && !pr}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
       })}
-      <Text dimColor>j/k move · enter select · o/c/p/R/f · esc/q cancel</Text>
+      <Text dimColor>j/k move · enter select · o/c/p/R/f/s · esc/q cancel</Text>
     </Box>;
   }
 
