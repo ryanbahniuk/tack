@@ -81,7 +81,7 @@ import {
   type PrFeedbackItem,
   type PrStatus,
 } from "../projects/prs";
-import { commitWorktreeAsync, fastForwardPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, fastForwardPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
 import { buildPrFixPrompt } from "./prompt";
 import { probeCommitCi, scanReleases } from "./dependency";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
@@ -990,6 +990,18 @@ export async function postFix(
     const base = agent.diff_base ?? await worktreeBase(project.path, agent.branch);
     if (head && head !== base) {
       if (config.prWatch.autoPush) {
+        const signing = await ensureSignedCommits(agent.worktree_path, agent.branch);
+        if (signing.status === "error") {
+          const message = `Cannot push ${agent.branch}: re-signing ${signing.unsigned} unsigned commit(s) failed: ${signing.error}. Unlock your signing agent and retry with fix_pr.`;
+          clearProposal();
+          for (const f of items) {
+            markPrFeedbackHandled(f.id, { decision: "failed" });
+            for (const d of listPrDependencies(pr.session_id)) if (d.feedback_id === f.id) updatePrDependency(d.id, { status: "failed", detail: message });
+          }
+          setAgentError(agent.id, message);
+          markAgentPostFixed(agent.id, "failed");
+          return log(`${tag}: ${message}`);
+        }
         const push = await pushBranch(project.path, agent.branch, pr.head_branch);
         if (!push.ok) {
           // Someone moved the PR branch since we forked (or the remote refused).
@@ -999,9 +1011,9 @@ export async function postFix(
           markAgentPostFixed(agent.id, "push_rejected");
           return log(`${tag}: push rejected (${push.error}); released ${n} item(s) to retry next tick`);
         }
-        pushedSha = head;
+        pushedSha = await worktreeHead(agent.worktree_path);
         outcome = "pushed";
-        log(`${tag}: pushed ${pushedSha.slice(0, 7)} to ${pr.head_branch}`);
+        log(`${tag}: pushed ${pushedSha?.slice(0, 7)} to ${pr.head_branch}`);
       } else {
         outcome = "not_pushed";
         log(`${tag}: autoPush is off; commits left on ${agent.branch}`);

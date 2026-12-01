@@ -53,7 +53,7 @@ import { checkModelOffered } from "../runtimes/availability";
 import { spawnAgentRunner } from "../agent/detached";
 import { spawnSessionTitler } from "../session/title";
 import { manualWorkspaceDiff } from "../session/manual";
-import { commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot } from "../worktree/worktree";
 import {
   enrichCiLogs,
   normalizeCiFailures,
@@ -626,6 +626,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         prFixAgentId?: string;
         prFixSkipped?: string;
       } = await syncBranchWithBase(proj.path, branch, worktreePath, base);
+      const signing = await ensureSignedCommits(worktreePath, branch);
+      if (signing.status === "error") throw new Error(`Can't open the PR: ${signing.unsigned} commit(s) on ${branch} are unsigned and re-signing failed: ${signing.error}. Unlock your signing agent (e.g. 1Password) and call open_pr again.`);
       const asDraft = config.draftPrs || !!draft;
       const tickets = listSessionJiraTickets(sessionId).filter((ticket) => JIRA_KEY_RE.test(ticket.key));
       const ticket = tickets.find((row) => row.agent_id === agentId) ?? tickets[0];

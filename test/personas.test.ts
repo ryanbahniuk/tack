@@ -189,6 +189,7 @@ test("open_pr does not require persona reviews", async () => {
   setAgentWorktree(author.id, "/tmp", "author");
   setAgentRefs(author.id, { diffRef: "/diff" });
   const open = spyOn(prs, "openSessionPr").mockResolvedValue({ url: "https://github.com/acme/app/pull/1", number: 1, headBranch: "pr" }); mocks.push(open);
+  mocks.push(spyOn(worktree, "ensureSignedCommits").mockResolvedValue({ status: "skipped" }));
   const commit = spyOn(worktree, "commitWorktreeAsync").mockResolvedValue(false); mocks.push(commit);
   mocks.push(spyOn(worktree, "syncBranchWithBase").mockResolvedValue({ status: "up_to_date", base: "main", fetched: true }));
   mocks.push(spyOn(watch, "spawnPrWatcher").mockReturnValue(null));
