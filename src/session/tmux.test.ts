@@ -3,18 +3,18 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { selfCommand } from "../process/self";
-import { statusHintText, TMUX_NEW_SESSION_KEY, tmuxNewSessionBindingArgs, TMUX_TACK_BUG_KEY, tmuxTackBugBindingArgs } from "./tmux";
+import { statusHintText, TMUX_NEW_SESSION_KEY, tmuxNewSessionBindingArgs, TMUX_TACK_BUG_KEY, tmuxTackBugBindingArgs, TMUX_RESUME_KEY, tmuxResumeBindingArgs } from "./tmux";
 
 describe("tmux status hint", () => {
   test("shows detach, new session, and resume outside tmux", () => {
     expect(statusHintText("ses_abcd", "C-b", false)).toBe(
-      " #[bold]tack#[default] ses_abcd  ·  detach: C-b d  ·  new session: C-b N  ·  tack bug: C-b B  ·  resume: tack session resume ses_abcd ",
+      " #[bold]tack#[default] ses_abcd  ·  detach: C-b d  ·  new session: C-b N  ·  tack bug: C-b B  ·  resume: C-b R ",
     );
   });
 
   test("doubles a custom prefix for both shortcuts inside tmux", () => {
     expect(statusHintText("ses_abcd", "C-a", true)).toBe(
-      " #[bold]tack#[default] ses_abcd  ·  detach: C-a C-a d  ·  new session: C-a C-a N  ·  tack bug: C-a C-a B  ·  resume: tack session resume ses_abcd ",
+      " #[bold]tack#[default] ses_abcd  ·  detach: C-a C-a d  ·  new session: C-a C-a N  ·  tack bug: C-a C-a B  ·  resume: C-a C-a R ",
     );
   });
 });
@@ -52,6 +52,14 @@ test("bug binding is server-wide and reads the attach client's session through t
   expect(tmuxTackBugBindingArgs({ command: "/Ryan's tools/tack", args: ["session", "create", "--tack-bug-from-env"] })).toEqual([
     "-L", "tack", "bind-key", "B", "detach-client", "-E",
     "'/Ryan'\\''s tools/tack' 'session' 'create' '--tack-bug-from-env'",
+  ]);
+});
+
+test("resume binding is server-wide and resumes the attach client's session through the CLI", () => {
+  expect(TMUX_RESUME_KEY).toBe("R");
+  expect(tmuxResumeBindingArgs({ command: "/Ryan's tools/tack", args: ["session", "resume", "--from-env"] })).toEqual([
+    "-L", "tack", "bind-key", "R", "detach-client", "-E",
+    "'/Ryan'\\''s tools/tack' 'session' 'resume' '--from-env'",
   ]);
 });
 

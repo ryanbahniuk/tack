@@ -240,7 +240,7 @@ Bare `tack session` lists sessions. `sessions` is accepted as an alias.
 is idle. Dashboard config saves also refresh idle stale processes; without tmux,
 replacement supervisors stay stopped until you resume them.
 
-### tmux: detach, reattach, new session, bug report
+### tmux: detach, reattach, new session, bug report, resume
 
 With tmux installed, interactive supervisors run inside a Tack tmux server:
 
@@ -249,6 +249,7 @@ With tmux installed, interactive supervisors run inside a Tack tmux server:
 | `prefix d` | Detach and leave the supervisor running. Reattach with `tack session resume <session>`. |
 | `prefix N` | Park this supervisor and open a new Tack session. |
 | `prefix B` | Park it and open a new session that reports a **Tack bug**, with a bounded digest of this session. |
+| `prefix R` | Park it and run `tack session resume` for this session: refresh stale Tack processes, then reattach. |
 
 When you're nested inside your own tmux, press the prefix twice. The status bar
 shows the right keys. From any terminal, `tack session create --tack-bug-from

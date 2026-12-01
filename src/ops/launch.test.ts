@@ -13,7 +13,7 @@ test('ops attaches to a live TUI and otherwise resumes a stored conversation', (
 test('ops status points back to its launcher', () => {
   expect(statusHintText('ops', 'C-b', false, 'tack ops')).toContain('reopen: tack ops');
   expect(statusHintText('ops', 'C-b', false, 'tack ops')).not.toContain('session resume');
-  expect(statusHintText('ops', 'C-b', false)).toContain('resume: tack session resume ops');
+  expect(statusHintText('ops', 'C-b', false)).toContain('resume: C-b R');
 });
 
 import { dashboardLaunchCommand } from '../cli/dashboard';

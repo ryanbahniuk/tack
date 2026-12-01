@@ -33,6 +33,7 @@ const TMUX_SOCKET = "tack";
 /** Capital N in the prefix table opens a new session on Tack's private server. */
 export const TMUX_NEW_SESSION_KEY = "N";
 export const TMUX_TACK_BUG_KEY = "B";
+export const TMUX_RESUME_KEY = "R";
 
 /** argv (after the `tmux` binary) for a command on Tack's dedicated server: the
  * `-L <socket>` selector followed by the rest of the command. */
@@ -58,6 +59,10 @@ export function tmuxTackBugBindingArgs(invocation: ReturnType<typeof selfCommand
   return tmuxBindingArgs(TMUX_TACK_BUG_KEY, invocation);
 }
 
+export function tmuxResumeBindingArgs(invocation: ReturnType<typeof selfCommand>): string[] {
+  return tmuxBindingArgs(TMUX_RESUME_KEY, invocation);
+}
+
 function tmuxBindingArgs(key: string, invocation: ReturnType<typeof selfCommand>): string[] {
   const command = [invocation.command, ...invocation.args]
     .map((arg) => `'${arg.replaceAll("'", "'\\''")}'`)
@@ -72,6 +77,7 @@ export function tmuxBindNewSessionKey(): void {
   try {
     spawnSync("tmux", tmuxNewSessionBindingArgs(selfCommand(["session", "create"])), { stdio: "ignore" });
     spawnSync("tmux", tmuxTackBugBindingArgs(selfCommand(["session", "create", "--tack-bug-from-env"])), { stdio: "ignore" });
+    spawnSync("tmux", tmuxResumeBindingArgs(selfCommand(["session", "resume", "--from-env"])), { stdio: "ignore" });
   } catch {
     /* tmux absent or server unavailable */
   }
@@ -175,7 +181,7 @@ export function statusHintText(sessionId: string, prefix: string, nested: boolea
   const keys = nested ? `${prefix} ${prefix}` : prefix;
   return reopenCommand !== undefined
     ? ` #[bold]tack#[default] ops  ·  detach: ${keys} d  ·  new session: ${keys} ${TMUX_NEW_SESSION_KEY}  ·  reopen: ${reopenCommand} `
-    : ` #[bold]tack#[default] ${sessionId}  ·  detach: ${keys} d  ·  new session: ${keys} ${TMUX_NEW_SESSION_KEY}  ·  tack bug: ${keys} ${TMUX_TACK_BUG_KEY}  ·  resume: tack session resume ${sessionId} `;
+    : ` #[bold]tack#[default] ${sessionId}  ·  detach: ${keys} d  ·  new session: ${keys} ${TMUX_NEW_SESSION_KEY}  ·  tack bug: ${keys} ${TMUX_TACK_BUG_KEY}  ·  resume: ${keys} ${TMUX_RESUME_KEY} `;
 }
 
 /**

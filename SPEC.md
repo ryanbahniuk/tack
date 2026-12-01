@@ -451,8 +451,11 @@ stdout/stderr to the log, and yields parsed JSON lines.
    conversation/pane tail and supervisor log) is written to the new supervisor's
    cwd as `tack-bug-report.md`, never passed in tmux argv. The short seed directs
    the supervisor to read it first, then sync project `tack`; missing configuration
-   produces a warning in the terminal and seed. Without tmux, the supervisor runs
-   directly without these shortcuts.
+   produces a warning in the terminal and seed. `prefix R` parks the session and
+   runs `session resume --from-env`, which reads the id from
+   `TACK_ATTACHED_SESSION` and then behaves exactly like `tack session resume <id>`
+   (stale refresh, live reattach or transcript resume). Without tmux, the
+   supervisor runs directly without these shortcuts.
 2. The supervisor picks the affected projects from their descriptions and calls
    `sync_projects` (best-effort, time-boxed fetch → detached checkout of
    `origin/<default>`, or HEAD with no origin), investigates those snapshots, calls
