@@ -1023,6 +1023,8 @@ supervisor never uses them to change an existing one.
   -c approvals_reviewer="auto_review"` (`on-request` alone is still forced to
   `never`). Never `--dangerously-bypass-approvals-and-sandbox`. `exec resume` rejects
   `--approve-for-me`/`-s`/`--add-dir`, so those flags precede the `resume` subcommand.
+- **Commit signing.** When `commit.gpgsign` is enabled, Tack signs unsigned agent
+  commits before pushing, using the human’s signing setup.
 - **Agent sandbox allowlist.** Claude worktree agents run with `sandbox.enabled`,
   `failIfUnavailable`, `allowUnsandboxedCommands: false` and
   `permissions.blockReadsOutsideWorkingDirectories`, so Bash has no network and

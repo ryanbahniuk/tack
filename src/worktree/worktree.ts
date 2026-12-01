@@ -324,11 +324,11 @@ export function ensureRemoteReviewWorktree(repo: string, sessionId: string, agen
 export async function gitAsync(
   args: string[],
   cwd: string,
-  opts: { timeoutMs?: number; env?: Record<string, string | undefined> } = {},
-): Promise<{ code: number; out: string; err: string; timedOut: boolean }> {
+  opts: { timeoutMs?: number; env?: Record<string, string | undefined>; stdin?: string | Uint8Array; raw?: boolean } = {},
+): Promise<{ code: number; out: string; err: string; timedOut: boolean; bytes: Uint8Array }> {
   const proc = Bun.spawn(["git", ...args], {
     cwd,
-    stdin: "ignore",
+    stdin: opts.stdin === undefined ? "ignore" : new Blob([opts.stdin]),
     stdout: "pipe",
     stderr: "pipe",
     ...(opts.env ? { env: opts.env } : {}),
@@ -345,13 +345,61 @@ export async function gitAsync(
       : undefined;
   try {
     const [out, err, code] = await Promise.all([
-      new Response(proc.stdout).text(),
+      new Response(proc.stdout).arrayBuffer(),
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    return { code, out: out.trim(), err: err.trim(), timedOut };
+    const bytes = new Uint8Array(out);
+    const text = new TextDecoder().decode(bytes);
+    return { code, out: opts.raw ? text : text.trim(), err: err.trim(), timedOut, bytes };
   } finally {
     if (timer) clearTimeout(timer);
+  }
+}
+
+export async function ensureSignedCommits(
+  worktreePath: string, branch: string,
+): Promise<{ status: "skipped" } | { status: "ok"; resigned: number } | { status: "error"; error: string; unsigned: number }> {
+  let unsigned = 0;
+  try {
+    const config = await gitAsync(["config", "--type=bool", "--get", "commit.gpgsign"], worktreePath);
+    if (config.code !== 0 || config.out !== "true") return { status: "skipped" };
+    const run = async (args: string[], opts: Parameters<typeof gitAsync>[2] = {}) => {
+      const result = await gitAsync(args, worktreePath, opts);
+      if (result.code !== 0) throw new Error((result.err || result.out || "git failed").split("\n")[0]);
+      return result.out;
+    };
+    const oldTip = await run(["rev-parse", "--verify", `refs/heads/${branch}`]);
+    const list = await run(["rev-list", "--topo-order", "--reverse", `refs/heads/${branch}`, "--not", "--remotes=origin"]);
+    const commits = [] as { sha: string; headers: string; message: Uint8Array; signed: boolean }[];
+    for (const sha of list ? list.split("\n") : []) {
+      const object = await gitAsync(["cat-file", "commit", sha], worktreePath, { raw: true });
+      if (object.code !== 0) throw new Error((object.err || "git cat-file failed").split("\n")[0]);
+      const separator = object.bytes.findIndex((b, i) => b === 10 && object.bytes[i + 1] === 10);
+      if (separator < 0) throw new Error(`Invalid commit ${sha}`);
+      const headers = new TextDecoder().decode(object.bytes.subarray(0, separator));
+      const signed = /^(?:gpgsig|gpgsig-sha256) /m.test(headers);
+      if (!signed) unsigned++;
+      commits.push({ sha, headers, message: object.bytes.slice(separator + 2), signed });
+    }
+    const mapped = new Map<string, string>();
+    let resigned = 0;
+    for (const commit of commits) {
+      const tree = /^tree (.+)$/m.exec(commit.headers)?.[1];
+      const parents = [...commit.headers.matchAll(/^parent (.+)$/gm)].map(m => m[1]!);
+      if (commit.signed && !parents.some(p => mapped.has(p))) continue;
+      const author = /^author (.*) <([^<>]*)> (\d+) ([+-]\d{4})$/m.exec(commit.headers);
+      if (!tree || !author) throw new Error(`Invalid commit ${commit.sha}`);
+      const args = ["commit-tree", tree, ...parents.flatMap(p => ["-p", mapped.get(p) ?? p]), "-S"];
+      const sha = await run(args, { stdin: commit.message, env: { ...process.env, GIT_AUTHOR_NAME: author[1], GIT_AUTHOR_EMAIL: author[2], GIT_AUTHOR_DATE: `${author[3]} ${author[4]}` } });
+      mapped.set(commit.sha, sha);
+      resigned++;
+    }
+    const newTip = mapped.get(oldTip);
+    if (newTip) await run(["update-ref", `refs/heads/${branch}`, newTip, oldTip]);
+    return { status: "ok", resigned };
+  } catch (err) {
+    return { status: "error", error: (err instanceof Error ? err.message : String(err)).split("\n")[0]!, unsigned };
   }
 }
 

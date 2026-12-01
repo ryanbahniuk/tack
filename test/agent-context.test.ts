@@ -30,3 +30,15 @@ test("personal guidance is last for every agent kind and absent when missing", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("working agents must never bypass signing; reviewers do not commit", () => {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    for (const kind of ["agent", "pr_fix", "review"] as const) {
+      buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", kind });
+      if (kind === "review") expect(written).not.toContain("never bypass");
+      else for (const rule of ["never bypass", "--no-gpg-sign", "commit.gpgsign=false", "gpg.format=…", "git config", "GIT_CONFIG_*", "in-progress merge"]) expect(written).toContain(rule);
+    }
+  } finally { writer.mockRestore(); }
+});
