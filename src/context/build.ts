@@ -104,6 +104,13 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "supervisor, or WIP/finalize in commit messages.",
   ];
 
+  const signingGuidance = [
+    "If commit signing fails, never bypass it with `--no-gpg-sign`, `-c commit.gpgsign=false`,",
+    "`-c gpg.format=…`, `git config` edits, or `GIT_CONFIG_*` env. Leave changes staged",
+    "or uncommitted (an in-progress merge is fine) and say so in your final message.",
+    "Tack commits them with your human’s signing setup before pushing.",
+  ];
+
   sections.push(
     review
       ? "## Finishing up\n\nDo not commit, push, or open a PR. Call `report_review` exactly once before finishing."
@@ -117,7 +124,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
           "item. Call `report_pr_description` if the PR description needs updating.",
           "Do NOT push and do NOT call `gh` or the GitHub API — Tack pushes your",
           "commits to the PR (non-force) and posts your replies. Leave the working tree",
-          "clean; anything uncommitted risks being left out.",
+          "clean when possible.",
+          ...signingGuidance,
           ...commitGuidance,
         ].join("\n")
       : [
@@ -126,8 +134,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
           "When your task is complete, commit ALL of your changes to your worktree branch",
           "with clear messages (several commits are fine). Do NOT open a pull request and do",
           "NOT push — the supervisor reviews every agent's work and opens the PRs itself.",
-          "Anything you leave uncommitted risks being left out, so make sure your working",
-          "tree is clean before you finish.",
+          "Leave the working tree clean when possible.",
+          ...signingGuidance,
           ...commitGuidance,
         ].join("\n"),
   );
