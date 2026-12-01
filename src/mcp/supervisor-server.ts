@@ -103,7 +103,11 @@ export function referencedPrFeedback(rows: ReturnType<typeof listPrFeedback>, pr
     while (index !== -1) {
       const before = prompt[index - 1] ?? "";
       const after = prompt[index + value.length] ?? "";
-      if (!/[\w./#:%-]/.test(before) && !/[\w./#:%-]/.test(after)) return true;
+      const numericHash = before === "#" && /^\d+$/.test(value) && !/[\w./#:%-]/.test(prompt[index - 2] ?? "");
+      const leadingBoundary = !/[\w./#:%-]/.test(before) || numericHash;
+      const trailingPunctuation = /[.,:;!?)\]]/.test(after) && /^(?:\s|$)/.test(prompt.slice(index + value.length + 1));
+      const trailingBoundary = !/[\w./#:%,;!?)\]-]/.test(after) || trailingPunctuation;
+      if (leadingBoundary && trailingBoundary) return true;
       index = prompt.indexOf(value, index + 1);
     }
     return false;

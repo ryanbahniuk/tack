@@ -102,6 +102,25 @@ describe("linkSessionPr / unlinkSessionPr", () => {
   });
   afterEach(() => { for (const s of spies.reverse()) s.mockRestore(); });
 
+  test("matches references with sentence punctuation and rejects embedded identifiers", () => {
+    const row = { source_id: "123", url: "https://github.com/o/r/pull/5#discussion_r99" } as ReturnType<typeof listPrFeedback>[number];
+    const cases: [string, boolean][] = [
+      ["Please address 123.", true], ["Please address 123, next", true],
+      ["Please address 123: next", true], ["Please address 123; next", true],
+      ["Please address 123!", true], ["Please address 123?", true],
+      ["(123)", true], ["[123]", true], ["#123", true],
+      ["`123`", true], ['"123"', true], ["'123'", true],
+      ["see https://github.com/o/r/pull/5#discussion_r99.", true],
+      ["12345", false], ["41234", false], ["discussion_r1234", false],
+      ["abc-123", false], ["abc#123", false],
+      ["https://github.com/o/r/pull/5#discussion_r99/extra", false],
+      ["123.more", false], ["123:more", false],
+    ];
+    for (const [prompt, expected] of cases) {
+      expect(referencedPrFeedback([row], prompt).length === 1).toBe(expected);
+    }
+  });
+
   test("links a draft, latches readiness and baselines existing feedback and CI as handled", async () => {
     const session = createSession({ title: "link" });
     const result = await linkSessionPr({ sessionId: session.id, config, url: `${url}/files` });
@@ -138,6 +157,13 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     expect(listUnassignedPrFeedback(row.id)).toHaveLength(0);
     getDb().prepare("UPDATE pr_feedback SET decision = 'fixed' WHERE session_pr_id = ? AND source_id = ?").run(row.id, "101");
     expect(reopenBaselinedPrFeedback(row.id, ["101"])).toEqual([]);
+    const current = listPrFeedback(row.id);
+    const handled = selectReferencedPrFeedback(current, "Revisit 101", liveBaselineSourceIds(current, [thread, resolved], new Set(), true), true);
+    expect(handled.reopen).toEqual([]);
+    expect(handled.context.map(f => f.source_id)).toEqual(["101"]);
+    expect(handled.context[0]!.decision).toBe("fixed");
+    expect(handled.context[0]!.fix_agent_id).toBeNull();
+
     getDb().prepare("UPDATE pr_feedback SET decision = 'not_applicable' WHERE session_pr_id = ? AND source_id = ?").run(row.id, "101");
 
     // The watcher's view: nothing pending from history, CI already seen for this head…
