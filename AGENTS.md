@@ -135,7 +135,7 @@ on the same pending/failing predicates; promotion failures retry next tick. Per-
 `pr_fix_enabled` controls automatic fix spawning independently of promotion; each
 `session_prs.pr_fix_enabled` narrows it to one PR (effective = session && PR). Hold/unhold
 touch only the session flag. The dashboard's `p` PR actions menu runs open/copy/poll/
-review/auto-fix on all of a session's PRs or one.
+review/auto-fix on all of a session's PRs or one, and `s` squashes a single PR onto its base.
 
 ## Testing & gotchas
 
