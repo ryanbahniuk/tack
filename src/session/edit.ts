@@ -57,7 +57,7 @@ export function workspaceBase(agent: AgentRow, prs: SessionPrRow[], path: string
     linked?.base_branch ? `origin/${linked.base_branch}` : null,
     tryRemoteDefault(path),
   ].filter((r): r is string => !!r && resolves(path, `refs/remotes/${r}`));
-  let ref = candidates[0] ?? null;
+  let ref: string | null = candidates[0] ?? null;
   const remoteBranch = ref ? ref.slice("origin/".length) : null;
   if (!ref) {
     const pinned = agent.branch ? baseRef(agent.branch) : null;

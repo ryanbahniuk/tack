@@ -90,6 +90,36 @@ export function tmuxSessionName(sessionId: string): string {
   return `tack-${sessionId}`;
 }
 
+export function tmuxWorkspaceSessionName(agentId: string): string {
+  return `tack-ws-${agentId}`;
+}
+
+export function tmuxEnsureWorkspaceSession(agentId: string, cwd: string, env: Record<string, string>, shell: string, spawn: typeof spawnSync = spawnSync): boolean {
+  const name = tmuxWorkspaceSessionName(agentId);
+  try {
+    if (spawn("tmux", tmuxArgs("has-session", "-t", `=${name}`), { stdio: "ignore", timeout: 3000 }).status === 0) return true;
+    return spawn("tmux", tmuxArgs("new-session", "-d", "-s", name, "-c", cwd, "env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), shell), { stdio: "ignore", timeout: 3000 }).status === 0;
+  } catch { return false; }
+}
+
+export function tmuxKillWorkspaceSession(agentId: string): void {
+  try { spawnSync("tmux", tmuxArgs("kill-session", "-t", `=${tmuxWorkspaceSessionName(agentId)}`), { stdio: "ignore", timeout: 3000 }); } catch {}
+}
+
+export function workspaceStatusHintText(label: string, project: string, returnTo: "dashboard" | "cli", prefix: string, nested: boolean): string {
+  const keys = nested ? `${prefix} ${prefix}` : prefix;
+  return ` #[bold]tack workspace#[default] · ${label} · ${project}  ·  ${returnTo === "dashboard" ? "back to dashboard" : "leave"}: exit or ${keys} d `;
+}
+
+export function tmuxSetWorkspaceStatusHint(agentId: string, label: string, project: string, returnTo: "dashboard" | "cli"): void {
+  try {
+    const target = `=${tmuxWorkspaceSessionName(agentId)}`;
+    const hint = workspaceStatusHintText(label, project, returnTo, tmuxPrefixKey(), insideTmux());
+    for (const [option, value] of [["status", "on"], ["status-left-length", "200"], ["status-left", hint], ["status-right", ""]])
+      spawnSync("tmux", tmuxArgs("set-option", "-t", target, option!, value!), { stdio: "ignore", timeout: 3000 });
+  } catch {}
+}
+
 /** Whether the `tmux` client is on PATH. */
 export function tmuxAvailable(): boolean {
   try {
@@ -115,7 +145,7 @@ export function tmuxHasSession(name: string): boolean {
  * Empty when tmux is absent or no server is running; never throws. */
 export function tmuxListSessions(spawn: typeof spawnSync = spawnSync): Set<string> {
   try {
-    const out = spawn("tmux", tmuxArgs("list-sessions", "-F", "#{session_name}"), { encoding: "utf8", timeout: 3000 });
+    const out = spawn("tmux", tmuxArgs("list-sessions", "-F", "#{session_name}"), { encoding: "utf8", timeout: 3000, env: process.env });
     if (out.status !== 0 || typeof out.stdout !== "string") return new Set();
     return new Set(out.stdout.split("\n").map((line) => line.trim()).filter(Boolean));
   } catch {

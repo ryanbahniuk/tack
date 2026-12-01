@@ -192,3 +192,14 @@ test("v8 upgrades an existing database, preserves agents, and is idempotent", ()
   migrate(db);
   db.close();
 });
+
+test("archive and delete kill every agent workspace shell", () => {
+  const { session, agents } = fixture();
+  const killWorkspace = spyOn(tmux, "tmuxKillWorkspaceSession").mockImplementation(() => {});
+  mocks.push(killWorkspace);
+  archiveSession(session.id);
+  expect(killWorkspace.mock.calls.map(call => call[0])).toEqual(agents.map(agent => agent.id));
+  killWorkspace.mockClear();
+  require("../src/session/lifecycle").deleteSession(session.id);
+  expect(killWorkspace.mock.calls.map(call => call[0])).toEqual(agents.map(agent => agent.id));
+});

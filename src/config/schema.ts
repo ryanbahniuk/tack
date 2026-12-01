@@ -294,7 +294,7 @@ export const ConfigSchema = z.object({
   /** Background PR polling + auto-fix (see `PrWatchSchema`). */
   prWatch: PrWatchSchema,
   baseCache: z.object({ enabled: z.boolean().default(true), intervalSeconds: z.number().positive().default(120), maxAgeSeconds: z.number().nonnegative().default(600) }).default({ enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 }),
-  dashboard: z.object({ shellAfterEdit: z.boolean().default(true) }).default({ shellAfterEdit: true }),
+  dashboard: z.object({ shellAfterEdit: z.boolean().default(true), shellInTmux: z.boolean().default(true) }).default({ shellAfterEdit: true, shellInTmux: true }),
   agentReuse: z.object({
     enabled: z.boolean().default(true),
     maxIdleHours: z.number().nonnegative().default(24),
@@ -340,7 +340,7 @@ export interface TackConfig {
   supervisorMcpServers: McpServer[];
   prWatch: PrWatch;
   baseCache: { enabled: boolean; intervalSeconds: number; maxAgeSeconds: number };
-  dashboard: { shellAfterEdit: boolean };
+  dashboard: { shellAfterEdit: boolean; shellInTmux: boolean };
   agentReuse: { enabled: boolean; maxIdleHours: number };
   autoOpenPrs: boolean;
   autoLinkPrs: boolean;

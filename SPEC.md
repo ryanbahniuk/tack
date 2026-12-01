@@ -845,7 +845,7 @@ Every git call there is best-effort: an unresolvable base drops the lines and en
 vars. Scratch and agent branches stay upstream-less on purpose (agent worktrees use
 `--no-track`; with `push.default=upstream` a tracked `origin/main` would make a
 stray `git push` target main). The dashboard's post-edit shell gets the same env.
-When the shell exits the dashboard shows `shellExitNotice` (for example `PR #12 ·
+Workspace shells run in detached `tack-ws-<agentId>` sessions on Tack’s private tmux server by default, with a persistent return hint. Detach parks the shell and `T` reattaches; `dashboard.shellInTmux: false` selects direct spawning. Discard, archive and delete kill the corresponding workspace sessions. When the shell exits or detaches the dashboard shows `shellExitNotice` (for example `PR #12 ·
 ahead 1 · git push to update`). `tack session shell` resolves its target with
 `resolveShellTarget`, which behaves like `edit`.
 
