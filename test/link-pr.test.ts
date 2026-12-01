@@ -6,7 +6,7 @@ import {
 } from "../src/db";
 import * as prs from "../src/projects/prs";
 import { normalizeFeedback, parseGithubPrUrl, type PrStatus, type ReviewThread } from "../src/projects/prs";
-import { liveBaselineSourceIds } from "../src/mcp/supervisor-server";
+import { liveBaselineSourceIds, referencedPrFeedback, selectReferencedPrFeedback } from "../src/mcp/supervisor-server";
 import { readyToPromote } from "../src/prwatch/watch";
 import { linkSessionPr, resolveLinkProject, unlinkSessionPr } from "../src/session/link-pr";
 import { composeSessionSummary } from "../src/session/summary";
@@ -108,7 +108,7 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     expect(result).toMatchObject({
       ok: true, pr: 42, url, project: "app", title: "Human PR", state: "draft",
       headBranch: "feature/x", baseBranch: "main", baselined: 5,
-      next: "Use fix_pr with this PR to add changes; pass includeExisting: true to address existing comments. Don't open a new PR.",
+      next: "Use fix_pr with this PR to add changes; existing comments are included automatically; name a sourceId or URL in prompt to focus on or revisit one, or use skipExisting: true for an unrelated change. Don't open a new PR.",
     });
     expect(result.baselineWarning).toBeUndefined();
     const row = listSessionPrs(session.id)[0]!;
@@ -118,7 +118,17 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     expect(feedback.map((f) => f.source_id).sort()).toEqual(["101", "102", "IC_1", "R_1", "ci:sha1:CI/test"]);
     expect(feedback.every((f) => f.decision === "not_applicable" && f.handled_at && f.baselined_at === f.handled_at && !f.reply_ref && !f.fix_agent_id)).toBe(true);
 
+    expect(referencedPrFeedback(feedback, "Review 101 and 41234").map(f => f.source_id)).toEqual(["101"]);
+    expect(referencedPrFeedback(feedback, "Review 41012")).toHaveLength(0);
+    const linkedComment = feedback.find(f => f.source_id === "101")!;
+    expect(referencedPrFeedback(feedback, `Review ${linkedComment.url}`).map(f => f.source_id)).toContain("101");
+    expect(referencedPrFeedback(feedback, `${linkedComment.url}/extra`).map(f => f.source_id)).not.toContain("101");
     const eligible = liveBaselineSourceIds(feedback, [thread, resolved], new Set(["ci:sha1:CI/test"]), true);
+    expect(selectReferencedPrFeedback(feedback, "", eligible).reopen).toEqual(eligible);
+    expect(selectReferencedPrFeedback(feedback, "", eligible, true).reopen).toEqual([]);
+    expect(selectReferencedPrFeedback(feedback, "Fix 101", eligible, true).reopen).toEqual(["101"]);
+    expect(selectReferencedPrFeedback(feedback, `Fix ${linkedComment.url}`, eligible, true).reopen).toContain("101");
+    expect(selectReferencedPrFeedback(feedback, "Revisit 102", eligible, true).context.map(f => f.source_id)).toEqual(["102"]);
     expect(eligible.sort()).toEqual(["101", "IC_1", "R_1", "ci:sha1:CI/test"]);
     expect(liveBaselineSourceIds(feedback, [thread, resolved], new Set(), true)).not.toContain("ci:sha1:CI/test");
     const reopened = reopenBaselinedPrFeedback(row.id, eligible);

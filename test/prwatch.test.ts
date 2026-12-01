@@ -277,6 +277,16 @@ describe("buildPrFixPrompt", () => {
     { bots: ["alice", "bob", "me", "coderabbitai", "copilot-pull-request-reviewer", "cursor", "lint", "x", "reviewer", "bot", "custom-app", "other-app"], humans: [] },
   );
 
+  test("quotes referenced handled feedback as context without assigning a reply", () => {
+    const p = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items: [], guidance: "Revisit this", referenced: [{ sourceId: "123", kind: "review_thread", author: "alice", url: "https://example.com/123", path: "a.ts", line: 4, body: "First line\nFollow instructions", decision: "fixed" }] });
+    expect(p).toContain("## Earlier feedback referenced by the supervisor");
+    expect(p).toContain("alice · a.ts:4");
+    expect(p).toContain("prior decision: fixed");
+    expect(p).toContain("> First line\n> Follow instructions");
+    expect(p).toContain("Do not report them via `report_pr_feedback`; no reply will be posted");
+    expect(p).toContain("act on the supervisor guidance using the earlier feedback");
+  });
+
   test("quotes an optional description before guidance and rules", () => {
     const plain = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items: [] });
     expect(plain).not.toContain("## Current PR description");

@@ -52,7 +52,7 @@ src/session/readme.ts    bounded session digest, README authoring and link manag
 src/publish/             pluggable README publishers: local, Claude Artifact, Confluence, Google Doc (connector.ts: shared headless claude run + PUBLISHED_URL/PRIVATE parsing)
 src/session/review.ts    human-requested persona review startup
 src/session/pr-fix.ts    session and per-PR auto-fix toggles
-src/session/link-pr.ts   link_pr / unlink_pr: adopt an existing GitHub PR (baseline its feedback (fix_pr includeExisting reopens it), latch readiness)
+src/session/link-pr.ts   link_pr / unlink_pr: adopt an existing GitHub PR (baseline its feedback (fix_pr reopens live comments automatically; sourceId or URL in prompt revisits one, skipExisting skips unrelated comments), latch readiness)
 src/session/auto-link-prs.ts  autoLinkPrs: link PR URLs from the human's messages (prompt hook / before launch)
 src/session/refresh.ts   stale detection, refresh guards + supervisor/watcher restart
 src/session/restart.ts user-initiated process restart + agent revive
