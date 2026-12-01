@@ -1177,12 +1177,16 @@ const sessionResume = defineCommand({
     description: "Rejoin a running session (right where you left it), or resume a stopped one's conversation",
   },
   args: {
-    session: { type: "positional", description: "Session id" },
+    session: { type: "positional", required: false, description: "Session id" },
+    "from-env": { type: "boolean", description: "Resume the session in TACK_ATTACHED_SESSION (used by the tmux prefix R shortcut)" },
     message: { type: "string", alias: "m", description: "Seed a message on resume (foreground) or the follow-up (--background)" },
     background: { type: "boolean", alias: "b", description: "Resume headless & detached instead of interactively" },
   },
   async run({ args }) {
-    const id = String(args.session);
+    const sessionId = args.session ?? (args["from-env"] ? process.env.TACK_ATTACHED_SESSION : undefined);
+    if (args["from-env"] && !sessionId) throw new Error("TACK_ATTACHED_SESSION is not set");
+    if (!sessionId) throw new Error("Pass a session id or --from-env");
+    const id = String(sessionId);
     requireSession(id);
     const message = args.message !== undefined ? String(args.message).trim() : undefined;
 
