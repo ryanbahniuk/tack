@@ -692,7 +692,17 @@ refresh tick.
   The Jira watcher may transition a ticket to Done and add one comment in update mode.
 - **Lifecycle** — nested under `tack session`: `stop` (SIGTERM the session +
   agents + PR watcher), `archive`/`unarchive`, `delete` (kill pids, purge worktrees
-  + artifacts, cascade DB rows). Archive stamps `agents.interrupted_at` only on
+  + artifacts, cascade DB rows). With a config (every caller passes one when it
+  loads), delete first runs `removeWorktree` for each agent row with a branch in a
+  configured project (worktree, local branch, `refs/tack-base` ref), `git worktree
+  remove --force`s each supervisor snapshot, and `git worktree prune`s the affected
+  repos; each step is best-effort and never blocks the delete. Archive keeps branches
+  so the session can resume. `tack prune` (`src/worktree/prune.ts`) cleans refs that
+  older deletes leaked: local `refs/heads/tack/[pr/]<ses>/…` and
+  `refs/tack-base/[pr/]<ses>/…` whose session is not in the DB (archived included),
+  skipping branches checked out in a live worktree and, without
+  `--include-unpushed`, branches with commits on no remote (a kept branch keeps its
+  base ref). Dry run unless `--apply`; never touches remotes. Archive stamps `agents.interrupted_at` only on
   running/pending agents before stopping them, then hides the session. Plain stop
   never stamps. Unarchive restores active status, clears each interruption stamp,
   and relaunches exactly those agents as pending (including dependency gating).
@@ -824,6 +834,17 @@ hands off a `shell` `Launch` (creation, if needed, runs first on the normal scre
 via the `manual` launch). `runWorkspaceShell` prints a `tack workspace` banner and
 the `worktreeEditSummary`, then runs `$SHELL` (fallback `/bin/sh`) in the worktree
 with `TACK_SESSION_ID`, `TACK_WORKSPACE_ID` and `TACK_PR_NUMBER` (when linked).
+`workspaceBase` (`src/session/edit.ts`) picks the base the banner, the edit summary
+and `TACK_BASE_REF` / `TACK_FORK_POINT` (`git merge-base <base> HEAD`) report:
+`origin/<session_prs.base_branch>` for a PR workspace when recorded, else the
+remote default (`remoteDefaultBranch`), else the pinned `refs/tack-base` fork point
+(or `diff_base`), labelled `fork point`. The summary adds `Base: <ref> · N commit(s)
+on this branch — git log --oneline <ref>..HEAD`, a `git fetch origin <branch> &&
+git rebase -i <ref>` recipe, and for a PR workspace the `--force-with-lease` note.
+Every git call there is best-effort: an unresolvable base drops the lines and env
+vars. Scratch and agent branches stay upstream-less on purpose (agent worktrees use
+`--no-track`; with `push.default=upstream` a tracked `origin/main` would make a
+stray `git push` target main). The dashboard's post-edit shell gets the same env.
 Workspace shells run in detached `tack-ws-<agentId>` sessions on Tack’s private tmux server by default, with a persistent return hint. Detach parks the shell and `T` reattaches; `dashboard.shellInTmux: false` selects direct spawning. Discard, archive and delete kill the corresponding workspace sessions. When the shell exits or detaches the dashboard shows `shellExitNotice` (for example `PR #12 ·
 ahead 1 · git push to update`). `tack session shell` resolves its target with
 `resolveShellTarget`, which behaves like `edit`.

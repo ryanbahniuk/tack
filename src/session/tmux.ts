@@ -145,7 +145,7 @@ export function tmuxHasSession(name: string): boolean {
  * Empty when tmux is absent or no server is running; never throws. */
 export function tmuxListSessions(spawn: typeof spawnSync = spawnSync): Set<string> {
   try {
-    const out = spawn("tmux", tmuxArgs("list-sessions", "-F", "#{session_name}"), { encoding: "utf8", timeout: 3000 });
+    const out = spawn("tmux", tmuxArgs("list-sessions", "-F", "#{session_name}"), { encoding: "utf8", timeout: 3000, env: process.env });
     if (out.status !== 0 || typeof out.stdout !== "string") return new Set();
     return new Set(out.stdout.split("\n").map((line) => line.trim()).filter(Boolean));
   } catch {

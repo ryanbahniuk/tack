@@ -1,5 +1,5 @@
 import { unbootSession } from "../boot";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR } from "../paths";
 import {
@@ -25,7 +25,7 @@ import { tmuxKillSession, tmuxKillWorkspaceSession } from "./tmux";
 import { setPrFix } from "./pr-fix";
 import type { TackConfig } from "../config/schema";
 import { buildSessionCloseComment, closePr, ghViewerLogin } from "../projects/prs";
-import { purgeSessionWorktrees, sessionSnapshotsRoot } from "../worktree/worktree";
+import { pruneWorktrees, purgeSessionWorktrees, removeDetachedWorktree, removeWorktree, sessionSnapshotsRoot } from "../worktree/worktree";
 
 function kill(pid: number | null | undefined): void {
   if (!isAlive(pid)) return;
@@ -126,18 +126,42 @@ export function unarchiveSession(sessionId: string): { resumedAgents: string[] }
 /**
  * Deletes a session and everything it left behind: stops live processes, removes
  * git worktrees and supervisor snapshots, drops the DB rows (agents/context/
- * amendments/prs cascade), and sweeps its on-disk artifacts/context/logs.
+ * amendments/prs cascade), and sweeps its on-disk artifacts/context/logs. With a
+ * config, it first removes each agent's branch and `refs/tack-base` ref and the git
+ * worktree entries in the project repos; without one those are left for `tack prune`.
  */
-export function deleteSession(sessionId: string): void {
+export function deleteSession(sessionId: string, config?: TackConfig | null): void {
   try { for (const result of unbootSession(null, sessionId)) if (result.error) console.error(result.error); } catch (error) { console.error(error); }
   stopSession(sessionId);
   tmuxKillSession(sessionId);
   for (const agent of listAgents(sessionId)) tmuxKillWorkspaceSession(agent.id);
+  if (config) removeSessionGitState(sessionId, config);
   purgeSessionWorktrees(sessionId);
   rmSync(sessionSnapshotsRoot(sessionId), { recursive: true, force: true });
   dbDeleteSession(sessionId);
   for (const dir of [ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR]) {
     rmSync(join(dir, sessionId), { recursive: true, force: true });
+  }
+}
+
+/** Best-effort per step: an unconfigured project or a git failure never blocks the delete. */
+function removeSessionGitState(sessionId: string, config: TackConfig): void {
+  const repoFor = (project: string) => config.projects.find(p => p.name === project)?.path;
+  const repos = new Set<string>();
+  for (const a of listAgents(sessionId)) {
+    const repo = repoFor(a.project_name);
+    if (!a.branch || !repo) continue;
+    try { removeWorktree({ repo, path: a.worktree_path ?? "", branch: a.branch, base: a.diff_base ?? "" }); repos.add(repo); }
+    catch (error) { console.error(error); }
+  }
+  for (const project of config.projects) {
+    const snapshot = join(sessionSnapshotsRoot(sessionId), project.name);
+    if (!existsSync(snapshot)) continue;
+    try { removeDetachedWorktree(project.path, snapshot); repos.add(project.path); }
+    catch (error) { console.error(error); }
+  }
+  for (const repo of repos) {
+    try { pruneWorktrees(repo); } catch (error) { console.error(error); }
   }
 }
 

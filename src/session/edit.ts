@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { listPrFixAgents, type AgentRow, type SessionPrRow } from "../db";
+import { baseRef, remoteDefaultBranch } from "../worktree/worktree";
+import { linkedPr } from "./manual";
 
 type EditTarget =
   | { ok: true; agent: AgentRow; path: string }
@@ -31,6 +33,59 @@ export function resolveEditTarget(
   return { ok: true, agent, path: agent.worktree_path! };
 }
 
+export interface WorkspaceBase {
+  /** `origin/<branch>` when a remote base resolves, else the pinned fork point ref or sha. */
+  ref: string;
+  /** The remote branch name to fetch; null for the fork-point fallback. */
+  remoteBranch: string | null;
+  forkPoint: string | null;
+  /** Commits on HEAD that aren't on `ref`; null when git couldn't count them. */
+  ahead: number | null;
+}
+
+function tryGitIn(path: string, args: string[]): string | null {
+  try { return execFileSync("git", ["-C", path, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null; }
+  catch { return null; }
+}
+
+const resolves = (path: string, ref: string) => tryGitIn(path, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) !== null;
+
+/** Never throws; null when neither a remote base nor a fork point resolves. */
+export function workspaceBase(agent: AgentRow, prs: SessionPrRow[], path: string): WorkspaceBase | null {
+  const linked = linkedPr(agent, prs);
+  const candidates = [
+    linked?.base_branch ? `origin/${linked.base_branch}` : null,
+    tryRemoteDefault(path),
+  ].filter((r): r is string => !!r && resolves(path, `refs/remotes/${r}`));
+  let ref: string | null = candidates[0] ?? null;
+  const remoteBranch = ref ? ref.slice("origin/".length) : null;
+  if (!ref) {
+    const pinned = agent.branch ? baseRef(agent.branch) : null;
+    ref = pinned && resolves(path, pinned) ? pinned : agent.diff_base && resolves(path, agent.diff_base) ? agent.diff_base : null;
+  }
+  if (!ref) return null;
+  const count = tryGitIn(path, ["rev-list", "--count", `${ref}..HEAD`]);
+  return { ref, remoteBranch, forkPoint: tryGitIn(path, ["merge-base", ref, "HEAD"]), ahead: count === null ? null : Number(count) };
+}
+
+function tryRemoteDefault(path: string): string | null {
+  try { return remoteDefaultBranch(path); } catch { return null; }
+}
+
+export function workspaceBaseLines(agent: AgentRow, prs: SessionPrRow[], path: string): string[] {
+  const base = workspaceBase(agent, prs, path);
+  if (!base) return [];
+  const ref = shellArg(base.ref);
+  const label = base.remoteBranch ? base.ref : `fork point ${base.ref}`;
+  const count = base.ahead === null ? "" : ` · ${base.ahead} commit(s) on this branch`;
+  const lines = [`Base: ${label}${count} — git log --oneline ${ref}..HEAD`];
+  lines.push(base.remoteBranch
+    ? `Rebase only these onto the latest base: git fetch origin ${shellArg(base.remoteBranch)} && git rebase -i ${ref}`
+    : `Rewrite only these: git rebase -i ${ref}`);
+  if (linkedPr(agent, prs)) lines.push("After a rebase, update the PR with git push --force-with-lease (a plain push is rejected).");
+  return lines;
+}
+
 /** Hints are copyable shell commands, so paths and remote refs must remain single
  * arguments even when the worktree lives under a directory containing spaces. */
 const shellArg = (value: string) => /^[a-zA-Z0-9_./:@+-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
@@ -42,7 +97,7 @@ export function worktreeEditSummary(agent: AgentRow, prs: SessionPrRow[], path: 
   const branch = git("branch", "--show-current") || agent.branch || "detached HEAD";
   const status = git("status", "--short");
   const linked = agent.kind === "manual" ? prs.find(pr => pr.id === agent.session_pr_id) : undefined;
-  const lines = [`Branch: ${branch}${linked ? ` (tracks PR #${linked.number})` : ""}`, status || "no uncommitted changes"];
+  const lines = [`Branch: ${branch}${linked ? ` (tracks PR #${linked.number})` : ""}`, status || "no uncommitted changes", ...workspaceBaseLines(agent, prs, path)];
   if (linked) {
     try {
       const [behind, ahead] = git("rev-list", "--left-right", "--count", `origin/${linked.head_branch}...HEAD`).split(/\s+/);

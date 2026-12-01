@@ -84,6 +84,7 @@ import { generateSessionTitle, spawnSessionTitler, titleFromFirstPrompt } from "
 import { RolesSchema } from "../src/config/schema";
 import type { Model, Project, Roles } from "../src/config/schema";
 import { runDashboard } from "../src/cli/dashboard";
+import { formatPruneReport, pruneProjects } from "../src/worktree/prune";
 import { startSpinner } from "../src/cli/spinner";
 import { renderStreamEvent, type Pending } from "../src/cli/render";
 import { captureViaEditor, openInEditor, openWorktreeInEditor } from "../src/util/editor";
@@ -923,15 +924,16 @@ const sessionApprove = defineCommand({
   },
 });
 
-async function closePrsBefore(id: string, reason: "archived" | "deleted"): Promise<void> {
+async function closePrsBefore(id: string, reason: "archived" | "deleted"): Promise<TackConfig | null> {
   const config = await requireConfig().catch((error: Error) => {
     console.warn(pc.yellow(`config unavailable, open PRs were not closed: ${error.message}`));
     return null;
   });
-  if (!config) return;
+  if (!config) return null;
   const { closed, failed } = await closeSessionPrs(id, config, reason);
   console.log(pc.dim(`closed ${closed.length} PR(s)`));
   for (const { pr, error } of failed) console.warn(pc.yellow(`could not close ${pr.url}: ${error}`));
+  return config;
 }
 
 const archive = defineCommand({
@@ -993,8 +995,7 @@ const del = defineCommand({
   async run({ args }) {
     const id = String(args.session);
     requireSession(id);
-    await closePrsBefore(id, "deleted");
-    deleteSession(id);
+    deleteSession(id, await closePrsBefore(id, "deleted"));
     console.log(pc.dim(`deleted ${id}`));
   },
 });
@@ -1837,6 +1838,25 @@ const sessionCreateDefault = defineCommand({
   run: sessionCreate.run,
 });
 
+const prune = defineCommand({
+  meta: {
+    name: "prune",
+    description: "Remove local tack/... branches and refs/tack-base refs left by deleted sessions (dry run unless --apply)",
+  },
+  args: {
+    apply: { type: "boolean", description: "Delete the refs instead of listing them, then git worktree prune" },
+    "include-unpushed": { type: "boolean", description: "Also delete branches holding commits that are on no remote" },
+  },
+  async run({ args }) {
+    const config = await loadConfig();
+    const known = new Set(listSessions(true).map(s => s.id));
+    const apply = Boolean(args.apply);
+    const results = pruneProjects(config.projects, known, { apply, includeUnpushed: Boolean(args["include-unpushed"]) });
+    for (const line of formatPruneReport(results, apply)) console.log(line);
+    if (results.some(r => r.error || r.failed.length)) process.exitCode = 1;
+  },
+});
+
 const ops = defineCommand({
   meta: { name: "ops", description: "Open the Tack operations agent" },
   args: { restart: { type: "boolean", description: "Restart the ops agent", default: false } },
@@ -1858,6 +1878,7 @@ const main = defineCommand({
     agent,
     dashboard,
     dash,
+    prune,
   },
   // Bare `tack` (no subcommand) creates a session — `tack session create`.
   default: "create",

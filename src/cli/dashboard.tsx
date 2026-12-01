@@ -1001,7 +1001,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
               archiveSession(id);
               setNotice(`archived ${id}${suffix} · z to show archived, a to restore`);
             } else {
-              deleteSession(id);
+              deleteSession(id, config);
               setNotice(`deleted ${id}${suffix}`);
             }
           };

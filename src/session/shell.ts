@@ -1,7 +1,7 @@
 import { tmuxAvailable, tmuxEnsureWorkspaceSession, tmuxSetWorkspaceStatusHint, tmuxWorkspaceSessionName, tmuxAttachArgs, tmuxClientEnv, tmuxHasSession, tmuxPrefixKey, insideTmux } from "./tmux";
 import type { AgentRow, SessionPrRow } from "../db";
 import { collapseHome } from "../paths";
-import { resolveEditTarget, worktreeEditSummary } from "./edit";
+import { resolveEditTarget, workspaceBase, worktreeEditSummary } from "./edit";
 import { linkedPr, manualProjectCandidates, manualWorkspaceRisk, resolveManualProject, workspaceAtRisk, type WorkspaceRisk } from "./manual";
 
 /**
@@ -63,12 +63,15 @@ export function shellPickerOptions(input: {
  * PRs without a workspace yet have none). */
 export const optionWorkspace = (o: ShellOption): AgentRow | undefined => o.kind === "new" ? undefined : o.workspace;
 
-export function shellEnv(agent: AgentRow, prs: SessionPrRow[]): Record<string, string> {
+export function shellEnv(agent: AgentRow, prs: SessionPrRow[], path = agent.worktree_path): Record<string, string> {
   const pr = linkedPr(agent, prs);
+  const base = path ? workspaceBase(agent, prs, path) : null;
   return {
     TACK_SESSION_ID: agent.session_id,
     TACK_WORKSPACE_ID: agent.id,
     ...(pr?.number != null ? { TACK_PR_NUMBER: String(pr.number) } : {}),
+    ...(base ? { TACK_BASE_REF: base.ref } : {}),
+    ...(base?.forkPoint ? { TACK_FORK_POINT: base.forkPoint } : {}),
   };
 }
 
@@ -104,7 +107,7 @@ export function shellExitNotice(agent: AgentRow, prs: SessionPrRow[], risk: Work
 /** Prints the banner, runs `$SHELL` (else `/bin/sh`) in the worktree with inherited
  * stdio, and resolves once it exits. */
 export async function runWorkspaceShell(agent: AgentRow, prs: SessionPrRow[], path: string, returnTo: "dashboard" | "cli", shellInTmux = true): Promise<boolean> {
-  const env = { ...shellEnv(agent, prs), TACK_RETURN_TO: returnTo };
+  const env = { ...shellEnv(agent, prs, path), TACK_RETURN_TO: returnTo };
   const shell = process.env.SHELL || "/bin/sh";
   const useTmux = shellInTmux && tmuxAvailable() && tmuxEnsureWorkspaceSession(agent.id, path, env, shell);
   if (useTmux) tmuxSetWorkspaceStatusHint(agent.id, workspaceLabel(agent, prs), agent.project_name, returnTo);
