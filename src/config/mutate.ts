@@ -8,7 +8,7 @@ import { loadConfig } from "./load";
 import { ConfigSchema, ModelSchema, ProjectSchema, RolesSchema, RuntimesSchema, type TackConfig } from "./schema";
 
 /**
- * Structured edits to the user's `config.ts`, built for the supervisor's
+ * Structured edits to the user's `config.ts`, built for the ops agent's
  * `update_config` tool (and reusable by a future CLI). A change is computed and
  * fully validated first (`prepareConfigChange`) so the human can be shown an exact
  * diff, then written only on confirmation (`commitConfigChange`). Edits apply to
@@ -67,7 +67,7 @@ export function formatConfigPath(path: string[]): string {
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 function denied(path: string[]): never {
-  throw new Error(`${formatConfigPath(path)} can't be changed from a session (it can run commands or widen access). Ask the human to edit it with \`tack config edit\`.`);
+  throw new Error(`${formatConfigPath(path)} can't be changed by an agent (it can run commands or widen access). Ask the human to edit it with \`tack config edit\`.`);
 }
 
 /**

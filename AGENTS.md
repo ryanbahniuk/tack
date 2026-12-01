@@ -110,7 +110,7 @@ src/artifacts/store.ts   refs → files (the DB only stores paths)
   the install path a no-op if it isn't a package-manager install). Keep it behind
   the `AgentEvent` contract.
 - **Edit config programmatically:** use `prepareConfigChange` / `commitConfigChange`
-  (`src/config/mutate.ts`, behind `read_config` / `update_config`): segment paths,
+  (`src/config/mutate.ts`, behind ops `read_config` / `update_config`): segment paths,
   raw-authored edits, temp-file `loadConfig` validation, hash-checked atomic rename,
   and a denylist for anything that runs commands or widens access. Block writers in
   `src/config/edit.ts` rewrite one top-level property via `replaceTopLevelProperty`.

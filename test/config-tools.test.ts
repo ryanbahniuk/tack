@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { loadConfig } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
-import { createConfigReloader, readConfigView, requestConfigUpdate } from "../src/mcp/supervisor-server";
+import { createConfigReloader } from "../src/mcp/supervisor-server";
+import { readConfigView, requestConfigUpdate } from "../src/mcp/config-tools";
 
 const dirs: string[] = [];
 function configFile(src = STARTER_CONFIG): string {
@@ -39,6 +40,8 @@ test("read_config redacts MCP server env and reports effective values and the de
   expect(JSON.stringify(view)).not.toContain("s3cret");
   expect((view.authored.supervisorMcpServers as { env: unknown }[])[0]!.env).toEqual({ TOKEN: "<redacted>", SITE: "<redacted>" });
   expect(view.effective).toMatchObject({ draftPrs: true, roles: { agent: ["gpt-6.1-sol"] }, prWatch: { autoReady: true } });
+  expect(view.note).toContain("This session can't change the Tack config");
+  expect((await readConfigView(path, { canWrite: true })).note).toContain("update_config");
   expect(view.denylisted).toContain("supervisorMcpServers");
   expect(view.denylisted).toContain("projects.<name>.boot");
   // Authored, not parsed: defaults the user never wrote aren't reported as authored.
@@ -50,7 +53,7 @@ test("update_config writes only on accept, after showing the diff", async () => 
   const c = client({ action: "accept", content: { confirm: true } });
   const result = await requestConfigUpdate(c, change, "Human asked for more effort", path);
   expect(result).toMatchObject({ written: true, changedPaths: ['models["gpt-6.1-sol"].effort'] });
-  expect(result.note).toContain("tack session refresh");
+  expect(result.note).toContain("tack session restart");
   const [[request]] = c.elicitInput.mock.calls as unknown as [[{ message: string }]];
   expect(request.message).toContain("Reason: Human asked for more effort");
   expect(request.message).toContain('- models["gpt-6.1-sol"].effort');

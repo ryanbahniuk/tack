@@ -3,7 +3,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { renderUsage, type CommandDef, type Resolvable } from 'citty';
 import { docsIndex, findSection, searchDocs } from '../ops/docs';
-import { readConfigView } from './supervisor-server';
+import { readConfigView, requestConfigUpdate } from './config-tools';
+import { ConfigChangeSchema } from '../config/mutate';
 import { join } from 'node:path';
 import { loadConfig, modelForRole } from '../config/load';
 import { agentCostBySession, countOpenPrFeedbackByPr, getAgent, getSession, latestSharedContext, listAgentsBySession, listPendingAmendmentsBySession, listPrDependencies, listSessionJiraTicketsBySession, listSessionPrsBySession, listSessions } from '../db';
@@ -60,7 +61,14 @@ export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<voi
   server.registerTool('read_tack_docs', { description: 'Read a built-in Tack documentation section.', inputSchema: { doc: z.enum(['readme', 'spec']), section: sid, tailChars: tail }, annotations: { readOnlyHint: true } }, async ({ doc, section, tailChars }) => result(reportExcerpt(findSection(doc, section).text, tailChars ?? 50000, tailChars !== undefined)));
   server.registerTool('search_tack_docs', { description: 'Search built-in Tack documentation.', inputSchema: { query: sid, limit: z.number().int().min(1).max(25).optional() }, annotations: { readOnlyHint: true } }, async ({ query, limit }) => result(searchDocs(query, limit ?? 8)));
   server.registerTool('tack_cli_help', { description: 'Show Tack command usage and flags.', inputSchema: { command: z.array(z.string()).optional() }, annotations: { readOnlyHint: true } }, async ({ command }) => result(reportExcerpt(await cliHelp(opts.cli, command ?? []), 50000)));
-  server.registerTool('read_config', { description: 'Read the redacted Tack config.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result(await readConfigView()));
+  server.registerTool('read_config', { description: 'Read the redacted Tack config.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result(await readConfigView(undefined, { canWrite: true })));
+  server.registerTool('update_config', {
+    description: "Change the human's Tack config, only when the human asks. The human sees the diff and must confirm; nothing is written otherwise. Paths are segment lists; in projects/personas a segment names the entry by `name`, in models by `key` (e.g. [\"models\",\"gpt-5.1\",\"effort\"]). Setting a new name/key appends a full entry. unset deletes a key (back to its default) or removes an entry. Denylisted paths (see read_config) must be changed by the human with `tack config edit`.",
+    inputSchema: { changes: z.array(ConfigChangeSchema).min(1).describe('Applied in order, all or nothing.'), reason: z.string().describe("Why, in the human's terms; shown in the confirmation.") },
+  }, async ({ changes, reason }) => {
+    if (process.env.TACK_OPS_GATED_DISABLED === '1') return result({ written: false, note: "This runtime can't show the confirmation prompt. Nothing was written. Ask the human to make this change themselves with `tack config edit`." });
+    return result(await requestConfigUpdate(server.server, changes, reason));
+  });
   const requireView = (id: string) => { const v = views(true).find(v => v.session.id === id); if (!v) throw new Error(`Unknown session ${id}`); return v; };
   server.registerTool('list_sessions', { description: 'List Tack sessions.', inputSchema: { includeArchived: z.boolean().optional(), status: z.string().optional(), query: z.string().optional(), since: z.string().optional(), limit: z.number().int().min(1).max(500).optional() }, annotations: { readOnlyHint: true } }, async ({ includeArchived, status, query, since, limit }) => result(views(includeArchived).filter(v => (!status || v.base.status === status) && (!query || (v.base.title ?? '').toLowerCase().includes(query.toLowerCase())) && (!since || v.base.updated_at >= since)).slice(0, limit ?? 100).map(v => v.base)));
   server.registerTool('show_session', { description: 'Inspect a session.', inputSchema: { sessionId: sid }, annotations: { readOnlyHint: true } }, async ({ sessionId }) => { const v = requireView(sessionId); return result({ ...v.base, prompt: reportExcerpt(readReportFile(join(LOGS_DIR, sessionId, 'supervisor.prompt')), 12000), summary: reportExcerpt(sessionSummaryText(v.session), 12000), contract: reportExcerpt(readArtifact(latestSharedContext(sessionId)?.body_ref), 12000), agents: v.agents, prs: v.prs, tickets: v.tickets, amendments: v.amendments }); });
