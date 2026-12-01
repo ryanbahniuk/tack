@@ -1,7 +1,7 @@
 import { triggerJiraWatch } from "../jirawatch/watch";
 import { existsSync, statSync } from "node:fs";
 import { inferPackage, readManifests } from "../prwatch/dependency";
-import { insertPrDependency, listPrDependencies } from "../db";
+import { insertPrDependency, listPrDependencies, resetPrDependency } from "../db";
 import { computePreflight } from "../agent/preflight";
 import { startBaseCacheRefresher } from "../worktree/base-cache";
 import { commitSubject } from "../worktree/commit-message";
@@ -569,6 +569,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "<TICKET>_<description> when a Jira ticket is linked, else tack/pr/<session>/<slug>, and runs `gh pr create`; returns the PR url and baseSync. " +
         "PRs open as drafts by default (draftPrs); the watcher promotes them once comments are addressed and CI is green. " +
         "Open upstream PRs first, then pass awaitsRelease with their agent IDs; give downstream work a temporary pin until release. " +
+        "If the upstream fix comes after this PR is open, open the upstream PR and call await_release on this one instead. " +
         "A base conflict is aborted and handed to a pr_fix agent when PR watch and its guards allow it. ",
       inputSchema: {
         agentId: z.string().describe("The finished agent whose committed work becomes the PR"),
@@ -614,10 +615,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         if (upstream.project_name === a!.project_name) throw new Error(`Upstream agent ${upstreamId} must be in a different project`);
         const upstreamPr = listSessionPrs(sessionId).find(p => p.agent_id === upstreamId);
         if (!upstreamPr) throw new Error(`Upstream agent ${upstreamId} has no session PR; open it first`);
-        const upstreamProject = config.projects.find(p => p.name === upstream.project_name);
-        const inferred = inferPackage(readManifests(a!.worktree_path!), readManifests(upstream.worktree_path && existsSync(upstream.worktree_path) ? upstream.worktree_path : upstreamProject?.path ?? ""));
-        if (!inferred) throw new Error(`Cannot infer a shared package for ${upstreamId}: looked for Gemfile/gemspec, package.json, pyproject.toml, setup.py, requirements*.txt and go.mod`);
-        return { upstreamPr, inferred };
+        return { upstreamPr, inferred: inferReleaseDependency(config, a!.project_name, a!.worktree_path!, upstreamPr, upstreamId) };
       });
       const worktreePath = a.worktree_path!;
       const branch = a.branch!;
@@ -705,6 +703,66 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       return text({
         ok: true, url: pr.url, number: pr.number, branch: pr.headBranch,
         prWatch: config.prWatch.enabled, baseSync,
+      });
+    },
+  );
+
+  server.registerTool(
+    "await_release",
+    {
+      title: "Await upstream release",
+      description:
+        "Declare that an already-open session PR depends on upstream session PRs in other projects, for when the upstream fix " +
+        "was found after the downstream PR opened (use open_pr's awaitsRelease when the upstream PR already exists). " +
+        "Once each upstream merges, the PR watcher waits for a containing GitHub release or tag, or, for packages CI publishes " +
+        "without tagging, for the merge commit's CI to finish, then queues a fix run that bumps the dependency here. Draft " +
+        "promotion waits meanwhile. Re-declaring a timed_out, failed or abandoned link restarts it; a live link is left as is. " +
+        "Returns each link's id, package, ecosystem and status.",
+      inputSchema: {
+        pr: z.union([z.number().int(), z.string()]).describe("The downstream session PR: its number (18 or \"#18\") or URL"),
+        upstream: z.array(z.union([z.number().int(), z.string()])).min(1)
+          .describe("Upstream session PRs (number, \"#n\" or URL) in other projects; open, draft or merged"),
+      },
+    },
+    async ({ pr: ref, upstream }) => {
+      const config = await reloader.get();
+      const session = requireSession();
+      if (!session.plan_approved_at)
+        throw new Error(
+          "Plan not approved yet. Present your plan to the human and let them accept it before starting any " +
+            "agents. `await_release` stays blocked until then. " +
+            `If the human says they never saw an approval prompt, they can type \`/approve\` in the session or run \`tack session approve ${sessionId}\` themselves.`,
+        );
+      const prs = listSessionPrs(sessionId);
+      const downstream = resolveSessionPr(prs, ref);
+      const tag = `PR #${downstream.number ?? "?"}`;
+      if (!isWatchablePr(downstream)) throw new Error(`${tag} is ${downstream.state}; only an open or draft PR can await a release.`);
+      const project = config.projects.find(p => p.name === downstream.project_name);
+      if (!project) throw new Error(`${tag}'s project "${downstream.project_name ?? "?"}" isn't in the config.`);
+      const manifests = agentWorktreeOr(downstream.agent_id, project.path);
+      const links = upstream.map(upstreamRef => {
+        const upstreamPr = resolveSessionPr(prs, upstreamRef);
+        if (upstreamPr.id === downstream.id) throw new Error(`${tag} can't await its own release`);
+        return { upstreamPr, inferred: inferReleaseDependency(config, downstream.project_name ?? "", manifests, upstreamPr, `PR #${upstreamPr.number ?? "?"}`) };
+      });
+      for (const { upstreamPr, inferred } of links) {
+        const existing = listPrDependencies(sessionId).find(d => d.downstream_pr_id === downstream.id && d.upstream_pr_id === upstreamPr.id);
+        if (!existing) insertPrDependency(sessionId, downstream.id, upstreamPr.id, inferred.ecosystem, inferred.package);
+        else if (["timed_out", "failed", "abandoned"].includes(existing.status)) resetPrDependency(existing.id);
+      }
+      try {
+        spawnPrWatcher(sessionId, config); // no-op when disabled or already running
+      } catch {
+        /* the dashboard's refresh will retry starting it */
+      }
+      const rows = listPrDependencies(sessionId);
+      return text({
+        pr: downstream.number,
+        dependencies: links.map(({ upstreamPr }) => {
+          const d = rows.find(r => r.downstream_pr_id === downstream.id && r.upstream_pr_id === upstreamPr.id)!;
+          return { id: d.id, upstream: upstreamPr.number, package: d.package, ecosystem: d.ecosystem, status: d.status, detail: d.detail ?? undefined };
+        }),
+        prWatch: config.prWatch.enabled,
       });
     },
   );
@@ -1337,6 +1395,21 @@ function resolveSessionPr(prs: SessionPrRow[], ref: number | string): SessionPrR
   if (matches.length > 1)
     throw new Error(`PR number ${num} is ambiguous in this session; pass its URL. Session PRs: ${list()}`);
   throw new Error(`"${raw}" isn't a PR in this session. Session PRs: ${list()}`);
+}
+
+function agentWorktreeOr(agentId: string | null, fallback: string): string {
+  const path = agentId ? getAgent(agentId)?.worktree_path : null;
+  return path && existsSync(path) ? path : fallback;
+}
+
+/** Shared by open_pr's awaitsRelease and await_release so both refuse the same links. */
+function inferReleaseDependency(config: TackConfig, downstreamProject: string, downstreamPath: string, upstreamPr: SessionPrRow, label: string) {
+  if (upstreamPr.project_name === downstreamProject) throw new Error(`Upstream ${label} must be in a different project`);
+  if (upstreamPr.state === "closed") throw new Error(`Upstream ${label} was closed without merging; nothing will be released`);
+  const upstreamProject = config.projects.find(p => p.name === upstreamPr.project_name);
+  const inferred = inferPackage(readManifests(downstreamPath), readManifests(agentWorktreeOr(upstreamPr.agent_id, upstreamProject?.path ?? "")));
+  if (!inferred) throw new Error(`Cannot infer a shared package for ${label}: looked for Gemfile/gemspec, package.json, pyproject.toml, setup.py, requirements*.txt and go.mod`);
+  return inferred;
 }
 
 function latestVersion(sessionId: string): number | null {

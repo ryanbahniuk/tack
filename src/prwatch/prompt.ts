@@ -129,7 +129,15 @@ export function buildPrFixPrompt(input: {
   if (dependencyItems.length) {
     out.push("", "## Dependency release", "");
     for (const item of dependencyItems) out.push(`sourceId \`${item.sourceId}\``, item.body, "");
-    out.push("Update the manifest and lockfile to the exact released version using the repository's tooling: bundle update --conservative <gem>, npm install <pkg>@<ver>, poetry add or pip, or go get <module>@<tag> as appropriate. Remove temporary git, branch, path and pre-release pins, regenerate derived files, run the checks, commit, and report the item fixed. If the registry cannot resolve the version, report declined with the reason; never hand-edit a lockfile to fake it.");
+    const unversioned = dependencyItems.filter((item) => /^dep:[^:]+:ci:/.test(item.sourceId));
+    if (unversioned.length < dependencyItems.length)
+      out.push("Update the manifest and lockfile to the exact released version using the repository's tooling: bundle update --conservative <gem>, npm install <pkg>@<ver>, poetry add or pip, or go get <module>@<tag> as appropriate. Remove temporary git, branch, path and pre-release pins, regenerate derived files, run the checks, commit, and report the item fixed. If the registry cannot resolve the version, report declined with the reason; never hand-edit a lockfile to fake it.");
+    if (unversioned.length)
+      out.push("For an item whose Version is \"newest published\", the upstream has no GitHub release or tag; its CI published straight to the registry. " +
+        "Update to the newest published non-prerelease version using the repository's tooling: bundle update --conservative <gem>, npm install <pkg>@latest, poetry add <pkg>@latest, or go get <module>@latest as appropriate. " +
+        "Confirm the resolved version actually changed from what the lockfile had, and that it was published at or after the upstream merge (timestamp-stamped versions such as 6.0.YYYYMMDDHHMMSS make this checkable). " +
+        "Remove temporary git, branch, path and pre-release pins, regenerate derived files, run the checks, commit, and report the item fixed, naming the version you resolved. " +
+        "If the registry still serves only the old version, report declined with the reason; never hand-edit a lockfile to fake it.");
   }
 
   if (input.description !== undefined) {
