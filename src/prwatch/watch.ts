@@ -13,7 +13,7 @@ import {
   assignPrFeedback,
   reopenBaselinedPrFeedback,
   rebaselinePrFeedback,
-  listPrDependencies, updatePrDependency, hasUnresolvedDependencies,
+  listPrDependencies, updatePrDependency, hasUnresolvedDependencies, requeuePrFeedback,
   claimPrFixAgentForReuse,
   countPrFixRunsSince,
   deletePrFixRun,
@@ -83,7 +83,7 @@ import {
 } from "../projects/prs";
 import { commitWorktreeAsync, fastForwardPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
 import { buildPrFixPrompt } from "./prompt";
-import { findRelease } from "./dependency";
+import { probeCommitCi, scanReleases } from "./dependency";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
 import { nowIso, uuid } from "../util/id";
 
@@ -375,7 +375,11 @@ async function watchPass(session: SessionRow, config: TackConfig, log: Log): Pro
 }
 
 /** Poll merged upstreams separately: they disappear from the ordinary PR loop. */
-export async function watchDependencies(session: SessionRow, config: TackConfig, log: Log, deps = { poll: pollPrStatus, release: findRelease }): Promise<void> {
+/** A tagging repository gets this long after CI to publish a containing tag before
+ * Tack assumes the tags are stale and bumps to whatever CI published. */
+export const STALE_TAG_MS = 30 * 60 * 1000;
+
+export async function watchDependencies(session: SessionRow, config: TackConfig, log: Log, deps = { poll: pollPrStatus, scan: scanReleases, ci: probeCommitCi }): Promise<void> {
   for (const dep of listPrDependencies(session.id)) {
     try {
       if (!["waiting_merge", "waiting_release"].includes(dep.status)) continue;
@@ -393,17 +397,35 @@ export async function watchDependencies(session: SessionRow, config: TackConfig,
         updatePrDependency(dep.id, { status: "waiting_release", merge_sha: sha, merged_at: mergedAt });
       }
       if (!sha || !mergedAt) continue;
-      if (Date.now() - Date.parse(dep.status === "waiting_release" ? dep.updated_at : nowIso()) > DAY_MS) { updatePrDependency(dep.id, { status: "timed_out", detail: "No release within 24 hours of merge" }); continue; }
+      if (Date.now() - Date.parse(dep.status === "waiting_release" ? dep.updated_at : nowIso()) > DAY_MS) { updatePrDependency(dep.id, { status: "timed_out", detail: "No GitHub release, tag or finished CI on the merge commit within 24 hours of merge" }); continue; }
       const repo = upstream.url.match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1];
       if (!repo) continue;
-      const release = await deps.release(project.path, repo, sha, mergedAt, dep.package);
-      if (!release) continue;
-      const sourceId = `dep:${dep.id}:${release.version}`;
-      const body = `Ecosystem: ${dep.ecosystem}\nPackage: ${dep.package}\nVersion: ${release.version}\nTag: ${release.tag}\nUpstream PR: ${upstream.url}\nMerge SHA: ${sha}`;
-      const feedback = insertPrFeedback({ sessionPrId: downstream.id, sourceId, sourceKind: "dependency_release", author: "Tack", url: upstream.url, bodyRef: writePrFeedbackArtifact(session.id, downstream.id, sourceId, "body", body) });
-      updatePrDependency(dep.id, { status: "bump_queued", release_tag: release.tag, released_version: release.version, feedback_id: feedback.id, detail: "Release found; bump queued" });
+      const { release, tagged } = await deps.scan(project.path, repo, sha, mergedAt, dep.package);
+      const common = `Ecosystem: ${dep.ecosystem}\nPackage: ${dep.package}`;
+      const trailer = `Upstream PR: ${upstream.url}\nMerge SHA: ${sha}`;
+      if (release) {
+        const sourceId = `dep:${dep.id}:${release.version}`;
+        const feedback = queueDependencyFeedback(session.id, downstream.id, upstream.url, sourceId, `${common}\nVersion: ${release.version}\nTag: ${release.tag}\n${trailer}`);
+        updatePrDependency(dep.id, { status: "bump_queued", release_tag: release.tag, released_version: release.version, feedback_id: feedback.id, detail: "Release found; bump queued" });
+        continue;
+      }
+      const ci = await deps.ci(project.path, repo, sha);
+      if (ci.state === "failure") { updatePrDependency(dep.id, { status: "failed", detail: `Upstream CI failed on merge commit ${sha.slice(0, 7)}; nothing was published` }); continue; }
+      if (ci.state !== "success" || !ci.completedAt) continue;
+      if (tagged && Date.now() - Date.parse(ci.completedAt) <= STALE_TAG_MS) continue;
+      const sourceId = `dep:${dep.id}:ci:${sha.slice(0, 7)}`;
+      const feedback = queueDependencyFeedback(session.id, downstream.id, upstream.url, sourceId, `${common}\nVersion: newest published (no GitHub release or tag; CI on merge commit ${sha} finished at ${ci.completedAt})\n${trailer}`);
+      updatePrDependency(dep.id, { status: "bump_queued", release_tag: null, released_version: null, feedback_id: feedback.id, detail: "Upstream CI finished; bump queued" });
     } catch (err) { log(`dependency ${dep.id}: ${(err as Error).message}`); }
   }
+}
+
+/** A link re-declared after a failed bump reuses its sourceId, so the old handled
+ * item is put back in the queue instead of being silently ignored. */
+function queueDependencyFeedback(sessionId: string, downstreamId: string, url: string, sourceId: string, body: string) {
+  const feedback = insertPrFeedback({ sessionPrId: downstreamId, sourceId, sourceKind: "dependency_release", author: "Tack", url, bodyRef: writePrFeedbackArtifact(sessionId, downstreamId, sourceId, "body", body) });
+  if (feedback.handled_at || feedback.fix_agent_id || feedback.decision !== "pending") requeuePrFeedback(feedback.id);
+  return feedback;
 }
 
 /** One PR tick; exported so readiness and fix scheduling can be verified together. */

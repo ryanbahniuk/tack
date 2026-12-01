@@ -47,19 +47,29 @@ export const runGh: GhRunner = (args, cwd) => new Promise((resolve, reject) => {
   child.stdout.on("data", c => out += c); child.stderr.on("data", c => err += c);
   child.on("error", reject); child.on("close", code => code === 0 ? resolve(out) : reject(new Error(err)));
 });
+export type Release = { tag: string; version: string };
+/** `tagged` says whether the repository publishes version tags for the package at
+ * all; a listing failure counts as tagged so a transient error can't make a tagging
+ * repository look like one that publishes untagged. */
+export type ReleaseScan = { release: Release | null; tagged: boolean };
+
 /** Release timestamps and tagged commit dates give one comparable ordering even
  * when a repository mixes releases and tags. Undated tags are skipped rather than
  * guessed; each tick retries transient API failures. Calls and pagination are bounded. */
-export async function findRelease(path: string, repo: string, sha: string, mergedAt: string, pkg: string, run: GhRunner = runGh): Promise<{tag: string; version: string} | null> {
+export async function scanReleases(path: string, repo: string, sha: string, mergedAt: string, pkg: string, run: GhRunner = runGh): Promise<ReleaseScan> {
+  let tagged = false;
   try {
-    type Release = { tagName: string; createdAt: string; isDraft: boolean; isPrerelease: boolean };
+    type GhRelease = { tagName: string; createdAt: string; isDraft: boolean; isPrerelease: boolean };
     type Tag = { name: string; commit?: { sha?: string } };
-    const releases: Release[] = await run(["release", "list", "--limit", "100", "--json", "tagName,createdAt,isDraft,isPrerelease"], path).then(JSON.parse).catch(() => []);
+    let listingFailed = false;
+    const failed = <T>(fallback: T) => () => { listingFailed = true; return fallback; };
+    const releases: GhRelease[] = await run(["release", "list", "--limit", "100", "--json", "tagName,createdAt,isDraft,isPrerelease"], path).then(JSON.parse).catch(failed([]));
     const tags: Tag[] = [];
     for (let page = 1; page <= 3; page++) {
-      const rows: Tag[] = await run(["api", `repos/${repo}/tags?per_page=100&page=${page}`], path).then(JSON.parse).catch(() => []);
+      const rows: Tag[] = await run(["api", `repos/${repo}/tags?per_page=100&page=${page}`], path).then(JSON.parse).catch(failed([]));
       tags.push(...rows); if (rows.length < 100) break;
     }
+    tagged = listingFailed || releases.some(r => !r.isDraft && tagVersion(r.tagName, pkg)) || tags.some(t => tagVersion(t.name, pkg));
     const excluded = new Set(releases.filter(r => r.isDraft || r.isPrerelease).map(r => r.tagName));
     const candidates = new Map<string, number>();
     const afterMerge = Date.parse(mergedAt);
@@ -83,8 +93,44 @@ export async function findRelease(path: string, repo: string, sha: string, merge
     const ordered = [...candidates].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
     for (const [tag] of [...ordered.filter(([tag]) => prefixed(tag)), ...ordered.filter(([tag]) => !prefixed(tag))]) {
       const comparison = await run(["api", `repos/${repo}/compare/${encodeURIComponent(sha)}...${encodeURIComponent(tag)}`], path).then(JSON.parse).catch(() => null);
-      if (comparison && ["ahead", "identical"].includes(comparison.status)) return { tag, version: tagVersion(tag, pkg)! };
+      if (comparison && ["ahead", "identical"].includes(comparison.status)) return { release: { tag, version: tagVersion(tag, pkg)! }, tagged: true };
     }
-  } catch { /* best effort on every tick */ }
-  return null;
+  } catch { tagged = true; }
+  return { release: null, tagged };
+}
+
+export async function findRelease(path: string, repo: string, sha: string, mergedAt: string, pkg: string, run: GhRunner = runGh): Promise<Release | null> {
+  return (await scanReleases(path, repo, sha, mergedAt, pkg, run)).release;
+}
+
+export type CiState = "pending" | "success" | "failure" | "none";
+export type CiProbe = { state: CiState; completedAt: string | null };
+/** Late jobs (a publish step queued behind tests) can post after everything visible is green. */
+export const CI_SETTLE_MS = 2 * 60 * 1000;
+const CI_FAILED = new Set(["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
+const CI_PASSED = new Set(["success", "neutral", "skipped"]);
+
+/** Combines GitHub check runs with commit statuses, which is where CircleCI reports.
+ * API failures throw so a blip is retried rather than read as "no CI". */
+export async function probeCommitCi(path: string, repo: string, sha: string, run: GhRunner = runGh, now = Date.now()): Promise<CiProbe> {
+  type CheckRun = { status?: string; conclusion?: string | null; completed_at?: string | null };
+  type Status = { state?: string; updated_at?: string | null };
+  const [checks, combined] = await Promise.all([
+    run(["api", `repos/${repo}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`], path).then(JSON.parse) as Promise<{ check_runs?: CheckRun[] }>,
+    run(["api", `repos/${repo}/commits/${encodeURIComponent(sha)}/status`], path).then(JSON.parse) as Promise<{ total_count?: number; statuses?: Status[] }>,
+  ]);
+  const signals: { done: boolean; outcome: string; at: string | null }[] = [
+    ...(checks.check_runs ?? []).map(c => ({ done: c.status === "completed", outcome: (c.conclusion ?? "").toLowerCase(), at: c.completed_at ?? null })),
+    ...(combined.total_count === 0 ? [] : combined.statuses ?? []).map(s => {
+      const state = (s.state ?? "").toLowerCase();
+      return { done: state !== "pending", outcome: state, at: s.updated_at ?? null };
+    }),
+  ];
+  const times = signals.filter(s => s.done && s.at && Number.isFinite(Date.parse(s.at))).map(s => Date.parse(s.at!));
+  const completedAt = times.length ? new Date(Math.max(...times)).toISOString() : null;
+  if (!signals.length) return { state: "none", completedAt: null };
+  if (signals.some(s => s.done && CI_FAILED.has(s.outcome))) return { state: "failure", completedAt };
+  if (signals.some(s => !s.done) || !signals.every(s => CI_PASSED.has(s.outcome))) return { state: "pending", completedAt };
+  if (!completedAt || now - Date.parse(completedAt) < CI_SETTLE_MS) return { state: "pending", completedAt };
+  return { state: "success", completedAt };
 }

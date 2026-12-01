@@ -183,7 +183,8 @@ supervisor reads), `set_shared_context`,
 server-side so the planner doesn't burn tokens polling, and returns early with any
 `pendingAmendments` so the system routes an agent's proposal back to the supervisor
 to adjudicate), `check_conflicts`, `read_agent_output`, `list_amendments`,
-`resolve_amendment`, plus the PR tools `open_pr`, `check_prs`, and `fix_pr` (a
+`resolve_amendment`, plus the PR tools `open_pr`, `check_prs`, `await_release` (declare
+release dependencies on an already-open PR), and `fix_pr` (a
 `pr_fix` agent on an existing session PR's own branch — §11 PR watch). Amendment resolution is therefore orchestrated by the system,
 not by the human — `tack dashboard` only surfaces pending amendments read-only.
 
@@ -1095,7 +1096,9 @@ The watcher exits when the session is gone or closed, watch is off, no tickets r
 
 ### Release-gated PR dependencies
 
-A downstream PR can declare upstream session PRs with `awaitsRelease`. Tack infers a shared ecosystem and package from the worktrees, waits for each upstream merge and a containing stable GitHub release or tag, and queues a dependency-release feedback item for a PR fix. The fix uses the exact tagged version and the repository’s package tooling. Dependency fixes honor the session auto-fix switch and one-fix-at-a-time guard but are exempt from the automatic daily cap. Unresolved dependencies keep the watcher alive and block draft promotion; closed upstream PRs, a 24-hour release timeout, and failed fixes are recorded for inspection.
+A downstream PR can declare upstream session PRs with `open_pr`'s `awaitsRelease`, or with `await_release` once it is already open. The latter is the common case, since a downstream CI failure often exposes the upstream bug. `await_release` accepts open, draft or merged upstreams in another project and refuses closed ones. Re-declaring a timed-out, failed or abandoned link resets it to `waiting_merge`; a live link is left unchanged. Both paths share one validation and inference helper. Tack infers a shared ecosystem and package from the agent worktrees (else the project checkouts), waits for each upstream merge and a containing stable GitHub release or tag, and queues a dependency-release feedback item for a PR fix. The fix uses the exact tagged version and the repository’s package tooling.
+
+Many packages are published by CI straight to a registry without a tag (for example a gem stamped `6.0.<commit timestamp>`). When no release or tag contains the merge, the watcher probes the merge commit's GitHub CI. It reads check runs plus the combined commit status, which is where CircleCI reports, and a zero-count combined status contributes nothing. Success requires at least one signal, everything complete and passing, and the latest completion at least two minutes old, so late jobs can still post. If the repository has no version-shaped tags for the package, a settled green CI queues an unversioned item (`dep:<id>:ci:<sha7>`) at once. If it does tag, Tack waits 30 minutes after CI for a containing tag before assuming the tags are stale. The fix agent updates to the newest published non-prerelease version with the ecosystem's tooling, and confirms the version changed and postdates the merge. If the registry still serves only the old version, it declines. Failed merge-commit CI fails the link, since nothing was published. The signal is GitHub-only; no registry is queried. Dependency fixes honor the session auto-fix switch and one-fix-at-a-time guard but are exempt from the automatic daily cap. Unresolved dependencies keep the watcher alive and block draft promotion; closed upstream PRs, a 24-hour release timeout, and failed fixes are recorded for inspection.
 
 
 ## Session READMEs

@@ -1169,6 +1169,10 @@ export function reopenBaselinedPrFeedback(sessionPrId: string, sourceIds: string
   });
 }
 
+export function requeuePrFeedback(id: string): void {
+  getDb().prepare(`UPDATE pr_feedback SET decision = 'pending', handled_at = NULL, fix_agent_id = NULL, reply_ref = NULL, reply_url = NULL WHERE id = ?`).run(id);
+}
+
 /** Undo a failed claim without disturbing feedback that acquired a verdict. */
 export function rebaselinePrFeedback(ids: string[]): void {
   const update = getDb().prepare(`UPDATE pr_feedback SET decision = 'not_applicable', handled_at = baselined_at
@@ -1509,6 +1513,10 @@ export function listPrDependencies(sessionId: string): PrDependencyRow[] {
 export function updatePrDependency(id: string, values: Partial<Pick<PrDependencyRow, "status" | "merge_sha" | "merged_at" | "release_tag" | "released_version" | "feedback_id" | "detail">>): void {
   const entries = Object.entries(values); if (!entries.length) return;
   getDb().prepare(`UPDATE pr_dependencies SET ${entries.map(([k]) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...entries.map(([,v]) => v), nowIso(), id);
+}
+export function resetPrDependency(id: string): void {
+  getDb().prepare(`UPDATE pr_dependencies SET status = 'waiting_merge', merge_sha = NULL, merged_at = NULL, release_tag = NULL,
+    released_version = NULL, feedback_id = NULL, detail = NULL, updated_at = ? WHERE id = ?`).run(nowIso(), id);
 }
 export function hasUnresolvedDependencies(sessionId: string): boolean {
   return listPrDependencies(sessionId).some(d => ["waiting_merge", "waiting_release", "bump_queued"].includes(d.status));
