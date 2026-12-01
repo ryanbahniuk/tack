@@ -235,7 +235,8 @@ Bare `tack session` lists sessions. `sessions` is accepted as an alias.
 | `tack session hold <session>` / `unhold <session>` | Organize a session on hold or return it to active without stopping running processes. Hold turns PR auto-fix off; unhold turns it back on. |
 | `tack session archive <session>` | Close its open Tack-opened PRs, then stop and hide it, remembering which agents were interrupted. Unarchive doesn't reopen them. |
 | `tack session unarchive <session>` | Restore it and resume the interrupted agents (then rejoin with `resume`). |
-| `tack session delete <session>` | Close its open Tack-opened PRs, then kill processes and purge worktrees, artifacts and DB rows. This can't be undone. |
+| `tack session delete <session>` | Close its open Tack-opened PRs, then kill processes, remove its worktrees with their local `tack/...` branches and `refs/tack-base/...` refs, and purge snapshots, artifacts and DB rows. This can't be undone. |
+| `tack prune [--apply] [--include-unpushed]` | Clean up local `tack/<session>/...` and `tack/pr/<session>/...` branches and `refs/tack-base/...` refs that sessions deleted before this cleanup existed left in your project repos. Only sessions no longer in the Tack DB qualify. Dry run by default: lists what it would delete and what it keeps (checked out in a worktree, or `unpushed, kept` when the branch has commits on no remote). `--apply` deletes, then runs `git worktree prune`; `--include-unpushed` also drops unpushed branches. Never touches remote branches. |
 
 `tack session resume` refreshes stale Tack processes automatically when the session
 is idle. Dashboard config saves also refresh idle stale processes; without tmux,
@@ -283,6 +284,22 @@ tack session edit <session> --new [project]   # create a scratch workspace and o
   `$SHELL` (fallback `/bin/sh`) in the worktree with `TACK_SESSION_ID`,
   `TACK_WORKSPACE_ID` and, for a PR workspace, `TACK_PR_NUMBER` set, and prints a
   one-line summary when you exit. From the dashboard, press `T` (or `v` → `n`).
+- Every worktree shares the project's repo, so `git log --all` and `git branch`
+  show every Tack branch. The banner tells you which commits are this branch's:
+
+  ```text
+  Base: origin/main · 2 commit(s) on this branch — git log --oneline origin/main..HEAD
+  Rebase only these onto the latest base: git fetch origin main && git rebase -i origin/main
+  ```
+
+  The base is `origin/<PR base branch>` for a PR workspace (when Tack has recorded
+  it), else the remote default branch. Without an origin it falls back to the pinned
+  fork point (`refs/tack-base/...`, labelled `fork point`). A PR workspace also
+  reminds you that a rebased branch needs `git push --force-with-lease`. The shell
+  gets `TACK_BASE_REF` (e.g. `origin/main`) and `TACK_FORK_POINT` (`git merge-base
+  $TACK_BASE_REF HEAD`), so `git log --oneline $TACK_BASE_REF..HEAD` works anywhere.
+  Either is left unset when it can't be resolved. Scratch and agent branches never
+  get an upstream, so a stray `git push` can't land on the default branch.
 - `discard` refuses when an open PR was opened from the workspace. It also refuses
   when the workspace holds uncommitted or untracked changes, or local commits (past
   its fork point, or ahead of `origin/<branch>` for a PR workspace), unless you pass

@@ -107,7 +107,7 @@ function assertRepoRoot(repo: string): void {
 /** The ref where we stash a worktree branch's fork point, mirroring the branch
  * name under `refs/tack-base/` so the base survives the agent moving HEAD (commits,
  * rebases) and can be recovered on resume. */
-function baseRef(branch: string): string {
+export function baseRef(branch: string): string {
   return `refs/tack-base/${branch.startsWith("tack/") ? branch.slice("tack/".length) : `external/${branch}`}`;
 }
 
@@ -142,7 +142,7 @@ function tryResolveCommit(repo: string, ref: string): string | null {
  * `git clone`); falls back to the conventional `origin/main` then `origin/master`
  * for remotes added by hand, where `origin/HEAD` is usually unset.
  */
-function remoteDefaultBranch(repo: string): string | null {
+export function remoteDefaultBranch(repo: string): string | null {
   const sym = spawnSync("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], {
     cwd: repo,
     encoding: "utf8",
@@ -588,6 +588,16 @@ export function removeWorktree(wt: Worktree): void {
   tryGit(["worktree", "prune"], wt.repo);
   tryGit(["branch", "-D", wt.branch], wt.repo);
   tryGit(["update-ref", "-d", baseRef(wt.branch)], wt.repo);
+}
+
+/** Best-effort `git worktree remove --force` for a detached worktree such as a
+ * supervisor snapshot; nothing happens when the path is already gone. */
+export function removeDetachedWorktree(repo: string, path: string): void {
+  if (existsSync(path)) tryGit(["worktree", "remove", "--force", path], repo);
+}
+
+export function pruneWorktrees(repo: string): void {
+  tryGit(["worktree", "prune"], repo);
 }
 
 /** Removes the whole session's worktree directory (best-effort). */

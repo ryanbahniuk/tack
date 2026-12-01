@@ -44,7 +44,7 @@ import { CONFIG_PATH, collapseHome } from "../paths";
 import { editorInvocation } from "../util/editor";
 import { resolveEditTarget } from "../session/edit";
 import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, manualWorkspaceRisk, workspaceAtRisk } from "../session/manual";
-import { optionWorkspace, runWorkspaceShell, shellExitNotice, shellPickerOptions, workspaceLabel, workspaceMarker, type ShellOption } from "../session/shell";
+import { optionWorkspace, runWorkspaceShell, shellEnv, shellExitNotice, shellPickerOptions, workspaceLabel, workspaceMarker, type ShellOption } from "../session/shell";
 import { selfCommand } from "../process/self";
 import { isTerminalAgentStatus } from "./follow";
 import { agentArtifactPath, readArtifact } from "../artifacts/store";
@@ -970,7 +970,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
               archiveSession(id);
               setNotice(`archived ${id}${suffix} · z to show archived, a to restore`);
             } else {
-              deleteSession(id);
+              deleteSession(id, config);
               setNotice(`deleted ${id}${suffix}`);
             }
           };
@@ -2033,7 +2033,8 @@ export async function runDashboard(): Promise<void> {
       }
       if (config?.dashboard.shellAfterEdit !== false) {
         console.log(`Shell in ${collapseHome(launch.path)} — commit/push with git; exit to return to the dashboard`);
-        await Bun.spawn([process.env.SHELL || "/bin/sh"], { cwd: launch.path, stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
+        const env = agent ? { ...process.env, ...shellEnv(agent, listSessionPrs(agent.session_id), launch.path) } : undefined;
+        await Bun.spawn([process.env.SHELL || "/bin/sh"], { cwd: launch.path, env, stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
       }
     }
   }

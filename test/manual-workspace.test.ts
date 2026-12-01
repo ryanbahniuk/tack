@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ConfigSchema, type Model, type TackConfig } from "../src/config/schema";
 import {
   approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getSession, listAgents, listInterruptedAgents,
-  listSessionPrs, listPrFixAgents, markAgentInterrupted, upsertSessionPr, type AgentRow, type SessionPrRow,
+  listSessionPrs, listSessions, listPrFixAgents, markAgentInterrupted, setAgentWorktree, setSessionStatus, upsertSessionPr, type AgentRow, type SessionPrRow,
 } from "../src/db";
 import {
   createManualWorkspace, discardManualWorkspace, manualProjectCandidates, manualWorkspaceDiff, manualWorkspaceRisk, resolveManualProject,
@@ -19,7 +19,10 @@ import { runAgent } from "../src/agent/execute";
 import { runAgentToCompletion, spawnAgentRunner } from "../src/agent/detached";
 import { sessionNeedsInput } from "../src/cli/liveness";
 import { prContinuationDecision, prLineageHead } from "../src/prwatch/watch";
-import { changedFiles, createWorktree } from "../src/worktree/worktree";
+import { changedFiles, createWorktree, syncSnapshot } from "../src/worktree/worktree";
+import { formatPruneReport, pruneProject } from "../src/worktree/prune";
+import { deleteSession as deleteSessionFully } from "../src/session/lifecycle";
+import * as tmux from "../src/session/tmux";
 import * as worktrees from "../src/worktree/worktree";
 import * as configLoad from "../src/config/load";
 import * as prs from "../src/projects/prs";
@@ -421,7 +424,7 @@ describe("workspace shell banner and exit notice", () => {
   test("a scratch workspace reads clean, then flags uncommitted work", () => {
     const { session, config } = sessionFixture();
     const m = createManualWorkspace(config, session.id, "app");
-    expect(shellEnv(m, [])).toEqual({ TACK_SESSION_ID: session.id, TACK_WORKSPACE_ID: m.id });
+    expect(shellEnv(m, [])).toMatchObject({ TACK_SESSION_ID: session.id, TACK_WORKSPACE_ID: m.id });
     const banner = shellBanner(m, [], m.worktree_path!, "dashboard");
     expect(banner[0]).toBe(`tack workspace · scratch ${m.id} · app · ${m.worktree_path}`);
     expect(banner.at(-1)).toBe("exit to return to the dashboard");
@@ -439,6 +442,198 @@ describe("workspace shell banner and exit notice", () => {
     writeFileSync(join(m.worktree_path!, "shared.txt"), "edit\n");
     git(["commit", "-qam", "edit"], m.worktree_path!);
     expect(shellExitNotice(m, prs)).toBe("PR #12 · ahead 1 · git push to update");
+  });
+});
+
+describe("workspace shell base ref, commit count and rebase recipe", () => {
+  const commit = (path: string, file: string) => { writeFileSync(join(path, file), `${file}\n`); git(["add", "."], path); git(["commit", "-qm", file], path); };
+
+  test("a scratch workspace counts its own commits against origin/main and exports the base and fork point", () => {
+    const { repo, session, config } = sessionFixture();
+    const m = createManualWorkspace(config, session.id, "app");
+    commit(m.worktree_path!, "a.txt");
+    commit(m.worktree_path!, "b.txt");
+    const main = git(["rev-parse", "origin/main"], repo);
+    expect(shellEnv(m, [])).toEqual({ TACK_SESSION_ID: session.id, TACK_WORKSPACE_ID: m.id, TACK_BASE_REF: "origin/main", TACK_FORK_POINT: main });
+    const banner = shellBanner(m, [], m.worktree_path!, "cli");
+    expect(banner).toContain("Base: origin/main · 2 commit(s) on this branch — git log --oneline origin/main..HEAD");
+    expect(banner).toContain("Rebase only these onto the latest base: git fetch origin main && git rebase -i origin/main");
+    expect(banner.join("\n")).not.toContain("--force-with-lease");
+  });
+
+  test("a scratch workspace branch never gets an upstream, so a stray git push can't target main", () => {
+    const { session, config } = sessionFixture();
+    const m = createManualWorkspace(config, session.id, "app");
+    shellBanner(m, [], m.worktree_path!, "cli");
+    expect(spawnSync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd: m.worktree_path!, env }).status).not.toBe(0);
+  });
+
+  test("an agent worktree gets the same base lines as a workspace", () => {
+    const { repo, session } = sessionFixture();
+    const wt = createWorktree(repo, session.id, "agt_banner");
+    commit(wt.path, "agent.txt");
+    const row = { ...createAgent({ sessionId: session.id, projectName: "app" }), worktree_path: wt.path, branch: wt.branch, diff_base: wt.base } as AgentRow;
+    expect(worktreeEditSummary(row, [], wt.path)).toContain("Base: origin/main · 1 commit(s) on this branch — git log --oneline origin/main..HEAD");
+  });
+
+  test("a PR workspace uses the PR's recorded base branch and warns that a rebase needs --force-with-lease", () => {
+    const { repo, session, config } = sessionFixture();
+    git(["push", "origin", "main:refs/heads/release"], repo);
+    git(["push", "origin", "main:refs/heads/feature"], repo);
+    git(["fetch", "--quiet", "origin"], repo);
+    upsertSessionPr({ sessionId: session.id, projectName: "app", number: 12, url: "https://example.com/pull/12", state: "open", headBranch: "feature" });
+    const pr = { ...listSessionPrs(session.id)[0]!, base_branch: "release" };
+    const m = createManualWorkspace(config, session.id, "app", pr);
+    commit(m.worktree_path!, "fix.txt");
+    const banner = shellBanner(m, [pr], m.worktree_path!, "dashboard");
+    expect(banner).toContain("Base: origin/release · 1 commit(s) on this branch — git log --oneline origin/release..HEAD");
+    expect(banner).toContain("Rebase only these onto the latest base: git fetch origin release && git rebase -i origin/release");
+    expect(banner).toContain("After a rebase, update the PR with git push --force-with-lease (a plain push is rejected).");
+    expect(shellEnv(m, [pr])).toMatchObject({ TACK_PR_NUMBER: "12", TACK_BASE_REF: "origin/release", TACK_FORK_POINT: git(["rev-parse", "origin/release"], repo) });
+  });
+
+  test("a PR workspace without a recorded base branch falls back to the remote default", () => {
+    const { repo, session, config } = sessionFixture();
+    git(["push", "origin", "main:refs/heads/feature"], repo);
+    upsertSessionPr({ sessionId: session.id, projectName: "app", number: 13, url: "https://example.com/pull/13", state: "open", headBranch: "feature" });
+    const prs = listSessionPrs(session.id);
+    const m = createManualWorkspace(config, session.id, "app", prs[0]);
+    expect(shellEnv(m, prs).TACK_BASE_REF).toBe("origin/main");
+  });
+
+  test("without an origin the banner falls back to the pinned fork point, labelled as such", () => {
+    const { repo, session, config } = sessionFixture();
+    git(["remote", "remove", "origin"], repo);
+    const m = createManualWorkspace(config, session.id, "app");
+    commit(m.worktree_path!, "local.txt");
+    const pinned = `refs/tack-base/${session.id}/${m.id}`;
+    const banner = shellBanner(m, [], m.worktree_path!, "cli");
+    expect(banner).toContain(`Base: fork point ${pinned} · 1 commit(s) on this branch — git log --oneline ${pinned}..HEAD`);
+    expect(banner).toContain(`Rewrite only these: git rebase -i ${pinned}`);
+    expect(shellEnv(m, [])).toMatchObject({ TACK_BASE_REF: pinned, TACK_FORK_POINT: m.diff_base! });
+  });
+
+  test("an unresolvable base drops the base lines and env vars instead of throwing", () => {
+    const { session, config } = sessionFixture();
+    const m = createManualWorkspace(config, session.id, "app");
+    const notARepo = mkdtempSync(join(scratch, "plain-"));
+    expect(shellEnv(m, [], notARepo)).toEqual({ TACK_SESSION_ID: session.id, TACK_WORKSPACE_ID: m.id });
+    expect(shellBanner(m, [], notARepo, "cli").some(l => l.startsWith("Base:"))).toBe(false);
+  });
+});
+
+describe("deleting a session cleans up its git state", () => {
+  const tackRefs = (repo: string) => git(["for-each-ref", "--format=%(refname)", "refs/heads/tack/", "refs/tack-base/"], repo).split("\n").filter(Boolean);
+  const worktreePaths = (repo: string) => git(["worktree", "list", "--porcelain"], repo).split("\n").filter(l => l.startsWith("worktree ")).map(l => l.slice(9));
+
+  test("removes agent and workspace branches, their tack-base refs, snapshot worktrees and worktree entries", async () => {
+    mocks.push(spyOn(tmux, "tmuxKillSession").mockImplementation(() => {}));
+    const { repo, session, config } = sessionFixture();
+    const scratchWs = createManualWorkspace(config, session.id, "app");
+    writeFileSync(join(scratchWs.worktree_path!, "dirty.txt"), "x\n");
+    const wt = createWorktree(repo, session.id, "agt_worker");
+    const worker = createAgent({ sessionId: session.id, projectName: "app" });
+    setAgentWorktree(worker.id, wt.path, wt.branch);
+    const snapshot = await syncSnapshot(repo, session.id, "app");
+    expect(tackRefs(repo)).toHaveLength(4);
+    expect(worktreePaths(repo)).toHaveLength(4);
+    deleteSessionFully(session.id, config);
+    expect(tackRefs(repo)).toEqual([]);
+    expect(worktreePaths(repo)).toEqual([repo]);
+    expect(existsSync(snapshot.path)).toBe(false);
+    expect(getSession(session.id)).toBeNull();
+  });
+
+  test("an unconfigured project never blocks the delete, and its refs are left for tack prune", () => {
+    mocks.push(spyOn(tmux, "tmuxKillSession").mockImplementation(() => {}));
+    const { repo, session, config } = sessionFixture();
+    createManualWorkspace(config, session.id, "app");
+    expect(() => deleteSessionFully(session.id, { ...config, projects: [] })).not.toThrow();
+    expect(getSession(session.id)).toBeNull();
+    expect(tackRefs(repo)).toHaveLength(2);
+  });
+});
+
+describe("tack prune", () => {
+  const exists = (repo: string, ref: string) => spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd: repo, env }).status === 0;
+  const known = () => new Set(listSessions(true).map(s => s.id));
+  /** Leaked refs of deleted sessions next to a live and an archived session's refs. */
+  function leakedFixture() {
+    const f = sessionFixture();
+    const { repo, session, config } = f;
+    const live = createManualWorkspace(config, session.id, "app");
+    const archivedSession = createSession({});
+    sessions.push(archivedSession.id);
+    setSessionStatus(archivedSession.id, "archived");
+    const main = git(["rev-parse", "origin/main"], repo);
+    git(["branch", "tack/ses_dead0001/agt_pushed", main], repo);
+    git(["update-ref", "refs/tack-base/ses_dead0001/agt_pushed", main], repo);
+    git(["branch", "tack/pr/ses_dead0001/fix-thing", main], repo);
+    git(["update-ref", "refs/tack-base/pr/ses_dead0001/fix-thing", main], repo);
+    const local = git(["commit-tree", "HEAD^{tree}", "-p", main, "-m", "local only"], repo);
+    git(["branch", "tack/ses_dead0002/agt_unpushed", local], repo);
+    git(["update-ref", "refs/tack-base/ses_dead0002/agt_unpushed", main], repo);
+    const checkedOutPath = join(scratch, `checked-out-${++n}`);
+    git(["worktree", "add", "--quiet", "-b", "tack/ses_dead0003/agt_open", checkedOutPath, main], repo);
+    git(["update-ref", "refs/tack-base/ses_dead0003/agt_open", main], repo);
+    git(["branch", `tack/${archivedSession.id}/agt_kept`, main], repo);
+    git(["update-ref", `refs/tack-base/${archivedSession.id}/agt_kept`, main], repo);
+    return { ...f, live, archivedId: archivedSession.id, checkedOutPath, project: { name: "app", path: repo } };
+  }
+  const deletable = [
+    "refs/heads/tack/pr/ses_dead0001/fix-thing", "refs/heads/tack/ses_dead0001/agt_pushed",
+    "refs/tack-base/pr/ses_dead0001/fix-thing", "refs/tack-base/ses_dead0001/agt_pushed",
+  ];
+
+  test("a dry run lists what it would delete and why the rest is kept, and deletes nothing", () => {
+    const { repo, project, checkedOutPath } = leakedFixture();
+    const result = pruneProject(project, known());
+    expect([...result.remove].sort()).toEqual(deletable);
+    expect(result.kept).toEqual(expect.arrayContaining([
+      { ref: "refs/heads/tack/ses_dead0002/agt_unpushed", reason: "unpushed, kept (1 commit(s) not on any remote; --include-unpushed deletes it)" },
+      { ref: "refs/heads/tack/ses_dead0003/agt_open", reason: `checked out in ${checkedOutPath}` },
+      { ref: "refs/tack-base/ses_dead0003/agt_open", reason: `fork point of a kept branch (checked out in ${checkedOutPath})` },
+    ]));
+    expect(result.kept.map(k => k.ref)).toContain("refs/tack-base/ses_dead0002/agt_unpushed");
+    for (const ref of deletable) expect(exists(repo, ref)).toBe(true);
+    const report = formatPruneReport([result], false);
+    expect(report).toContain("  would delete refs/heads/tack/ses_dead0001/agt_pushed");
+    expect(report.at(-1)).toBe("Dry run: nothing was deleted. Re-run with --apply to delete.");
+  });
+
+  test("--apply deletes only leaked, pushed, unchecked-out refs and never refs of sessions still in the DB", () => {
+    const { repo, project, session, live, archivedId } = leakedFixture();
+    const result = pruneProject(project, known(), { apply: true });
+    expect([...result.remove].sort()).toEqual(deletable);
+    for (const ref of deletable) expect(exists(repo, ref)).toBe(false);
+    for (const ref of [
+      `refs/heads/tack/${session.id}/${live.id}`, `refs/tack-base/${session.id}/${live.id}`,
+      `refs/heads/tack/${archivedId}/agt_kept`, `refs/tack-base/${archivedId}/agt_kept`,
+      "refs/heads/tack/ses_dead0002/agt_unpushed", "refs/heads/tack/ses_dead0003/agt_open", "refs/tack-base/ses_dead0003/agt_open",
+    ]) expect(exists(repo, ref)).toBe(true);
+    expect(git(["ls-remote", "origin"], repo)).not.toContain("tack/");
+  });
+
+  test("--include-unpushed also deletes unpushed branches but still keeps checked-out ones", () => {
+    const { repo, project } = leakedFixture();
+    pruneProject(project, known(), { apply: true, includeUnpushed: true });
+    expect(exists(repo, "refs/heads/tack/ses_dead0002/agt_unpushed")).toBe(false);
+    expect(exists(repo, "refs/tack-base/ses_dead0002/agt_unpushed")).toBe(false);
+    expect(exists(repo, "refs/heads/tack/ses_dead0003/agt_open")).toBe(true);
+  });
+
+  test("a branch whose worktree directory was deleted (the old session-delete leak) is pruned, not treated as checked out", () => {
+    const { repo, project, checkedOutPath } = leakedFixture();
+    rmSync(checkedOutPath, { recursive: true, force: true });
+    pruneProject(project, known(), { apply: true });
+    expect(exists(repo, "refs/heads/tack/ses_dead0003/agt_open")).toBe(false);
+    expect(git(["worktree", "list", "--porcelain"], repo)).not.toContain(checkedOutPath);
+  });
+
+  test("an unreadable project path is reported, not thrown", () => {
+    const result = pruneProject({ name: "gone", path: join(scratch, "missing-repo") }, known());
+    expect(result.error).toBeTruthy();
+    expect(formatPruneReport([result], true)[1]).toStartWith("  skipped:");
   });
 });
 
