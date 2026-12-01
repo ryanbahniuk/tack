@@ -550,6 +550,11 @@ function parseJsonArray(raw: string | null): string[] {
   }
 }
 
+/** Only for discarding a manual workspace; workers keep their rows for history. */
+export function deleteAgent(id: string): void {
+  getDb().prepare(`DELETE FROM agents WHERE id = ? AND kind = 'manual'`).run(id);
+}
+
 export function getAgent(id: string): AgentRow | null {
   return (getDb().prepare(`SELECT * FROM agents WHERE id = ?`).get(id) as AgentRow) ?? null;
 }

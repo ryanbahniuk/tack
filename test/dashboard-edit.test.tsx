@@ -83,48 +83,63 @@ for (const insights of [false, true]) {
   });
 }
 
-test("dashboard n creates a manual workspace, choosing a project when several qualify", async () => {
-  const prs = await import("../src/projects/prs");
-  const jira = await import("../src/projects/jira");
-  const session = createSession({});
-  const worker = { ...createAgent({ sessionId: session.id, projectName: "beta" }), status: "done" as const };
-  const manual = { ...worker, id: "agt_manualx", kind: "manual" as const, runtime: null, model: null, worktree_path: "/nowhere" };
-  const spies = [
-    spyOn(repositories, "listSessions").mockReturnValue([session]),
-    spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [worker, manual]]])),
-    spyOn(prs, "refreshSessionPrs").mockResolvedValue({ ghMissing: true } as never),
-    spyOn(jira, "refreshSessionJiraTickets").mockResolvedValue({ unavailable: false } as never),
-  ];
-  const config = { projects: [{ name: "alpha" }, { name: "beta" }], prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
+function mountDashboard(config: TackConfig | null) {
   const output = new PassThrough();
   Object.assign(output, { columns: 240, rows: 60, isTTY: false });
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-  let frame = "";
-  output.on("data", chunk => { frame += chunk.toString(); });
+  const state = { frame: "" };
+  output.on("data", chunk => { state.frame += chunk.toString(); });
   const launches: Parameters<Parameters<typeof Dashboard>[0]["onLaunch"]>[0][] = [];
   const app = render(<Dashboard config={config} onLaunch={launch => launches.push(launch)} />, {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   const press = async (key: string) => {
-    frame = "";
+    state.frame = "";
     input.write(key);
     await new Promise(resolve => setTimeout(resolve, 25));
     await app.waitUntilRenderFlush();
   };
+  return { app, press, launches, state };
+}
+
+async function quietRefreshes() {
+  const prs = await import("../src/projects/prs");
+  const jira = await import("../src/projects/jira");
+  return [
+    spyOn(prs, "refreshSessionPrs").mockResolvedValue({ ghMissing: true } as never),
+    spyOn(jira, "refreshSessionJiraTickets").mockResolvedValue({ unavailable: false } as never),
+  ];
+}
+
+const twoProjects = { projects: [{ name: "alpha" }, { name: "beta" }], prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
+
+test("agents picker n opens the shell picker, session projects first, and enter creates + shells", async () => {
+  const session = createSession({});
+  const worker = { ...createAgent({ sessionId: session.id, projectName: "beta" }), status: "done" as const };
+  const manual = { ...worker, id: "agt_manualx", kind: "manual" as const, runtime: null, model: null, worktree_path: "/nowhere" };
+  const spies = [
+    spyOn(repositories, "listSessions").mockReturnValue([session]),
+    spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [worker, manual]]])),
+    ...await quietRefreshes(),
+  ];
+  const { app, press, launches, state } = mountDashboard(twoProjects);
   try {
     await app.waitUntilRenderFlush();
     await press("v");
-    expect(frame).toContain("n new manual workspace");
-    expect(frame).toContain(" manual ");
-    expect(frame).not.toContain("null:null");
+    expect(state.frame).toContain("n workspace shell");
+    expect(state.frame).toContain(" scratch ");
+    expect(state.frame).not.toContain("null:null");
     await press("n");
-    // The session's own project is offered first.
-    expect(frame).toMatch(/❯ beta \(in this session\)[\s\S]*alpha/);
+    expect(state.frame).toContain(`Shell in ${session.id}`);
+    expect(state.frame).toMatch(/❯ New scratch · beta[\s\S]*New scratch · alpha/);
+    expect(state.frame).toContain("enter shell · e editor · D discard workspace");
+    await press("D");
+    expect(launches).toEqual([]);
     await press("j");
     await press("\r");
-    expect(launches).toEqual([{ kind: "manual", sessionId: session.id, project: "alpha" }]);
+    expect(launches).toEqual([{ kind: "manual", sessionId: session.id, project: "alpha", open: "shell" }]);
   } finally {
     app.unmount();
     for (const s of spies) s.mockRestore();
@@ -132,9 +147,31 @@ test("dashboard n creates a manual workspace, choosing a project when several qu
   }
 });
 
-test("a project chooser never survives its picker closing", async () => {
-  const prs = await import("../src/projects/prs");
-  const jira = await import("../src/projects/jira");
+test("top-level T shells straight into an existing workspace, e opens its editor, D confirms a discard", async () => {
+  const session = createSession({});
+  const path = mkdtempSync(join(tmpdir(), "tack-dashboard-shell-"));
+  const ws = repositories.createManualAgent({ id: "agt_scratchy", sessionId: session.id, projectName: "beta", worktreePath: path, branch: "b", diffBase: "x" });
+  const spies = [spyOn(repositories, "listSessions").mockReturnValue([session]), ...await quietRefreshes()];
+  const { app, press, launches, state } = mountDashboard(twoProjects);
+  try {
+    await app.waitUntilRenderFlush();
+    await press("T");
+    expect(state.frame).toMatch(/❯ scratch agt_scratchy · beta[\s\S]*New scratch · beta[\s\S]*New scratch · alpha/);
+    await press("D");
+    expect(state.frame).toContain("Discard scratch agt_scratchy? Nothing uncommitted or unpushed.");
+    await press("n");
+    expect(repositories.getAgent(ws.id)).not.toBeNull();
+    await press("e");
+    expect(launches).toEqual([{ kind: "edit", path, agentId: ws.id }]);
+  } finally {
+    app.unmount();
+    for (const s of spies) s.mockRestore();
+    deleteSession(session.id);
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+test("a shell picker never survives its session disappearing", async () => {
   const gone = createSession({});
   const other = createSession({});
   const worker = (sessionId: string) => ({ ...createAgent({ sessionId, projectName: "beta" }), status: "done" as const });
@@ -143,38 +180,21 @@ test("a project chooser never survives its picker closing", async () => {
   const spies = [
     list,
     spyOn(repositories, "listAgentsBySession").mockImplementation(() => agentsBySession),
-    spyOn(prs, "refreshSessionPrs").mockResolvedValue({ ghMissing: true } as never),
-    spyOn(jira, "refreshSessionJiraTickets").mockResolvedValue({ unavailable: false } as never),
+    ...await quietRefreshes(),
   ];
-  const config = { projects: [{ name: "alpha" }, { name: "beta" }], prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
-  const output = new PassThrough();
-  Object.assign(output, { columns: 240, rows: 60, isTTY: false });
-  const input = new PassThrough();
-  Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-  let frame = "";
-  output.on("data", chunk => { frame += chunk.toString(); });
-  const app = render(<Dashboard config={config} onLaunch={() => {}} />, {
-    stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
-    debug: true, patchConsole: false, exitOnCtrlC: false,
-  });
-  const press = async (key: string) => {
-    frame = "";
-    input.write(key);
-    await new Promise(resolve => setTimeout(resolve, 25));
-    await app.waitUntilRenderFlush();
-  };
+  const { app, press, state } = mountDashboard(twoProjects);
   try {
     await app.waitUntilRenderFlush();
     await press("v");
     await press("n");
-    expect(frame).toContain(`New manual workspace in ${gone.id}`);
+    expect(state.frame).toContain(`Shell in ${gone.id}`);
     // The picker's session disappears mid-choice (deleted elsewhere); the 1s poll sees it.
     list.mockReturnValue([other]);
     await new Promise(resolve => setTimeout(resolve, 1100));
     await press("x"); // any key while the picker has no session returns to the list
     await press("v");
-    expect(frame).toContain(`Agents of ${other.id}`);
-    expect(frame).not.toContain("New manual workspace");
+    expect(state.frame).toContain(`Agents of ${other.id}`);
+    expect(state.frame).not.toContain("Shell in");
   } finally {
     app.unmount();
     for (const s of spies) s.mockRestore();

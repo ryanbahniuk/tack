@@ -62,7 +62,8 @@ import {
 import { describeRestart, parkRestartedSupervisor, restartAllSessions, restartSession } from "../src/session/restart";
 import { RESTART_MESSAGE, isSessionStale, refreshBlockedReason, refreshSession } from "../src/session/refresh";
 import { resolveEditTarget, worktreeEditSummary } from "../src/session/edit";
-import { createManualWorkspace, resolveManualProject } from "../src/session/manual";
+import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, resolveManualProject } from "../src/session/manual";
+import { resolveShellTarget, runWorkspaceShell, shellExitNotice, workspaceLabel } from "../src/session/shell";
 import { isApprovePrompt } from "../src/supervisor/approve-prompt";
 import { PERMISSION_REASON, clearPermissionPrompt, markPermissionPrompt } from "../src/supervisor/permission-prompt";
 import { AUTO_LINK_BUDGET_MS, autoLinkNote, autoLinkPromptPrs, autoLinkablePrompt, extractPrUrls } from "../src/session/auto-link-prs";
@@ -1529,15 +1530,15 @@ const sessionRetitle = defineCommand({
 const sessionEdit = defineCommand({
   meta: {
     name: "edit",
-    description: "Open an agent's worktree in $VISUAL or $EDITOR, or create a manual workspace with --new [project]",
+    description: "Open an agent's worktree in $VISUAL or $EDITOR, or create a scratch workspace with --new [project]",
   },
   args: {
     session: { type: "positional", description: "Session id", required: true },
     // `--new` is a boolean so `--new --print-path` can't swallow the next flag as its
     // value; with it set, this positional names the project instead of an agent.
     agent: { type: "positional", description: "Agent id (required when several worktrees exist); with --new, the project", required: false },
-    new: { type: "boolean", description: "Create a clean manual workspace (its own worktree) for a project and edit it" },
-    pr: { type: "string", description: "Open a manual workspace tracking this session PR number (with --new)" },
+    new: { type: "boolean", description: "Create a scratch workspace (its own clean worktree) for a project and edit it" },
+    pr: { type: "string", description: "Open a PR workspace tracking this session PR number (with --new)" },
     force: { type: "boolean", description: "Allow editing a pending or running agent's worktree" },
     "print-path": { type: "boolean", description: "Print just the worktree path without opening an editor" },
   },
@@ -1560,11 +1561,11 @@ const sessionEdit = defineCommand({
       try {
         created = createManualWorkspace(config, id, resolved.project, pr);
       } catch (err) {
-        console.error(pc.red(`Could not create a manual workspace: ${(err as Error).message}`));
+        console.error(pc.red(`Could not create a workspace: ${(err as Error).message}`));
         return process.exit(1);
       }
       // Status goes to stderr so `--print-path` stdout stays just the path.
-      console.error(pc.dim(`Created manual workspace ${created.id} for ${resolved.project} on ${created.branch}`));
+      console.error(pc.dim(`Created ${pr ? "PR" : "scratch"} workspace ${created.id} for ${resolved.project} on ${created.branch}`));
       target = { ok: true, agent: created, path: created.worktree_path! };
     } else {
       if (args.pr) { console.error(pc.red("--pr requires --new")); return process.exit(1); }
@@ -1573,7 +1574,7 @@ const sessionEdit = defineCommand({
     if (!target.ok) {
       console.error(pc.red(target.message));
       for (const a of target.candidates ?? [])
-        console.error(`${a.id}  ${a.kind === "manual" ? "manual  " : ""}${a.project_name}  ${a.status}  ${a.branch ?? "(no branch)"}  ${a.worktree_path}`);
+        console.error(`${a.id}  ${a.kind === "manual" ? (a.session_pr_id ? "PR workspace  " : "scratch  ") : ""}${a.project_name}  ${a.status}  ${a.branch ?? "(no branch)"}  ${a.worktree_path}`);
       return process.exit(1);
     }
     if (args["print-path"]) { console.log(target.path); return; }
@@ -1591,6 +1592,76 @@ const sessionEdit = defineCommand({
       console.error(pc.red(`Could not summarize the worktree: ${(err as Error).message}`));
       process.exit(1);
     }
+  },
+});
+
+const sessionShell = defineCommand({
+  meta: {
+    name: "shell",
+    description: "Open $SHELL in a workspace or agent worktree: --pr <n> for a PR workspace, --new [project] for a scratch one",
+  },
+  args: {
+    session: { type: "positional", description: "Session id", required: true },
+    agent: { type: "positional", description: "Agent or workspace id (required when several worktrees exist); with --new, the project", required: false },
+    new: { type: "boolean", description: "Create a scratch workspace (its own clean worktree) for a project" },
+    pr: { type: "string", description: "Reuse or create the PR workspace tracking this session PR number" },
+    force: { type: "boolean", description: "Allow a shell in a pending or running agent's worktree" },
+  },
+  async run({ args }) {
+    const id = String(args.session);
+    requireSession(id);
+    const config = await loadConfig();
+    const target = resolveShellTarget({
+      projects: config.projects.map(p => p.name), agents: listAgents(id), prs: listSessionPrs(id), exists: existsSync,
+      agentId: args.agent, newWorkspace: args.new, prNumber: args.pr, force: args.force,
+    });
+    if (!target.ok) {
+      console.error(pc.red(target.message));
+      for (const a of target.candidates ?? [])
+        console.error(`${a.id}  ${a.kind === "manual" ? (a.session_pr_id ? "PR workspace  " : "scratch  ") : ""}${a.project_name}  ${a.status}  ${a.branch ?? "(no branch)"}  ${a.worktree_path}`);
+      if (target.projects?.length) console.error(`Projects: ${target.projects.join(", ")}`);
+      return process.exit(1);
+    }
+    let agent, path;
+    if (target.kind === "create") {
+      try {
+        console.error(pc.dim(`Creating a ${target.pr ? "PR" : "scratch"} workspace for ${target.project}…`));
+        agent = createManualWorkspace(config, id, target.project, target.pr);
+      } catch (err) {
+        console.error(pc.red(`Could not create a workspace: ${(err as Error).message}`));
+        return process.exit(1);
+      }
+      path = agent.worktree_path!;
+    } else ({ agent, path } = target);
+    await runWorkspaceShell(agent, listSessionPrs(id), path, "cli");
+    try { console.log(shellExitNotice(agent, listSessionPrs(id))); }
+    catch (err) { console.error(pc.red(`Could not summarize the worktree: ${(err as Error).message}`)); }
+  },
+});
+
+const sessionDiscard = defineCommand({
+  meta: {
+    name: "discard",
+    description: "Discard a workspace: remove its worktree, local branch and row (never a remote branch)",
+  },
+  args: {
+    session: { type: "positional", description: "Session id", required: true },
+    workspace: { type: "positional", description: "Workspace id", required: true },
+    force: { type: "boolean", description: "Discard even with uncommitted, untracked or unpushed work" },
+  },
+  async run({ args }) {
+    const id = String(args.session);
+    requireSession(id);
+    const config = await loadConfig();
+    const result = discardManualWorkspace(config, id, String(args.workspace), { force: args.force });
+    if (!result.ok) {
+      console.error(pc.red(result.message));
+      for (const line of result.risk ? describeWorkspaceRisk(result.risk) : []) console.error(`  at risk: ${line}`);
+      return process.exit(1);
+    }
+    console.log(`Discarded ${workspaceLabel(result.agent, listSessionPrs(id))}${result.agent.session_pr_id ? ` workspace ${result.agent.id}` : ""}.`);
+    if (result.removedWorktree) console.log(pc.dim(`  removed worktree ${result.removedWorktree}`));
+    if (result.removedBranch) console.log(pc.dim(`  deleted local branch ${result.removedBranch} (remote branches untouched)`));
   },
 });
 
@@ -1696,7 +1767,7 @@ const session = defineCommand({
     alias: "sessions",
     description: "Create sessions and manage them (resume, restart, show, boot, unboot, boot-status, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
   },
-  subCommands: { boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
+  subCommands: { boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
   default: "list",
 });
 

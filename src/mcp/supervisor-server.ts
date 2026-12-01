@@ -570,7 +570,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "PRs open as drafts by default (draftPrs); the watcher promotes them once comments are addressed and CI is green. " +
         "Open upstream PRs first, then pass awaitsRelease with their agent IDs; give downstream work a temporary pin until release. " +
         "If the upstream fix comes after this PR is open, open the upstream PR and call await_release on this one instead. " +
-        "A base conflict is aborted and handed to a pr_fix agent when PR watch and its guards allow it. ",
+        "A base conflict is aborted and handed to a pr_fix agent when PR watch and its guards allow it. " +
+        "For a scratch workspace (kind manual), call this ONLY when the human asks — never on your own, even with autoOpenPrs; PR workspaces are refused (the human pushes with git). ",
       inputSchema: {
         agentId: z.string().describe("The finished agent whose committed work becomes the PR"),
         awaitsRelease: z.array(z.object({ agentId: z.string() })).optional().describe("Upstream agents whose open PRs must release before this PR is ready"),
@@ -1274,7 +1275,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         ...(a.kind === "manual" && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
         branch: a.branch,
         output: a.kind === "manual"
-          ? (a.session_pr_id ? "(manual workspace linked to a PR; push from its worktree with git.)" : "(manual workspace — the human's hand edits; no agent output. Open it as a PR with open_pr when asked.)")
+          ? (a.session_pr_id ? "(PR workspace — the human's hand edits on a PR branch; they push from its worktree with git.)" : "(scratch workspace — the human's hand edits; no agent output. Open it as a PR with open_pr only if the human asks.)")
           : output || "(no textual output captured)",
         ...(a.kind === "review" ? { review: a.review_ref ? JSON.parse(readArtifact(a.review_ref)) : null } : {}),
         diffPreview: diff ? diff.split("\n").slice(0, 200).join("\n") : "(no diff)",
