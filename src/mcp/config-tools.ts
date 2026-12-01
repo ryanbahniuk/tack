@@ -1,0 +1,88 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { loadConfig } from "../config/load";
+import { CONFIG_DENYLIST, commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConfig, type ConfigChange } from "../config/mutate";
+import { CONFIG_PATH } from "../paths";
+
+export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?: boolean } = {}) {
+  const authored = redactConfig(await readAuthoredConfig(configPath));
+  let effective: Record<string, unknown>;
+  try {
+    const c = await loadConfig(configPath);
+    effective = {
+      prWatch: c.prWatch, baseCache: c.baseCache, agentReuse: c.agentReuse, dashboard: c.dashboard,
+      autoOpenPrs: c.autoOpenPrs, autoLinkPrs: c.autoLinkPrs, draftPrs: c.draftPrs, roles: c.roles,
+    };
+  } catch (err) {
+    effective = { error: `The config doesn't load: ${(err as Error).message}` };
+  }
+  return {
+    path: configPath,
+    authored,
+    effective,
+    denylisted: CONFIG_DENYLIST,
+    note: opts.canWrite ? "Change settings with update_config only when the human asks. Denylisted paths can be changed only by the human with `tack config edit`." : "This session can't change the Tack config. To change a setting, the human asks the Tack ops agent (`tack ops`, dashboard `O`) or edits it with `tack config edit`.",
+  };
+}
+
+const CONFIG_ELICITATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+
+export function configUpdateMessage(reason: string, changedPaths: string[], diff: string): string {
+  return [
+    "The Tack ops agent wants to change your Tack config. Accept to write it; decline to leave the config as it is.",
+    "",
+    `Reason: ${reason.trim() || "(none given)"}`,
+    "",
+    "Changes:",
+    ...changedPaths.map((p) => `- ${p}`),
+    "",
+    diff,
+  ].join("\n");
+}
+
+const CONFIG_WRITTEN_NOTE =
+  "Config written. Every live session (supervisors and PR watchers) is now marked stale. " +
+  "autoOpenPrs, autoLinkPrs, draftPrs, roles.supervisor, personas and jira take full effect in a session only after " +
+  "`tack session restart <id>` (or `--all`, or dashboard `S` → `r`). roles.agent, projects and models apply " +
+  "on a session's next tool call. `tack ops --restart` reloads this ops agent. Tell the human which of their changes need a restart.";
+
+export async function requestConfigUpdate(
+  client: Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">,
+  changes: ConfigChange[],
+  reason: string,
+  configPath = CONFIG_PATH,
+) {
+  const fallback = "Nothing was written. Ask the human to make this change themselves with `tack config edit`.";
+  let prepared;
+  try {
+    prepared = await prepareConfigChange(configPath, changes);
+  } catch (err) {
+    return { written: false, error: (err as Error).message, note: "Nothing was written." };
+  }
+  const { changedPaths, diff } = prepared;
+  try {
+    if (!client.getClientCapabilities()?.elicitation) {
+      return { written: false, changedPaths, diff, note: `Confirmation prompt unavailable in this session. ${fallback}` };
+    }
+    const result = await client.elicitInput({
+      message: configUpdateMessage(reason, changedPaths, diff),
+      requestedSchema: {
+        type: "object",
+        properties: {
+          confirm: { type: "boolean", title: "Write this change to config.ts", default: true },
+        },
+      },
+    }, { timeout: CONFIG_ELICITATION_TIMEOUT_MS });
+    if (result.action !== "accept" || result.content?.confirm === false) {
+      return { written: false, action: result.action, changedPaths, note: `The human did not confirm the change. ${fallback}` };
+    }
+  } catch (err) {
+    return { written: false, changedPaths, error: (err as Error).message, note: fallback };
+  }
+  try {
+    await commitConfigChange(prepared);
+  } catch (err) {
+    return { written: false, changedPaths, error: (err as Error).message, note: "Nothing was written." };
+  }
+  return { written: true, changedPaths, note: CONFIG_WRITTEN_NOTE };
+}
+

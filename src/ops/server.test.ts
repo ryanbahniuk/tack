@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CommandDef } from 'citty';
-import * as supervisorServer from '../mcp/supervisor-server';
+import * as configTools from '../mcp/config-tools';
 import { OPS_APPROVAL_TOOLS, runOpsServer } from '../mcp/ops-server';
 
 test('ops exposes only the planned tools and gates destructive actions', async () => {
@@ -10,7 +10,7 @@ test('ops exposes only the planned tools and gates destructive actions', async (
   try {
     await runOpsServer();
     const names: string[] = register.mock.calls.map(c => String(c[0])).sort();
-    expect(names).toEqual(['tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
+    expect(names).toEqual(['tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
     expect(OPS_APPROVAL_TOOLS).toEqual(['archive_session', 'stop_session', 'restart_session', 'delete_session'].map(n => `mcp__tack-ops__${n}`));
   } finally { register.mockRestore(); connect.mockRestore(); }
 });
@@ -137,12 +137,34 @@ test('CLI help resolves lazy nested commands and excludes hidden names', async (
 test('read_config returns the redacted view of a fixture config', async () => {
   const path = join(mkdtempSync(join(tmpdir(), 'ops-view-')), 'config.ts');
   writeFileSync(path, `export default { supervisorMcpServers: [{ name: 'fixture', command: 'fixture', env: { SECRET: 'secret-value' } }] }`);
-  const view = await supervisorServer.readConfigView(path);
-  const spy = spyOn(supervisorServer, 'readConfigView').mockResolvedValue(view);
+  const view = await configTools.readConfigView(path);
+  const spy = spyOn(configTools, 'readConfigView').mockResolvedValue(view);
   try {
     const call = await handlers();
     const result = await call('read_config');
     expect(result.authored.supervisorMcpServers[0].env.SECRET).toBe('<redacted>');
     expect(JSON.stringify(result)).not.toContain('secret-value');
   } finally { spy.mockRestore(); }
+});
+
+
+test('config updates use the confirmation flow and refuse when prompts are unavailable', async () => {
+  const request = spyOn(configTools, 'requestConfigUpdate').mockResolvedValue({ written: true, changedPaths: ['draftPrs'], note: 'written' });
+  const previous = process.env.TACK_OPS_GATED_DISABLED;
+  delete process.env.TACK_OPS_GATED_DISABLED;
+  try {
+    const call = await handlers();
+    const changes = [{ op: 'set' as const, path: ['draftPrs'], value: false }];
+    expect(await call('update_config', { changes, reason: 'asked' })).toMatchObject({ written: true });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]!.slice(1, 3)).toEqual([changes, 'asked']);
+    expect(OPS_APPROVAL_TOOLS).not.toContain('mcp__tack-ops__update_config');
+    process.env.TACK_OPS_GATED_DISABLED = '1';
+    expect(await call('update_config', { changes, reason: 'asked' })).toMatchObject({ written: false, note: expect.stringContaining('tack config edit') });
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    request.mockRestore();
+    if (previous === undefined) delete process.env.TACK_OPS_GATED_DISABLED;
+    else process.env.TACK_OPS_GATED_DISABLED = previous;
+  }
 });

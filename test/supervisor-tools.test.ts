@@ -35,7 +35,8 @@ async function listSupervisorTools() {
 
 test("every supervisor tool carries a human-readable title so the TUI can show what each call does", async () => {
   const tools = await listSupervisorTools();
-  expect(tools.length).toBeGreaterThanOrEqual(28);
+  expect(tools.map((tool) => tool.name)).not.toContain("update_config");
+  expect(tools.length).toBeGreaterThanOrEqual(27);
   const untitled = tools.filter((t) => !t.title?.trim()).map((t) => t.name);
   expect(untitled).toEqual([]);
   expect(tools.find((t) => t.name === "sync_projects")?.title).toBe("Sync project snapshots");
