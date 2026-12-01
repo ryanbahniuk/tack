@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigSchema, type Model, type TackConfig } from "../src/config/schema";
 import {
-  approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getSession, listInterruptedAgents,
-  listSessionPrs, listPrFixAgents, markAgentInterrupted, upsertSessionPr, type AgentRow,
+  approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getSession, listAgents, listInterruptedAgents,
+  listSessionPrs, listPrFixAgents, markAgentInterrupted, upsertSessionPr, type AgentRow, type SessionPrRow,
 } from "../src/db";
 import {
-  createManualWorkspace, manualProjectCandidates, manualWorkspaceDiff, resolveManualProject,
+  createManualWorkspace, discardManualWorkspace, manualProjectCandidates, manualWorkspaceDiff, manualWorkspaceRisk, resolveManualProject,
 } from "../src/session/manual";
+import { resolveShellTarget, shellBanner, shellEnv, shellExitNotice, shellPickerOptions } from "../src/session/shell";
 import { resolveEditTarget, worktreeEditSummary } from "../src/session/edit";
 import { sessionFileCollisions } from "../src/supervisor/conflicts";
 import { prepareContinuation } from "../src/agent/continue";
@@ -210,7 +211,7 @@ describe("supervisor tools on manual workspaces", () => {
     writeFileSync(join(m.worktree_path!, "shared.txt"), "human edit\n");
     writeFileSync(join(m.worktree_path!, "new.txt"), "new\n");
     const out = await call("read_agent_output", { agentId: m.id });
-    expect(out.output).toContain("manual workspace");
+    expect(out.output).toContain("only if the human asks");
     expect(out.diffPreview).toContain("+human edit");
     expect(out.diffPreview).toContain("#   new.txt");
   });
@@ -283,10 +284,11 @@ describe("createManualWorkspace", () => {
       .toEqual([{ project: "app", file: "shared.txt", agents: [worker.id, m.id].sort() }]);
   });
 
-  test("edit summary points the human at open_pr", () => {
+  test("scratch summary offers an opt-in PR or a discard", () => {
     const { session, config } = sessionFixture();
     const m = createManualWorkspace(config, session.id, "app");
-    expect(worktreeEditSummary(m, [], m.worktree_path!).at(-1)).toContain(`open a PR for ${m.id}`);
+    expect(worktreeEditSummary(m, [], m.worktree_path!).at(-1)).toBe(
+      `Scratch workspace — ask the supervisor to open a PR to keep it, or discard it (dashboard T → D, or tack session discard ${session.id} ${m.id}).`);
   });
 });
 
@@ -344,4 +346,179 @@ test("editor fallback prefers vim, else vi, after $VISUAL/$EDITOR", () => {
   expect(editorCommand({ EDITOR: "nano" }, () => true)).toEqual(["nano"]);
   expect(editorCommand({}, () => true)).toEqual(["vim"]);
   expect(editorCommand({}, () => false)).toEqual(["vi"]);
+});
+
+describe("shell picker options", () => {
+  const base = createAgent({ sessionId: createSession({}).id, projectName: "app" });
+  const row = (o: Partial<AgentRow>): AgentRow => ({ ...base, kind: "manual", status: "done", branch: "b", ...o });
+  const pr = (o: Partial<SessionPrRow>): SessionPrRow =>
+    ({ id: "pr_1", session_id: base.session_id, project_name: "app", number: 12, title: "Fix", state: "open", head_branch: "feature", agent_id: null, ...o }) as SessionPrRow;
+  const exists = (p: string) => p.startsWith("/live");
+  const collapse = (p: string) => p;
+  test("orders live PRs (merged with their workspace), other workspaces, then New scratch rows", () => {
+    const linked = row({ id: "agt_pr", worktree_path: "/live/pr", session_pr_id: "pr_1" });
+    const scratchRow = row({ id: "agt_s", worktree_path: "/live/s" });
+    const gone = row({ id: "agt_gone", worktree_path: "/dead" });
+    const worker = row({ id: "agt_w", kind: null, project_name: "web", worktree_path: "/live/w" });
+    const options = shellPickerOptions({
+      projects: ["app", "web"], agents: [linked, scratchRow, gone, worker], exists, collapse,
+      prs: [pr({}), pr({ id: "pr_2", number: 13, title: "New", state: "draft" }), pr({ id: "pr_3", number: 14, state: "merged" }),
+        pr({ id: "pr_4", number: 15, head_branch: null }), pr({ id: "pr_5", number: 16, project_name: "unconfigured" })],
+      markers: { agt_s: "uncommitted" },
+    });
+    expect(options.map(o => [o.kind, o.label, "detail" in o ? o.detail : undefined])).toEqual([
+      ["pr", "PR #12 Fix · app", "workspace /live/pr"],
+      ["pr", "PR #13 New · app", undefined],
+      ["workspace", "scratch agt_s · app", "uncommitted · /live/s"],
+      ["new", "New scratch · app", undefined],
+      ["new", "New scratch · web", undefined],
+    ]);
+    expect(options[0]).toMatchObject({ workspace: { id: "agt_pr" } });
+    expect(options[1]).not.toHaveProperty("workspace");
+  });
+  test("a PR workspace whose PR closed still shows so it can be discarded", () => {
+    const linked = row({ id: "agt_pr", worktree_path: "/live/pr", session_pr_id: "pr_1" });
+    const options = shellPickerOptions({ projects: ["app"], agents: [linked], prs: [pr({ state: "merged" })], exists, collapse });
+    expect(options.map(o => o.label)).toEqual(["PR #12 agt_pr · app", "New scratch · app"]);
+  });
+  test("an empty session still offers New scratch rows", () => {
+    expect(shellPickerOptions({ projects: ["a", "b"], agents: [], prs: [], exists, collapse }).map(o => o.label))
+      .toEqual(["New scratch · a", "New scratch · b"]);
+  });
+});
+
+describe("session shell target resolution", () => {
+  const base = createAgent({ sessionId: createSession({}).id, projectName: "app" });
+  const row = (o: Partial<AgentRow>): AgentRow => ({ ...base, status: "done", branch: "b", worktree_path: "/tree", ...o });
+  const pr = { id: "pr_1", session_id: base.session_id, project_name: "app", number: 12, state: "open", head_branch: "feature" } as SessionPrRow;
+  const exists = (p: string) => p === "/tree";
+  const resolve = (o: Partial<Parameters<typeof resolveShellTarget>[0]>) =>
+    resolveShellTarget({ projects: ["app", "web"], agents: [], prs: [pr], exists, ...o });
+  test("--pr alone creates the PR workspace, or reuses a live one", () => {
+    expect(resolve({ prNumber: "12" })).toEqual({ ok: true, kind: "create", project: "app", pr });
+    const ws = row({ id: "agt_ws", kind: "manual", session_pr_id: "pr_1" });
+    expect(resolve({ prNumber: "12", agents: [ws] })).toEqual({ ok: true, kind: "existing", agent: ws, path: "/tree" });
+  });
+  test("--pr refuses unknown or closed PRs and a stray agent argument", () => {
+    expect(resolve({ prNumber: "99" })).toMatchObject({ ok: false, message: "No single open session PR #99." });
+    expect(resolve({ prNumber: "12", prs: [{ ...pr, state: "closed" }] })).toMatchObject({ ok: false });
+    expect(resolve({ prNumber: "12", agentId: "app" })).toMatchObject({ ok: false });
+  });
+  test("--new resolves the project like edit --new, listing candidates when ambiguous", () => {
+    expect(resolve({ newWorkspace: true, agentId: "web" })).toEqual({ ok: true, kind: "create", project: "web" });
+    expect(resolve({ newWorkspace: true })).toMatchObject({ ok: false, projects: ["app", "web"] });
+    expect(resolve({ newWorkspace: true, agentId: "zzz" })).toMatchObject({ ok: false, message: 'Unknown project "zzz".' });
+  });
+  test("an agent id resolves like edit, needing --force for a running agent", () => {
+    const running = row({ id: "agt_run", status: "running" });
+    expect(resolve({ agents: [running], agentId: "agt_run" })).toMatchObject({ ok: false, message: expect.stringContaining("--force to open a shell in") });
+    expect(resolve({ agents: [running], agentId: "agt_run", force: true })).toEqual({ ok: true, kind: "existing", agent: running, path: "/tree" });
+    expect(resolve({ agents: [running, row({ id: "agt_2" })] })).toMatchObject({ ok: false, candidates: [running, expect.anything()] });
+  });
+});
+
+describe("workspace shell banner and exit notice", () => {
+  test("a scratch workspace reads clean, then flags uncommitted work", () => {
+    const { session, config } = sessionFixture();
+    const m = createManualWorkspace(config, session.id, "app");
+    expect(shellEnv(m, [])).toEqual({ TACK_SESSION_ID: session.id, TACK_WORKSPACE_ID: m.id });
+    const banner = shellBanner(m, [], m.worktree_path!, "dashboard");
+    expect(banner[0]).toBe(`tack workspace · scratch ${m.id} · app · ${m.worktree_path}`);
+    expect(banner.at(-1)).toBe("exit to return to the dashboard");
+    expect(shellExitNotice(m, [])).toBe(`scratch ${m.id} · clean · T → D to discard`);
+    writeFileSync(join(m.worktree_path!, "new.txt"), "x\n");
+    expect(shellExitNotice(m, [])).toBe(`scratch ${m.id} · uncommitted changes · ask the supervisor to open a PR, or T → D to discard`);
+  });
+  test("a PR workspace counts commits ahead of its remote branch and exports the PR number", () => {
+    const { repo, session, config } = sessionFixture();
+    git(["push", "origin", "main:refs/heads/feature"], repo);
+    upsertSessionPr({ sessionId: session.id, projectName: "app", number: 12, url: "https://example.com/pull/12", state: "open", headBranch: "feature" });
+    const prs = listSessionPrs(session.id);
+    const m = createManualWorkspace(config, session.id, "app", prs[0]);
+    expect(shellEnv(m, prs).TACK_PR_NUMBER).toBe("12");
+    writeFileSync(join(m.worktree_path!, "shared.txt"), "edit\n");
+    git(["commit", "-qam", "edit"], m.worktree_path!);
+    expect(shellExitNotice(m, prs)).toBe("PR #12 · ahead 1 · git push to update");
+  });
+});
+
+describe("discardManualWorkspace", () => {
+  const branchExists = (repo: string, branch: string) => spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo, env }).status === 0;
+  test("a clean scratch workspace is removed: worktree, branch and row", async () => {
+    const { repo, session, config } = sessionFixture();
+    const m = createManualWorkspace(config, session.id, "app");
+    expect(discardManualWorkspace(config, session.id, m.id)).toMatchObject({ ok: true, removedWorktree: m.worktree_path, removedBranch: m.branch });
+    expect(existsSync(m.worktree_path!)).toBe(false);
+    expect(branchExists(repo, m.branch!)).toBe(false);
+    expect(getAgent(m.id)).toBeNull();
+    expect(listAgents(session.id)).toEqual([]);
+    const { call } = await supervisorTools(session.id, config);
+    expect(JSON.stringify(await call("check_agents"))).not.toContain(m.id);
+    await expect(call("read_agent_output", { agentId: m.id })).rejects.toThrow();
+  });
+  test("uncommitted or locally committed work is refused without force, then discarded with it", () => {
+    const { session, config } = sessionFixture();
+    const m = createManualWorkspace(config, session.id, "app");
+    writeFileSync(join(m.worktree_path!, "new.txt"), "x\n");
+    expect(discardManualWorkspace(config, session.id, m.id)).toMatchObject({ ok: false, reason: "at_risk", risk: { changes: ["?? new.txt"] } });
+    git(["add", "."], m.worktree_path!);
+    git(["commit", "-qm", "local"], m.worktree_path!);
+    expect(discardManualWorkspace(config, session.id, m.id))
+      .toMatchObject({ ok: false, reason: "at_risk", risk: { changes: [], ahead: 1, against: "its fork point" } });
+    expect(existsSync(m.worktree_path!)).toBe(true);
+    expect(discardManualWorkspace(config, session.id, m.id, { force: true })).toMatchObject({ ok: true });
+    expect(getAgent(m.id)).toBeNull();
+  });
+  test("a deleted worktree's leftover branch still counts its local commits", () => {
+    const { repo, session, config } = sessionFixture();
+    const m = createManualWorkspace(config, session.id, "app");
+    git(["commit", "-q", "--allow-empty", "-m", "local"], m.worktree_path!);
+    rmSync(m.worktree_path!, { recursive: true, force: true });
+    expect(manualWorkspaceRisk(m, [], repo)).toEqual({ changes: [], ahead: 1, against: "its fork point" });
+  });
+  test("a PR workspace is at risk when ahead of origin, and discarding never touches the remote branch", () => {
+    const { repo, session, config } = sessionFixture();
+    git(["push", "origin", "main:refs/heads/feature"], repo);
+    upsertSessionPr({ sessionId: session.id, projectName: "app", number: 12, url: "https://example.com/pull/12", state: "open", headBranch: "feature" });
+    const prs = listSessionPrs(session.id);
+    const m = createManualWorkspace(config, session.id, "app", prs[0]);
+    const remoteTip = git(["ls-remote", "origin", "refs/heads/feature"], repo);
+    git(["commit", "-q", "--allow-empty", "-m", "unpushed"], m.worktree_path!);
+    expect(discardManualWorkspace(config, session.id, m.id))
+      .toMatchObject({ ok: false, reason: "at_risk", risk: { ahead: 1, against: "origin/feature" } });
+    expect(discardManualWorkspace(config, session.id, m.id, { force: true })).toMatchObject({ ok: true, removedBranch: "feature" });
+    expect(branchExists(repo, "feature")).toBe(false);
+    expect(git(["ls-remote", "origin", "refs/heads/feature"], repo)).toBe(remoteTip);
+    expect(listSessionPrs(session.id)).toHaveLength(1);
+  });
+  test("refuses a workspace an open PR was opened from, even with force", () => {
+    const { session, config } = sessionFixture();
+    const m = createManualWorkspace(config, session.id, "app");
+    upsertSessionPr({ sessionId: session.id, agentId: m.id, projectName: "app", number: 7, url: "https://example.com/pull/7", state: "draft", headBranch: "tack/pr/x" });
+    expect(discardManualWorkspace(config, session.id, m.id, { force: true }))
+      .toMatchObject({ ok: false, reason: "open_pr", message: expect.stringContaining("PR #7") });
+    expect(existsSync(m.worktree_path!)).toBe(true);
+  });
+  test("refuses non-manual rows and leaves their worktree alone", () => {
+    const { repo, session, config } = sessionFixture();
+    const worker = createAgent({ sessionId: session.id, projectName: "app" });
+    const wt = createWorktree(repo, session.id, worker.id);
+    expect(discardManualWorkspace(config, session.id, worker.id, { force: true })).toMatchObject({ ok: false, reason: "not_manual" });
+    expect(getAgent(worker.id)).not.toBeNull();
+    expect(existsSync(wt.path)).toBe(true);
+  });
+  test("a discarded workspace drops out of conflict checks", async () => {
+    const { repo, session, config } = sessionFixture();
+    const worker = createAgent({ sessionId: session.id, projectName: "app" });
+    const wt = createWorktree(repo, session.id, worker.id);
+    writeFileSync(join(wt.path, "shared.txt"), "agent\n");
+    const workerRow: AgentRow = { ...worker, status: "done", worktree_path: wt.path, branch: wt.branch };
+    const m = createManualWorkspace(config, session.id, "app");
+    writeFileSync(join(m.worktree_path!, "shared.txt"), "human\n");
+    expect(sessionFileCollisions([workerRow, ...listAgents(session.id).filter(a => a.kind === "manual")], config)).toHaveLength(1);
+    expect(discardManualWorkspace(config, session.id, m.id, { force: true })).toMatchObject({ ok: true });
+    expect(sessionFileCollisions([workerRow, ...listAgents(session.id).filter(a => a.kind === "manual")], config)).toEqual([]);
+    const { call } = await supervisorTools(session.id, config);
+    expect(JSON.stringify(await call("check_conflicts"))).not.toContain(m.id);
+  });
 });

@@ -43,7 +43,8 @@ import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, hol
 import { CONFIG_PATH, collapseHome } from "../paths";
 import { editorInvocation } from "../util/editor";
 import { resolveEditTarget } from "../session/edit";
-import { createManualWorkspace, manualProjectCandidates } from "../session/manual";
+import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, manualWorkspaceRisk, workspaceAtRisk } from "../session/manual";
+import { optionWorkspace, runWorkspaceShell, shellExitNotice, shellPickerOptions, workspaceLabel, workspaceMarker, type ShellOption } from "../session/shell";
 import { selfCommand } from "../process/self";
 import { isTerminalAgentStatus } from "./follow";
 import { agentArtifactPath, readArtifact } from "../artifacts/store";
@@ -245,9 +246,11 @@ function prTargetLabel(pr: SessionPrRow): string {
 type Launch =
   | { kind: "resume"; id: string; message?: string }
   | { kind: "edit"; path: string; agentId: string }
-  /** Create a manual workspace, then edit it exactly like `edit`. Created after Ink
+  /** Banner, then `$SHELL` in the workspace; back to the dashboard on exit. */
+  | { kind: "shell"; path: string; agentId: string }
+  /** Create a workspace, then take the `shell` or `edit` path. Created after Ink
    * tears down: the worktree fetch can take seconds and must not freeze the UI. */
-  | { kind: "manual"; sessionId: string; project: string; prId?: string }
+  | { kind: "manual"; sessionId: string; project: string; prId?: string; open: "shell" | "edit" }
   | { kind: "ops" }
   | { kind: "create" }
   | { kind: "config" }
@@ -265,13 +268,14 @@ type Confirm =
   | { action: "stop"; id: string }
   | { action: "archive" | "delete"; id: string; count: number }
   | { action: "edit"; agentId: string; path: string }
+  | { action: "discard"; sessionId: string; agentId: string; label: string; risk: string[] }
   | { action: "unarchive"; id: string; count: number }
   | { action: "restart"; id: string; count: number; planPending: boolean; stale: boolean; midTurn: boolean }
   | { action: "readme"; id: string; label: string; local: boolean; publisher?: PublisherKind }
   | { action: "unboot"; id: string }
   | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[] };
 
-const KEY_HINT = "s layout · [/] range · j/k move · enter/o open · v agents/output · S session actions · p PR actions · t ticket actions · c new · O ops · h hold/unhold · a archive/unarchive · d delete · C config · z archived · q quit";
+const KEY_HINT = "s layout · [/] range · j/k move · enter/o open · v agents/output · T shell · S session actions · p PR actions · t ticket actions · c new · O ops · h hold/unhold · a archive/unarchive · d delete · C config · z archived · q quit";
 
 /** Render the same wrapped rows we count, including wide characters in notices.
  * Explicit rows avoid a mismatch between footer wrapping and the body budget. */
@@ -560,8 +564,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [sessionPick, setSessionPick] = useState<{ sessionId: string; cursor: number } | null>(null);
   const [ticketPick, setTicketPick] = useState<{ cursor: number } | null>(null);
   const [readmePick, setReadmePick] = useState<{ sessionId: string; url: string | null; cursor: number; step?: "action" | "destination" } | null>(null);
-  /** The `n` project chooser inside the agents picker; null when not choosing. */
-  const [projectPick, setProjectPick] = useState<{ options: { label: string; project: string; prId?: string }[]; cursor: number } | null>(null);
+  /** The `T` shell picker (also `v` → `n`); null when closed. */
+  const [shellPick, setShellPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
   const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number } | null>(null);
   const [bootBusy, setBootBusy] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -782,6 +786,24 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     }
   };
 
+  const buildShellPick = (sessionId: string, cursor = 0) => {
+    const agents = listAgents(sessionId);
+    const prs = listSessionPrs(sessionId);
+    const markers: Record<string, string> = {};
+    for (const a of agents) {
+      if (a.kind !== "manual" || !a.worktree_path || !existsSync(a.worktree_path)) continue;
+      try { markers[a.id] = workspaceMarker(manualWorkspaceRisk(a, prs)); } catch { /* marker is cosmetic */ }
+    }
+    const options = shellPickerOptions({ projects: config?.projects.map(p => p.name) ?? [], agents, prs, exists: existsSync, markers });
+    return { sessionId, options, cursor: Math.max(0, Math.min(cursor, options.length - 1)) };
+  };
+  const openShellPick = (sessionId: string) => {
+    if (!config) return setNotice("config is unavailable");
+    const pick = buildShellPick(sessionId);
+    if (!pick.options.length) return setNotice("no projects configured");
+    setShellPick(pick);
+  };
+
   const runSessionAction = (view: View | undefined, action: SessionAction) => {
     if (action === "c") { onLaunch({ kind: "create" }); exit(); return; }
     if (!view) return;
@@ -905,6 +927,15 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           const pending = confirm; setConfirm(null);
           if (pending.action === "unboot") runBootWorker(pending.id, "unboot");
           else runBootWorker(pending.id, "boot", pending.agents, pending.projects, true);
+          return;
+        } else if (confirm.action === "discard") {
+          const { sessionId, agentId, label, risk } = confirm;
+          setConfirm(null);
+          if (!config) return setNotice("config is unavailable");
+          const result = discardManualWorkspace(config, sessionId, agentId, { force: risk.length > 0 });
+          setNotice(result.ok ? `discarded ${label} · removed its worktree and local branch` : result.message);
+          if (shellPick) setShellPick(buildShellPick(sessionId, shellPick.cursor));
+          refresh();
           return;
         } else if (confirm.action === "edit") {
           onLaunch({ kind: "edit", path: confirm.path, agentId: confirm.agentId });
@@ -1101,6 +1132,39 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       return;
     }
 
+    // A picker whose session vanished (deleted elsewhere) closes without eating the key.
+    const shellPickLive = shellPick && rows.some(r => r.session.id === shellPick.sessionId) ? shellPick : null;
+    if (shellPick && !shellPickLive) setShellPick(null);
+    if (shellPickLive) {
+      const shellPick = shellPickLive;
+      const last = shellPick.options.length - 1;
+      if (input === "q" || key.escape) { setShellPick(null); return; }
+      if (key.downArrow || input === "j") return setShellPick({ ...shellPick, cursor: Math.min(shellPick.cursor + 1, last) });
+      if (key.upArrow || input === "k") return setShellPick({ ...shellPick, cursor: Math.max(shellPick.cursor - 1, 0) });
+      const option = shellPick.options[Math.min(shellPick.cursor, last)];
+      if (!option) return;
+      const workspace = optionWorkspace(option);
+      if (key.return || input === "e") {
+        const open = key.return ? "shell" : "edit";
+        setShellPick(null);
+        if (workspace) onLaunch({ kind: open, path: workspace.worktree_path!, agentId: workspace.id });
+        else onLaunch({ kind: "manual", sessionId: shellPick.sessionId, project: option.project, prId: option.kind === "pr" ? option.pr.id : undefined, open });
+        return exit();
+      }
+      if (input === "D") {
+        if (!workspace) return;
+        const prs = listSessionPrs(shellPick.sessionId);
+        const authored = prs.find(p => p.agent_id === workspace.id && (p.state === "open" || p.state === "draft"));
+        if (authored) return setNotice(`PR #${authored.number ?? "?"} was opened from ${workspace.id}; close it first`);
+        const repo = config?.projects.find(p => p.name === workspace.project_name)?.path;
+        const risk = manualWorkspaceRisk(workspace, prs, repo);
+        return setConfirm({ action: "discard", sessionId: shellPick.sessionId, agentId: workspace.id,
+          label: `${workspaceLabel(workspace, prs)}${workspace.session_pr_id ? ` workspace ${workspace.id}` : ""}`,
+          risk: workspaceAtRisk(risk) ? describeWorkspaceRisk(risk) : [] });
+      }
+      return;
+    }
+
     // PR actions menu: a target step (skipped for a single PR), then an action step.
     // Like the README menu it swallows every key and closes after any action,
     // including a refused one, so it never lingers behind a notice.
@@ -1130,34 +1194,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     // Agent picker: output and editing both hand the terminal to a child process.
     if (mode === "agents") {
       const agents = pickerView?.agents ?? [];
-      // Project chooser for a new manual workspace swallows input until picked/cancelled.
-      if (projectPick && pickerView) {
-        if (input === "q" || key.escape) { setProjectPick(null); setNotice("cancelled"); return; }
-        if (key.downArrow || input === "j")
-          return setProjectPick({ ...projectPick, cursor: Math.min(projectPick.cursor + 1, projectPick.options.length - 1) });
-        if (key.upArrow || input === "k") return setProjectPick({ ...projectPick, cursor: Math.max(projectPick.cursor - 1, 0) });
-        if (key.return) {
-          const choice = projectPick.options[projectPick.cursor]!;
-          setProjectPick(null);
-          onLaunch({ kind: "manual", sessionId: pickerView.session.id, project: choice.project, prId: choice.prId });
-          return exit();
-        }
-        return;
-      }
-      // Leaving the picker (including its session vanishing mid-choice) drops any open
-      // chooser so the next `v` never reopens a stale one for another session.
-      if (input === "q" || key.escape || !pickerView) { setProjectPick(null); return setMode("list"); }
-      if (input === "n") {
-        if (!config) return setNotice("config is unavailable");
-        const options = manualProjectCandidates(config.projects.map((p) => p.name), agents);
-        if (options.length === 0) return setNotice("no projects configured");
-        const prs = pickerView.prs.filter(pr => (pr.state === "open" || pr.state === "draft") && pr.head_branch && !!pr.project_name && options.includes(pr.project_name));
-        if (options.length === 1 && prs.length === 0) {
-          onLaunch({ kind: "manual", sessionId: pickerView.session.id, project: options[0]! });
-          return exit();
-        }
-        return setProjectPick({ options: [...prs.map(pr => ({ label: `#${pr.number} ${pr.title} · ${pr.project_name}`, project: pr.project_name!, prId: pr.id })), ...options.map(project => ({ label: prs.length ? `fresh workspace · ${project}` : project, project }))], cursor: 0 });
-      }
+      if (input === "q" || key.escape || !pickerView) return setMode("list");
+      if (input === "n") return openShellPick(pickerView.session.id);
       if (key.downArrow || input === "j") return setAgentCursor((c) => Math.min(c + 1, Math.max(0, agents.length - 1)));
       if (key.upArrow || input === "k") return setAgentCursor((c) => Math.max(c - 1, 0));
       if (input === "e") {
@@ -1177,7 +1215,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         if (!a) return;
         const target = agentViewTarget(a, existsSync);
         if (target.kind === "none") {
-          setNotice(a.kind === "manual" ? `${a.id} is a manual workspace with no agent output · e to edit` : `agent ${a.id} has no output yet`);
+          setNotice(a.kind === "manual" ? `${a.id} is a workspace with no agent output · e to edit · T for a shell` : `agent ${a.id} has no output yet`);
           return;
         }
         if (target.kind === "follow") {
@@ -1233,11 +1271,12 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       // record which session and exit.
       onLaunch({ kind: "resume", id: selected.session.id });
       exit();
+    } else if (input === "T") {
+      openShellPick(selected.session.id);
     } else if (input === "v") {
-      // Opens even with no agents: the picker is also where `n` starts a manual workspace.
+      // Opens even with no agents: `n` there opens the shell picker.
       setPickerId(selected.session.id);
       setAgentCursor(0);
-      setProjectPick(null);
       setMode("agents");
     } else if (input === "p") {
       if (selected.prs.length === 0) return setNotice(`${selected.session.id} has no PRs yet`);
@@ -1251,6 +1290,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   const confirmText = confirm ? (confirm.action === "readme"
     ? `Generate a README for ${confirm.id} ${confirm.local ? "and save it locally" : `and publish it to ${confirm.label} (private)`}? (y/N)`
+    : confirm.action === "discard"
+    ? `Discard ${confirm.label}? ${confirm.risk.length ? `Loses ${confirm.risk.join(", ")}.` : "Nothing uncommitted or unpushed."} Removes its worktree and local branch; remote branches are kept. (y/N)`
     : confirm.action === "edit"
     ? `Agent ${confirm.agentId} is still running. Edit its worktree anyway? (y/N)`
     : confirm.action === "unboot"
@@ -1293,6 +1334,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.needsUrl && !readmePick.url}>{current ? "❯ " : "  "}{a.key}  {a.label}</Text>;
   })}<Text dimColor>j/k move · enter select · r/o/c/p · esc/q cancel</Text></Box>;
 
+  if (shellPick && rows.some(r => r.session.id === shellPick.sessionId)) return <ShellPickPanel pick={shellPick} notice={notice} confirmText={confirmText} />;
+
   const prPickView = prPick ? rows.find((r) => r.session.id === prPick.sessionId) : undefined;
   if (prPick && prPickView) {
     if (prPick.step === "target") {
@@ -1317,7 +1360,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   }
 
   if (mode === "agents" && pickerView) {
-    return <AgentsPanel view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.agents.length - 1))} notice={notice} confirmText={confirmText} projectPick={projectPick} />;
+    return <AgentsPanel view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.agents.length - 1))} notice={notice} confirmText={confirmText} />;
   }
 
   if (mode === "amendments" && pickerView) {
@@ -1413,38 +1456,42 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   );
 }
 
-/** The agent picker shows worktree paths alongside output so the human can inspect or
- * edit, and starts manual workspaces (`n`), choosing a project when several qualify. */
-function AgentsPanel({ view, cursor, notice, confirmText, projectPick }: {
-  view: View; cursor: number; notice: string; confirmText: string | null;
-  projectPick: { options: { label: string; project: string; prId?: string }[]; cursor: number } | null;
+/** The `T` shell picker: PR rows, existing workspaces, then "New scratch" rows. */
+function ShellPickPanel({ pick, notice, confirmText }: {
+  pick: { sessionId: string; options: ShellOption[]; cursor: number }; notice: string; confirmText: string | null;
 }) {
-  if (projectPick) {
-    const own = new Set(view.agents.map((a) => a.project_name));
-    return (
-      <Box flexDirection="column">
-        <Text bold>
-          New manual workspace in {view.session.id} <Text dimColor>choose a project</Text>
+  return (
+    <Box flexDirection="column">
+      <Text bold>
+        Shell in {pick.sessionId} <Text dimColor>choose a workspace</Text>
+      </Text>
+      {pick.options.map((o, i) => (
+        <Text key={o.kind === "new" ? `new:${o.project}` : o.kind === "pr" ? `pr:${o.pr.id}` : o.workspace.id}>
+          <Text color={i === pick.cursor ? "cyan" : undefined}>{i === pick.cursor ? "❯ " : "  "}</Text>
+          <Text bold={o.kind !== "new"}>{o.label}</Text>
+          {o.kind !== "new" && o.detail ? <Text dimColor> · {o.detail}</Text> : null}
         </Text>
-        {projectPick.options.map((p, i) => (
-          <Text key={p.prId ?? p.project}>
-            <Text color={i === projectPick.cursor ? "cyan" : undefined}>{i === projectPick.cursor ? "❯ " : "  "}</Text>
-            <Text bold>{p.label}</Text>
-            {own.has(p.project) && !p.prId ? <Text dimColor> (in this session)</Text> : null}
-          </Text>
-        ))}
-        <Box marginTop={1}>
-          <Text dimColor>j/k move · enter create + edit · esc/q cancel</Text>
-        </Box>
+      ))}
+      <Box marginTop={1} flexDirection="column">
+        {notice ? <Text dimColor>{notice}</Text> : null}
+        {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
+        <Text dimColor>j/k move · enter shell · e editor · D discard workspace · esc/q cancel</Text>
       </Box>
-    );
-  }
+    </Box>
+  );
+}
+
+/** The agent picker shows worktree paths alongside output so the human can inspect or
+ * edit; `n` opens the shell picker to start a workspace. */
+function AgentsPanel({ view, cursor, notice, confirmText }: {
+  view: View; cursor: number; notice: string; confirmText: string | null;
+}) {
   return (
     <Box flexDirection="column">
       <Text bold>
         Agents of {view.session.id} <Text dimColor>{view.session.title ?? ""}</Text>
       </Text>
-      {view.agents.length === 0 && <Text dimColor>No agents. Press n for a manual workspace.</Text>}
+      {view.agents.length === 0 && <Text dimColor>No agents. Press n to open a workspace.</Text>}
       {view.agents.map((a, i) => {
         const display = agentDisplayStatus(a);
         const target = agentViewTarget(a, existsSync);
@@ -1470,7 +1517,7 @@ function AgentsPanel({ view, cursor, notice, confirmText, projectPick }: {
       <Box marginTop={1} flexDirection="column">
         {notice ? <Text dimColor>{notice}</Text> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
-        <Text dimColor>j/k move · enter/v view output · e edit worktree · n new manual workspace · esc/q back</Text>
+        <Text dimColor>j/k move · enter/v view output · e edit worktree · n workspace shell · esc/q back</Text>
       </Box>
     </Box>
   );
@@ -1768,10 +1815,10 @@ export function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): vo
   }
 }
 
-/** The dashboard's name for an agent row: "Agent", `manual` for a human workspace, or
- * `pr-fix #<n>` for a PR-watch fix agent so it's obvious which PR it's working on. */
+/** The dashboard's name for an agent row: "Agent", `scratch` / `PR #<n>` for a human
+ * workspace, or `pr-fix #<n>` for a PR-watch fix agent so it's obvious which PR it's working on. */
 function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
-  if (a.kind === "manual") { const pr = prs.find(p => p.id === a.session_pr_id); return pr ? `manual → #${pr.number}` : "manual"; }
+  if (a.kind === "manual") { const pr = prs.find(p => p.id === a.session_pr_id); return pr ? `PR #${pr.number ?? "?"}` : "scratch"; }
   if (a.kind === "review") return `review:${a.persona ?? "?"}`;
   if (a.kind !== "pr_fix") return "Agent";
   const pr = prs.find((p) => p.id === a.session_pr_id);
@@ -1865,8 +1912,8 @@ function pagerInvocation(ref: string): { command: string; args: string[] } {
  * screen (so it keeps real scrollback), then re-enters the dashboard when the child
  * exits. Hand-offs: enter/o resumes the selected session's supervisor (and
  * stamps `last_seen_at` so its "needs input" badge clears), c creates a fresh one,
- * v follows live agents or pages their output, e edits a worktree, n creates a manual workspace and edits
- * it, and C edits config then refreshes
+ * v follows live agents or pages their output, e edits a worktree, T opens a shell in a
+ * workspace (creating one first when asked), and C edits config then refreshes
  * sessions onto the validated config.
  */
 export async function runDashboard(): Promise<void> {
@@ -1936,20 +1983,30 @@ export async function runDashboard(): Promise<void> {
 
     if (launch.kind === "manual") {
       // Created here, on the normal screen, so the fetch's wait is visible; then it
-      // takes exactly the `e` path below.
-      console.log(`Creating a manual workspace for ${launch.project}…`);
+      // takes exactly the `shell` or `e` path below.
+      const prId = launch.prId;
+      console.log(`Creating a ${prId ? "PR" : "scratch"} workspace for ${launch.project}…`);
       try {
         if (!config) throw new Error("config is unavailable");
-        const prId = launch.prId;
         const pr = prId ? listSessionPrs(launch.sessionId).find(p => p.id === prId) : undefined;
         if (prId && !pr) throw new Error("The selected PR no longer exists");
         const created = createManualWorkspace(config, launch.sessionId, launch.project, pr);
-        launch = { kind: "edit", path: created.worktree_path!, agentId: created.id };
-        pendingNotice = `manual workspace ${created.id} · ${collapseHome(created.worktree_path!)}`;
+        pendingNotice = `${workspaceLabel(created, pr ? [pr] : [])} workspace · ${collapseHome(created.worktree_path!)}`;
+        const target = { path: created.worktree_path!, agentId: created.id };
+        launch = launch.open === "shell" ? { kind: "shell", ...target } : { kind: "edit", ...target };
       } catch (err) {
-        pendingNotice = `could not create a manual workspace: ${err instanceof Error ? err.message : String(err)}`;
+        pendingNotice = `could not create a workspace: ${err instanceof Error ? err.message : String(err)}`;
         continue;
       }
+    }
+
+    if (launch.kind === "shell") {
+      const agent = getAgent(launch.agentId);
+      if (!agent) { pendingNotice = `${launch.agentId} no longer exists`; continue; }
+      await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard");
+      try { pendingNotice = shellExitNotice(agent, listSessionPrs(agent.session_id)); }
+      catch (err) { pendingNotice = `could not summarize ${agent.id}: ${(err as Error).message}`; }
+      continue;
     }
 
     // Runs on the normal screen so the child keeps real scrollback.

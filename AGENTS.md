@@ -47,7 +47,8 @@ src/jirawatch/           watch.ts (per-session Jira watcher) + completion.ts
 src/prwatch/             watch.ts (per-session PR watcher: poll, spawn pr_fix agents, push + reply, promote drafts), prompt.ts
 src/session/lifecycle.ts stop / archive / delete
 src/session/edit.ts      worktree editor target resolution + post-edit Git summary
-src/session/manual.ts    manual workspaces (kind "manual"): project resolution, creation, live diff
+src/session/manual.ts    manual workspaces (kind "manual"; scratch / PR workspaces): project resolution, creation, live diff, at-risk check, discard
+src/session/shell.ts     workspace shells: T picker options, banner/exit notice, $SHELL hand-off, `session shell` target resolution
 src/session/readme.ts    bounded session digest, README authoring and link management
 src/publish/             pluggable README publishers: local, Claude Artifact, Confluence, Google Doc (connector.ts: shared headless claude run + PUBLISHED_URL/PRIVATE parsing)
 src/session/review.ts    human-requested persona review startup

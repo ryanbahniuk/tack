@@ -178,7 +178,8 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | `enter` / `o` | Open (rejoin) the selected session's supervisor |
 | `c` | Create a new session |
 | `O` | Open the global ops agent (`tack ops`); detach and reopen to continue. Use `tack ops --restart` to reload it |
-| `v` | Agents picker: `enter`/`o`/`v` shows output (a live follow for running agents), `e` edits a worktree, `n` creates a manual workspace |
+| `v` | Agents picker: `enter`/`o`/`v` shows output (a live follow for running agents), `e` edits a worktree, `n` opens the `T` shell picker |
+| `T` | Shell picker for the selected session: one row per open/draft PR (`PR #N <title> · <project>`, reusing its PR workspace when one exists), then existing scratch workspaces, then `New scratch · <project>`. `enter` opens `$SHELL` in it (creating it first if needed), `e` opens your editor instead, `D` discards the workspace after a `y` confirmation that names any uncommitted or unpushed work; `j`/`k` move, `esc`/`q` cancel |
 | `S` | Session actions: `c` new, `m` view amendments, `D` README actions, `r` restart, `b` boot, `B` unboot, `h` hold/unhold, `x` stop, `a` archive/unarchive, `d` delete. Restart asks first, parks the supervisor in tmux, revives dropped agents and restarts a dead or stale PR watcher. README actions offer `r` refresh (regenerate and republish to the current destination, or the default; asks first and names it), `o` open, `c` copy and `p` publish to… (pick Claude Artifact / Confluence / Google Doc / local, then confirm); open and copy need an existing README |
 | `t` | Ticket actions: `o` open this session's tickets, `t` browse all tickets, `p` poll Jira now. The tickets view: every Jira ticket linked to any session, archived ones included whatever `z` says (open work first, newest link first), with its session and state. `f` cycles the status filter (all, open, in progress, to do, done), `a` hides or shows archived sessions, `/` filters by ticket key or title and session id or title (`enter` keeps it, `esc` clears it). `enter`/`o` opens a ticket, `g` jumps to its session (showing archived sessions if needed), `P` polls the filtered tickets’ sessions; `esc`/`q` goes back |
 | `p` | PR actions menu. First pick the target: `All PRs (N)` or one PR (skipped when the session has a single PR; PRs with their own auto-fix off say `pr-fix off`). Then pick an action: `o` open in the browser (every PR for All PRs), `c` copy the link (single PR only), `p` poll now, `R` review with a persona, `f` toggle auto-fix (the session switch for All PRs, that PR's own switch otherwise). `j`/`k` + `enter` also work; `esc`/`q` cancels |
@@ -256,26 +257,39 @@ shows the right keys. From any terminal, `tack session create --tack-bug-from
 <session> -m "what went wrong"` does the same as `prefix B`. Bug reports are always
 interactive, even with `-b`.
 
-### Editing worktrees and manual workspaces
+### Editing worktrees and workspaces
 
 ```bash
-tack session edit <session> [agent]          # open an agent's worktree in $VISUAL / $EDITOR (fallback vim, then vi)
-tack session edit <session> [agent] --force  # allowed even if the agent is pending or running
-tack session edit <session> --print-path     # just print the path
-tack session edit <session> --new [project]  # create a clean manual workspace and open it
+tack session shell <session> --pr <number>    # shell in a PR workspace on that PR's branch (reused or created)
+tack session shell <session> --new [project]  # shell in a new scratch workspace
+tack session shell <session> [agent]          # shell in an existing workspace or agent worktree (--force if running)
+tack session discard <session> <id> [--force] # remove a workspace's worktree, local branch and row
+tack session edit <session> [agent]           # open a worktree in $VISUAL / $EDITOR (fallback vim, then vi)
+tack session edit <session> [agent] --force   # allowed even if the agent is pending or running
+tack session edit <session> --print-path      # just print the path
+tack session edit <session> --new [project]   # create a scratch workspace and open it in your editor
 ```
 
-- You can omit the agent when the session has only one worktree. After you edit,
-  Tack reports the branch and Git status and gives a push hint if one is needed.
-  It never commits or pushes for you.
-- A **manual workspace** is your own worktree on a fresh `tack/<session>/<id>` branch,
-  forked from the up-to-date remote default branch. It never runs as an agent and
-  costs nothing. The supervisor sees it in `check_agents` and `check_conflicts`, and
-  opens a PR from it (committing your leftover edits) when you ask, or at wrap-up if
-  it holds changes. Reopen it with `tack session edit <session> <id>`.
-- You can omit the project when only one qualifies. In the dashboard, press `v`,
-  then `e` to edit or `n` for a new workspace. Editing a running agent asks you
-  to confirm with `y`.
+- A **PR workspace** checks out an open session PR's branch, tracking origin. Use it
+  to fix a PR by hand: commit, then `git push`. The supervisor never opens a PR from it.
+- A **scratch workspace** is your own worktree on a fresh `tack/<session>/<id>`
+  branch, forked from the up-to-date remote default branch. Use it to investigate
+  or try something. The supervisor sees it in `check_agents` and `check_conflicts`,
+  but opens a PR from it (committing your leftover edits) **only when you ask**.
+  Otherwise discard it when you're done.
+- Neither kind ever runs as an agent, and neither costs anything. In the dashboard
+  they show as `scratch` or `PR #N`.
+- `shell` prints a `tack workspace` banner with the branch and Git status, runs
+  `$SHELL` (fallback `/bin/sh`) in the worktree with `TACK_SESSION_ID`,
+  `TACK_WORKSPACE_ID` and, for a PR workspace, `TACK_PR_NUMBER` set, and prints a
+  one-line summary when you exit. From the dashboard, press `T` (or `v` → `n`).
+- `discard` refuses when an open PR was opened from the workspace. It also refuses
+  when the workspace holds uncommitted or untracked changes, or local commits (past
+  its fork point, or ahead of `origin/<branch>` for a PR workspace), unless you pass
+  `--force`. It never deletes or pushes a remote branch.
+- You can omit the agent when the session has only one worktree, and the project
+  when only one qualifies. Tack never commits or pushes for you. Editing or opening
+  a shell in a running agent's worktree asks you to confirm with `y` (`--force` on the CLI).
 
 ### Persona reviews and PR auto-fix
 

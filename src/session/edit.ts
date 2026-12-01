@@ -35,8 +35,8 @@ export function resolveEditTarget(
  * arguments even when the worktree lives under a directory containing spaces. */
 const shellArg = (value: string) => /^[a-zA-Z0-9_./:@+-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
 
-/** Observe only: manual edits belong to the human until they commit/push or ask
- * the supervisor to open a PR. Comparing HEAD also catches already-committed edits. */
+/** Observe only: workspace edits belong to the human until they commit/push, ask
+ * the supervisor to open a PR, or discard the workspace. Comparing HEAD also catches already-committed edits. */
 export function worktreeEditSummary(agent: AgentRow, prs: SessionPrRow[], path: string): string[] {
   const git = (...args: string[]) => execFileSync("git", ["-C", path, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trimEnd();
   const branch = git("branch", "--show-current") || agent.branch || "detached HEAD";
@@ -59,7 +59,7 @@ export function worktreeEditSummary(agent: AgentRow, prs: SessionPrRow[], path: 
     if (pr.head_branch) lines.push(`git -C ${shellArg(path)} commit -am "…" && git -C ${shellArg(path)} push origin ${shellArg(`HEAD:${pr.head_branch}`)}`);
     else lines.push("PR head branch is unavailable; refresh PR status before pushing.");
   } else if (!pr && agent.kind === "manual") {
-    lines.push(`Ask the supervisor to open a PR for ${agent.id}; open_pr commits leftover changes when it opens the PR.`);
+    lines.push(`Scratch workspace — ask the supervisor to open a PR to keep it, or discard it (dashboard T → D, or tack session discard ${agent.session_id} ${agent.id}).`);
   } else if (!pr) {
     lines.push("The supervisor's open_pr commits leftover changes when it opens the PR.");
   }

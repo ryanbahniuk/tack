@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, rmSync } from "node:fs";
 import type { TackConfig } from "../config/schema";
-import { createManualAgent, listAgents, type AgentRow, type SessionPrRow } from "../db";
-import { createWorktree, createManualPrWorktree, untrackedFiles, worktreeDiff } from "../worktree/worktree";
+import { createManualAgent, deleteAgent, listAgents, listSessionPrs, type AgentRow, type SessionPrRow } from "../db";
+import { createWorktree, createManualPrWorktree, removeWorktree, untrackedFiles, worktreeDiff } from "../worktree/worktree";
 import { shortId } from "../util/id";
 
 /**
@@ -87,4 +88,83 @@ export function manualWorkspaceDiff(agent: AgentRow, repo: string): string {
     agent.diff_base ?? undefined);
   const untracked = untrackedFiles(agent.worktree_path);
   return diff + (untracked.length ? `${diff ? "\n" : ""}# Untracked files (not yet committed):\n${untracked.map(f => `#   ${f}`).join("\n")}\n` : "");
+}
+
+/** Work a discard would destroy: tree changes, plus commits that exist only locally —
+ * beyond the pinned fork point for a scratch workspace, beyond `origin/<head>` for a
+ * PR workspace. */
+export interface WorkspaceRisk {
+  /** `git status --short` lines (uncommitted and untracked). */
+  changes: string[];
+  /** Local-only commits, counted against `against`. */
+  ahead: number;
+  against: string | null;
+}
+
+export const workspaceAtRisk = (risk: WorkspaceRisk) => risk.changes.length > 0 || risk.ahead > 0;
+
+/** Human-readable lines for a confirmation or refusal; empty when nothing is at risk. */
+export function describeWorkspaceRisk(risk: WorkspaceRisk): string[] {
+  const lines: string[] = [];
+  if (risk.changes.length) lines.push(`${risk.changes.length} uncommitted/untracked file(s)`);
+  if (risk.ahead > 0) lines.push(`${risk.ahead} commit(s) not on ${risk.against}`);
+  return lines;
+}
+
+/** The session PR a PR workspace tracks, if any. */
+export const linkedPr = (agent: AgentRow, prs: SessionPrRow[]) =>
+  agent.kind === "manual" && agent.session_pr_id ? prs.find(p => p.id === agent.session_pr_id) : undefined;
+
+function tryGit(args: string[], cwd: string): string | null {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return r.status === 0 ? r.stdout.trimEnd() : null;
+}
+
+/** Reads the worktree when it exists; otherwise the leftover local branch in `repo`,
+ * so a deleted directory never hides commits its branch still holds. */
+export function manualWorkspaceRisk(agent: AgentRow, prs: SessionPrRow[], repo?: string): WorkspaceRisk {
+  const live = !!agent.worktree_path && existsSync(agent.worktree_path);
+  const cwd = live ? agent.worktree_path! : repo;
+  const tip = live ? "HEAD" : agent.branch ? `refs/heads/${agent.branch}` : null;
+  const changes = live ? (tryGit(["status", "--short"], cwd!) ?? "").split("\n").filter(Boolean) : [];
+  if (!cwd || !tip || tryGit(["rev-parse", "--verify", "--quiet", tip], cwd) === null) return { changes, ahead: 0, against: null };
+  const pr = linkedPr(agent, prs);
+  const bases = [...(pr?.head_branch ? [`origin/${pr.head_branch}`] : []), ...(agent.diff_base ? [agent.diff_base] : [])];
+  for (const base of bases) {
+    const count = tryGit(["rev-list", "--count", `${base}..${tip}`], cwd);
+    if (count !== null) return { changes, ahead: Number(count), against: base === agent.diff_base ? "its fork point" : base };
+  }
+  return { changes, ahead: 0, against: null };
+}
+
+export type DiscardResult =
+  | { ok: true; agent: AgentRow; removedWorktree: string | null; removedBranch: string | null }
+  | { ok: false; reason: "not_found" | "not_manual" | "open_pr" | "at_risk" | "no_project"; message: string; risk?: WorkspaceRisk };
+
+/**
+ * Throws away a manual workspace: its worktree, local branch and base ref, then its
+ * row. Never touches a remote branch, and refuses non-manual rows, a workspace that
+ * an open PR was opened from, and (without `force`) one holding work that exists
+ * only locally. Deleting the row is safe: only amendments and pr_fix_runs reference
+ * agents by foreign key, and a manual row never owns either.
+ */
+export function discardManualWorkspace(
+  config: TackConfig, sessionId: string, agentId: string, opts: { force?: boolean } = {},
+): DiscardResult {
+  const agent = listAgents(sessionId).find(a => a.id === agentId);
+  if (!agent) return { ok: false, reason: "not_found", message: `${agentId} is not in session ${sessionId}.` };
+  if (agent.kind !== "manual") return { ok: false, reason: "not_manual", message: `${agentId} is not a workspace; only workspaces can be discarded.` };
+  const prs = listSessionPrs(sessionId);
+  const authored = prs.find(p => p.agent_id === agent.id && (p.state === "open" || p.state === "draft"));
+  if (authored) return { ok: false, reason: "open_pr", message: `PR #${authored.number ?? "?"} was opened from ${agentId} and is still ${authored.state}; close it first.` };
+  const repo = config.projects.find(p => p.name === agent.project_name)?.path;
+  if (!repo) return { ok: false, reason: "no_project", message: `Project "${agent.project_name}" is not configured, so ${agentId}'s worktree can't be removed safely.` };
+  const risk = manualWorkspaceRisk(agent, prs, repo);
+  if (workspaceAtRisk(risk) && !opts.force)
+    return { ok: false, reason: "at_risk", risk, message: `${agentId} holds work that would be lost: ${describeWorkspaceRisk(risk).join(", ")}. Pass --force to discard it anyway.` };
+  const path = agent.worktree_path && existsSync(agent.worktree_path) ? agent.worktree_path : null;
+  if (agent.branch) removeWorktree({ repo, path: agent.worktree_path ?? "", branch: agent.branch, base: agent.diff_base ?? "" });
+  else if (path) rmSync(path, { recursive: true, force: true });
+  deleteAgent(agent.id);
+  return { ok: true, agent, removedWorktree: path, removedBranch: agent.branch };
 }

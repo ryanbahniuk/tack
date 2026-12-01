@@ -308,7 +308,7 @@ session_jira_tickets(id, session_id→sessions, agent_id, key, url, title, statu
 ```
 
 `sessions` also carries `pr_watch_pid`; `agents` carries `kind` (NULL | `pr_fix` |
-`review` | `manual` — see "Manual workspaces" below),
+`review` | `manual` — see "Worktree editing and manual workspaces" below),
 `session_pr_id`, `post_fixed_at`, `fix_outcome`, `fix_pushed_sha`, and
 `continues_agent_id` (see §11 PR watch). Continuation prompt refs, start markers,
 and per-fix diff baselines survive detached retries and archive restore. Because a
@@ -803,16 +803,42 @@ so an ordinary tool call never starts a Tack process.
 `tack session edit <session> [agent]` (`src/session/edit.ts`) opens an existing
 worktree in `$VISUAL` / `$EDITOR` (fallback `vim`, else `vi`), rooted at the tree;
 afterwards it prints the branch, Git status and, for an open PR, a push hint. It
-observes only — never commits or pushes. Dashboard `v` → `e` prints the summary and opens a shell in the worktree; exit returns to the dashboard. Set `dashboard.shellAfterEdit: false` to skip the shell.
+observes only — never commits or pushes. Dashboard `T` → `e` (and `v` → `e`) prints the summary and opens a shell in the worktree; exit returns to the dashboard. Set `dashboard.shellAfterEdit: false` to skip that shell; it does not affect `T` → `enter`.
 
-`--new [project]` (dashboard: `v` → `n`) creates a **manual workspace**
-(`src/session/manual.ts`): a clean `tack/<session>/<id>` worktree from
-`createWorktree` (fresh remote default branch, fork point pinned) recorded as an
-`agents` row with `kind = 'manual'`, `status = 'done'`, no runtime/model/pid/
+Internally every human workspace is an `agents` row with `kind = 'manual'`. Users
+see two names: a **scratch workspace** (no `session_pr_id`, dashboard label
+`scratch`) and a **PR workspace** (`session_pr_id` set, label `PR #N`).
+`--new [project]` creates a scratch workspace (`src/session/manual.ts`): a clean
+`tack/<session>/<id>` worktree from `createWorktree` (fresh remote default branch,
+fork point pinned) recorded with `status = 'done'`, no runtime/model/pid/
 resume_ref/refs and zero cost. `finished_at` stays NULL so it never reads as unread
 agent work. Omitted projects resolve only when unambiguous (one configured project,
-or one project among the session's agents); the dashboard otherwise shows a chooser
-with the session's projects first. When open session PRs exist, the chooser also offers each PR; `--new --pr <number>` selects one from the CLI. A linked workspace checks out the PR head on a same-named local branch tracking origin, and reuses an existing live workspace. A stale branch with unpushed commits is preserved and refused. The summary shows its PR, ahead/behind counts, push hint, and any in-flight fix warning. Humans commit and push these branches with git; `open_pr` refuses linked rows.
+or one project among the session's agents). `--pr <number>` (with `edit --new`, or on its own with `shell`) creates a PR workspace: it checks out the PR head on a same-named local branch tracking origin, and reuses an existing live workspace. A stale branch with unpushed commits is preserved and refused. The summary shows its PR, ahead/behind counts, push hint, and any in-flight fix warning. Humans commit and push these branches with git; `open_pr` refuses linked rows. For scratch rows the summary says to ask the supervisor for a PR or discard. The supervisor opens a PR from a scratch workspace only when the human asks, never at wrap-up or under `autoOpenPrs`.
+
+**Shells** (`src/session/shell.ts`). Dashboard `T` (also `v` → `n`) opens one picker for
+the selected session, built by `shellPickerOptions`: one row per open/draft session
+PR with a head branch and configured project (merged with its live PR workspace),
+then the other workspaces still on disk (with a cheap uncommitted/ahead marker),
+then `New scratch · <project>` rows ordered by `manualProjectCandidates`. `enter`
+hands off a `shell` `Launch` (creation, if needed, runs first on the normal screen
+via the `manual` launch). `runWorkspaceShell` prints a `tack workspace` banner and
+the `worktreeEditSummary`, then runs `$SHELL` (fallback `/bin/sh`) in the worktree
+with `TACK_SESSION_ID`, `TACK_WORKSPACE_ID` and `TACK_PR_NUMBER` (when linked).
+When the shell exits the dashboard shows `shellExitNotice` (for example `PR #12 ·
+ahead 1 · git push to update`). `tack session shell` resolves its target with
+`resolveShellTarget`, which behaves like `edit`.
+
+**Discard** (`discardManualWorkspace`; dashboard `T` → `D`, `tack session discard`)
+refuses non-manual rows and any workspace that an open or draft session PR was
+opened from (`session_prs.agent_id`). `manualWorkspaceRisk` counts at-risk work:
+`git status` changes and local-only commits. For a scratch workspace these are
+commits past the pinned fork point. For a PR workspace they are commits ahead of
+`origin/<head_branch>`. When the worktree directory is gone, the leftover local
+branch is read instead. At-risk work needs `--force` (or the dashboard's `y`, whose
+prompt lists it). Discard then runs `removeWorktree` (worktree, local branch and
+base ref), never touching a remote, and deletes the row. Only amendments and
+`pr_fix_runs` reference agents by foreign key, and a manual row owns neither, so
+the row drops out of every listing.
 
 A manual row is the human's work, never a conversation: `runAgent`,
 `runAgentToCompletion`, `spawnAgentRunner`, archive/unarchive, `continue_agent` and
