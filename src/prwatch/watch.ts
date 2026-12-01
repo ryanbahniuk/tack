@@ -724,6 +724,7 @@ export async function spawnPrFixAgent(
     title: string | null;
     fresh?: PrFeedbackItem[];
     reopen?: string[];
+    referenced?: PrFeedbackRow[];
     model?: Model;
     guidance?: string;
     forceFresh?: boolean;
@@ -766,13 +767,14 @@ export async function spawnPrFixAgent(
       }
       feedbackRecorded = true;
     }
-    const reopened = reopenBaselinedPrFeedback(pr.id, opts.reopen ?? []);
+    const reopened = reopenBaselinedPrFeedback(pr.id, opts.origin === "supervisor" ? opts.reopen ?? [] : []);
     const rows = listUnassignedPrFeedback(pr.id).filter(r => opts.origin === "dependency" ? r.source_kind === "dependency_release" : r.source_kind !== "dependency_release");
     const prompt = buildPrFixPrompt({
       pr: { number: pr.number, title: opts.title ?? pr.title, url: pr.url, head_branch: pr.head_branch },
       conflict: opts.conflict,
       baseBranch: opts.baseBranch ?? pr.base_branch,
       items: rows.map((r) => feedbackItem(r, pr)),
+      referenced: (opts.referenced ?? []).map(r => ({ ...feedbackItem(r, pr), decision: r.decision })),
       guidance: opts.guidance,
       description: description || undefined,
     });
@@ -867,7 +869,7 @@ export async function spawnPrFixAgent(
     };
   } catch (err) {
     getDb().transaction(() => {
-      unassignPrFeedback(first.reopened, agentId);
+      unassignPrFeedback(first.rows.map(r => r.id), agentId);
       rebaselinePrFeedback(first.reopened);
     }).immediate();
     setAgentError(agentId, (err as Error).message);

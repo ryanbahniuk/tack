@@ -160,7 +160,7 @@ export function autoLinkNote(outcomes: AutoLinkOutcome[]): string | null {
   if (linked.length) {
     parts.push(
       `Tack auto-linked PR URLs from the human's message: ${linked.map(describe).join(", ")}.`,
-      "They're session PRs now: change them with fix_pr, never spawn_agent + open_pr. To address existing review comments, call fix_pr with includeExisting: true.",
+      "They're session PRs now: change them with fix_pr, never spawn_agent + open_pr. Existing comments are included automatically; name a sourceId or URL in prompt to focus on or revisit one, or use skipExisting: true for an unrelated change.",
     );
   }
   if (skipped.length) {

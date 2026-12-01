@@ -20,7 +20,7 @@ import * as configLoad from "../src/config/load";
 import { migrate } from "../src/db/migrate";
 import {
   approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getDb, listSessionPrs,
-  listPrFixAgents, listPrFixRuns, listAgentPrFeedback, listUnassignedPrFeedback, insertPrFeedback, assignPrFeedback, markPrFeedbackHandled, setSessionPrStatus, markAgentPostFixed, setAgentCost, setAgentResumeRef, setAgentStatus, setAgentUsage, setAgentWorktree, upsertSessionPr,
+  listPrFixAgents, listPrFixRuns, listAgentPrFeedback, listUnassignedPrFeedback, listPrFeedback, insertBaselinePrFeedback, insertPrFeedback, assignPrFeedback, markPrFeedbackHandled, setSessionPrStatus, markAgentPostFixed, setAgentCost, setAgentResumeRef, setAgentStatus, setAgentUsage, setAgentWorktree, upsertSessionPr,
 } from "../src/db";
 import { readArtifact, writePrDescription, readPrDescription } from "../src/artifacts/store";
 import { prContinuationDecision, prFixBusy, prFixLineageLabel, prLineageHead, spawnPrFixAgent } from "../src/prwatch/watch";
@@ -446,6 +446,18 @@ test("a reused row that fails to launch is restored too", async () => {
   expect(getAgent(fix.id)).toEqual(before);
   expect(listPrFixRuns(fix.id)).toHaveLength(1);
   expect(listUnassignedPrFeedback(pr.id).map(f => f.source_id)).toEqual(["IC_2"]);
+});
+
+test("failed reuse launch rebaselines referenced reopened feedback", async () => {
+  const { session, project, config, fix, launch, pr } = await firstFix();
+  insertBaselinePrFeedback({ sessionPrId: pr.id, sourceId: "123", sourceKind: "issue_comment", author: "alice", url: "https://example.com/123" });
+  launch.mockImplementation(() => { throw new Error("spawn failed"); });
+  await expect(spawnPrFixAgent(session, pr, project, config, { ...fixOpts, reopen: ["123"] })).rejects.toThrow("spawn failed");
+  const row = listPrFeedback(pr.id).find(f => f.source_id === "123")!;
+  expect(row.decision).toBe("not_applicable");
+  expect(row.handled_at).toBe(row.baselined_at);
+  expect(row.fix_agent_id).toBeNull();
+  expect(listAgentPrFeedback(fix.id).map(f => f.source_id)).not.toContain("123");
 });
 
 test("check_prs lists each fix agent's run history", async () => {

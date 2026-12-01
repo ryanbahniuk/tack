@@ -97,6 +97,31 @@ export function liveBaselineSourceIds(
     .map(r => r.source_id);
 }
 
+export function referencedPrFeedback(rows: ReturnType<typeof listPrFeedback>, prompt: string): ReturnType<typeof listPrFeedback> {
+  const token = (value: string) => {
+    let index = prompt.indexOf(value);
+    while (index !== -1) {
+      const before = prompt[index - 1] ?? "";
+      const after = prompt[index + value.length] ?? "";
+      const numericHash = before === "#" && /^\d+$/.test(value) && !/[\w./#:%-]/.test(prompt[index - 2] ?? "");
+      const leadingBoundary = !/[\w./#:%-]/.test(before) || numericHash;
+      const trailingPunctuation = /[.,:;!?)\]]/.test(after) && /^(?:\s|$)/.test(prompt.slice(index + value.length + 1));
+      const trailingBoundary = !/[\w./#:%,;!?)\]-]/.test(after) || trailingPunctuation;
+      if (leadingBoundary && trailingBoundary) return true;
+      index = prompt.indexOf(value, index + 1);
+    }
+    return false;
+  };
+  return rows.filter(row => (row.source_id && token(row.source_id)) || (row.url && token(row.url)));
+}
+
+export function selectReferencedPrFeedback(rows: ReturnType<typeof listPrFeedback>, prompt: string, live: string[], skipExisting = false) {
+  const referenced = referencedPrFeedback(rows, prompt);
+  const reopen = live.filter(id => !skipExisting || referenced.some(row => row.source_id === id));
+  const context = referenced.filter(row => !reopen.includes(row.source_id) && (row.handled_at || row.decision !== "pending"));
+  return { reopen, context };
+}
+
 const TERMINAL: AgentStatus[] = ["done", "failed", "stopped"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -700,9 +725,9 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "automatically gets a merge step if GitHub reports a conflict and any pending review feedback or failing CI checks. " +
         "Runs one fix at a time per PR: refuses while another fix is running or awaiting its push. " +
         "Supervisor fix_pr runs are not subject to the watcher's daily cap and do not count toward it. " +
-        "For existing linked PR comments, pass includeExisting: true; fix agents cannot fetch GitHub feedback themselves. Returns immediately with the agent id.",
+        "Existing comments are included automatically; name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. Returns immediately with the agent id.",
       inputSchema: {
-        includeExisting: z.boolean().optional().describe("Also hand the fix agent feedback and failing CI that predate link_pr (recorded as already handled when the PR was linked). Use when the human asks to review/address a linked PR's existing comments."),
+        skipExisting: z.boolean().optional().describe("Leave comments from before the link out of this run; use for a change unrelated to them"),
         fresh: z.boolean().optional().describe("Force a new conversation instead of continuing the eligible PR lineage"),
         pr: z
           .union([z.number().int(), z.string()])
@@ -714,7 +739,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         model: z.string().optional().describe("Model key; defaults to roles.agent (picked at random when several are set)"),
       },
     },
-    async ({ pr: ref, prompt, model, fresh: forceFresh, includeExisting }) => {
+    async ({ pr: ref, prompt, model, fresh: forceFresh, skipExisting }) => {
       const config = await reloader.get();
       const session = requireSession();
       // Same plan-gate as spawn_agent: a fix run is an agent run.
@@ -776,10 +801,12 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       }
 
       const baselines = listPrFeedback(pr.id);
-      const reopen = includeExisting ? liveBaselineSourceIds(baselines.filter(row => row.source_kind === "ci_check" || row.source_kind === "dependency_release" || anyAllowedAuthor(row.author, allowedAuthors)), threads, ciIds, config.prWatch.fixCi) : [];
+      const live = liveBaselineSourceIds(baselines.filter(row => row.source_kind === "ci_check" || row.source_kind === "dependency_release" || anyAllowedAuthor(row.author, allowedAuthors)), threads, ciIds, config.prWatch.fixCi);
+      const { reopen, context } = selectReferencedPrFeedback(baselines, prompt ?? "", live, skipExisting);
       const spawned = await spawnPrFixAgent(session, pr, project, config, {
         origin: "supervisor",
         reopen,
+        referenced: context,
         conflict,
         baseBranch: status.baseRefName,
         title: status.title,
@@ -802,8 +829,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         conflict,
         feedbackItems: spawned.items,
         reopenedExisting: spawned.reopenedExisting,
-        existingFeedbackHint: !includeExisting && spawned.items === 0 && baselines.some(f => f.baselined_at && f.decision === "not_applicable" && !f.fix_agent_id && !f.reply_ref && !f.reply_url)
-          ? `${baselines.filter(f => f.baselined_at && f.decision === "not_applicable" && !f.fix_agent_id && !f.reply_ref && !f.reply_url).length} pre-link items exist; pass includeExisting: true to hand them to the agent.` : undefined,
+        referencedContext: context.length,
         lineage: spawned.lineage,
         lineageNote: prFixLineageLabel(spawned),
         continued: spawned.continued,
@@ -1009,8 +1035,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       description:
         "Adopt an existing GitHub PR (e.g. a PR URL in the problem) in one of your projects into this session, so " +
         "check_prs, the PR watcher and fix_pr cover it. Read-only on GitHub. Refuses merged/closed and fork PRs. " +
-        "Feedback and failing CI that predate the link are recorded as already handled; only newer feedback is " +
-        "acted on by default; use fix_pr with includeExisting: true when asked to address existing comments. The watcher never auto-promotes a linked draft. Idempotent. To change the PR afterwards " +
+        "Feedback and failing CI that predate the link are recorded as already handled; the watcher acts only on newer feedback. " +
+        "Existing comments are included automatically by fix_pr; name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. The watcher never auto-promotes a linked draft. Idempotent. To change the PR afterwards " +
         "use fix_pr (never spawn_agent + open_pr, which creates a second PR).",
       inputSchema: {
         url: z.string().describe("The PR URL, e.g. https://github.com/<owner>/<repo>/pull/<n>"),
