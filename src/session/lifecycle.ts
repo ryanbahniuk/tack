@@ -21,7 +21,7 @@ import {
 } from "../db";
 import { spawnAgentRunner } from "../agent/detached";
 import { isAlive } from "../process/self";
-import { tmuxKillSession } from "./tmux";
+import { tmuxKillSession, tmuxKillWorkspaceSession } from "./tmux";
 import { setPrFix } from "./pr-fix";
 import type { TackConfig } from "../config/schema";
 import { buildSessionCloseComment, closePr, ghViewerLogin } from "../projects/prs";
@@ -96,6 +96,7 @@ export function archiveSession(sessionId: string): void {
   for (const a of listAgents(sessionId)) markAgentInterrupted(a.id);
   stopSession(sessionId); // SIGTERMs the PR watcher too; an archived session is never re-watched
   tmuxKillSession(sessionId);
+  for (const agent of listAgents(sessionId)) tmuxKillWorkspaceSession(agent.id);
   setSessionStatus(sessionId, "archived");
 }
 
@@ -131,6 +132,7 @@ export function deleteSession(sessionId: string): void {
   try { for (const result of unbootSession(null, sessionId)) if (result.error) console.error(result.error); } catch (error) { console.error(error); }
   stopSession(sessionId);
   tmuxKillSession(sessionId);
+  for (const agent of listAgents(sessionId)) tmuxKillWorkspaceSession(agent.id);
   purgeSessionWorktrees(sessionId);
   rmSync(sessionSnapshotsRoot(sessionId), { recursive: true, force: true });
   dbDeleteSession(sessionId);

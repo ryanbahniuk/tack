@@ -34,6 +34,7 @@ import {
   approveSessionPlan,
   createSession,
   getSession,
+  getAgent,
   listAgents,
   listPendingAmendments,
   listSessionJiraTickets,
@@ -1633,7 +1634,7 @@ const sessionShell = defineCommand({
       }
       path = agent.worktree_path!;
     } else ({ agent, path } = target);
-    await runWorkspaceShell(agent, listSessionPrs(id), path, "cli");
+    await runWorkspaceShell(agent, listSessionPrs(id), path, "cli", config.dashboard.shellInTmux);
     try { console.log(shellExitNotice(agent, listSessionPrs(id))); }
     catch (err) { console.error(pc.red(`Could not summarize the worktree: ${(err as Error).message}`)); }
   },
@@ -2023,5 +2024,14 @@ if (hidden === "__mcp") {
   const [, , , sessionId] = process.argv;
   setSessionAwaitingInput(sessionId!, "plan");
 } else {
+  if (process.argv.length === 2 && process.env.TACK_RETURN_TO === "dashboard") {
+    let detail = "";
+    try {
+      const agent = process.env.TACK_WORKSPACE_ID ? getAgent(process.env.TACK_WORKSPACE_ID) : undefined;
+      if (agent) detail = ` (${workspaceLabel(agent, listSessionPrs(agent.session_id))} · ${agent.project_name})`;
+    } catch {}
+    console.error(`You're in a tack workspace shell${detail}. exit (or C-b d) to return to the dashboard.`);
+    process.exit(1);
+  }
   await runMain(main);
 }

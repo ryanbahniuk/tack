@@ -1,3 +1,4 @@
+import { tmuxAvailable, tmuxEnsureWorkspaceSession, tmuxSetWorkspaceStatusHint, tmuxWorkspaceSessionName, tmuxAttachArgs, tmuxClientEnv, tmuxHasSession, tmuxPrefixKey, insideTmux } from "./tmux";
 import type { AgentRow, SessionPrRow } from "../db";
 import { collapseHome } from "../paths";
 import { resolveEditTarget, worktreeEditSummary } from "./edit";
@@ -71,42 +72,48 @@ export function shellEnv(agent: AgentRow, prs: SessionPrRow[]): Record<string, s
   };
 }
 
-export function shellBanner(agent: AgentRow, prs: SessionPrRow[], path: string, returnTo: "dashboard" | "cli"): string[] {
+export function shellBanner(agent: AgentRow, prs: SessionPrRow[], path: string, returnTo: "dashboard" | "cli", tmux = false): string[] {
   let summary: string[];
   try { summary = worktreeEditSummary(agent, prs, path); }
   catch (err) { summary = [`Could not summarize the worktree: ${(err as Error).message}`]; }
   return [
     `tack workspace · ${workspaceLabel(agent, prs)} · ${agent.project_name} · ${collapseHome(path)}`,
     ...summary,
-    returnTo === "dashboard" ? "exit to return to the dashboard" : "exit to leave the workspace shell",
+    `${returnTo === "dashboard" ? "exit to return to the dashboard" : "exit to leave the workspace shell"}${tmux ? ` (or ${insideTmux() ? `${tmuxPrefixKey()} ` : ""}${tmuxPrefixKey()} d to detach)` : ""}`,
   ];
 }
 
 /** One line for the dashboard after the shell exits, e.g.
  * `PR #12 · ahead 1 · uncommitted changes · git push to update`. */
-export function shellExitNotice(agent: AgentRow, prs: SessionPrRow[], risk: WorkspaceRisk = manualWorkspaceRisk(agent, prs)): string {
+export function shellExitNotice(agent: AgentRow, prs: SessionPrRow[], risk: WorkspaceRisk = manualWorkspaceRisk(agent, prs), parked = false): string {
   const parts = [workspaceLabel(agent, prs)];
   if (risk.ahead > 0) parts.push(`ahead ${risk.ahead}`);
   if (risk.changes.length) parts.push("uncommitted changes");
   if (!workspaceAtRisk(risk)) parts.push("clean");
-  if (agent.kind !== "manual") return parts.join(" · ");
+  if (agent.kind !== "manual") return [...parts, ...(parked ? ["shell parked", "T to reattach"] : [])].join(" · ");
   if (linkedPr(agent, prs)) {
     if (risk.changes.length) parts.push("commit, then git push to update");
     else if (risk.ahead > 0) parts.push("git push to update");
   } else {
     parts.push(workspaceAtRisk(risk) ? "ask the supervisor to open a PR, or T → D to discard" : "T → D to discard");
   }
+  if (parked) parts.push("shell parked", "T to reattach");
   return parts.join(" · ");
 }
 
 /** Prints the banner, runs `$SHELL` (else `/bin/sh`) in the worktree with inherited
  * stdio, and resolves once it exits. */
-export async function runWorkspaceShell(agent: AgentRow, prs: SessionPrRow[], path: string, returnTo: "dashboard" | "cli"): Promise<void> {
-  for (const line of shellBanner(agent, prs, path, returnTo)) console.log(line);
-  await Bun.spawn([process.env.SHELL || "/bin/sh"], {
-    cwd: path, env: { ...process.env, ...shellEnv(agent, prs) },
+export async function runWorkspaceShell(agent: AgentRow, prs: SessionPrRow[], path: string, returnTo: "dashboard" | "cli", shellInTmux = true): Promise<boolean> {
+  const env = { ...shellEnv(agent, prs), TACK_RETURN_TO: returnTo };
+  const shell = process.env.SHELL || "/bin/sh";
+  const useTmux = shellInTmux && tmuxAvailable() && tmuxEnsureWorkspaceSession(agent.id, path, env, shell);
+  if (useTmux) tmuxSetWorkspaceStatusHint(agent.id, workspaceLabel(agent, prs), agent.project_name, returnTo);
+  for (const line of shellBanner(agent, prs, path, returnTo, useTmux)) console.log(line);
+  await Bun.spawn(useTmux ? ["tmux", ...tmuxAttachArgs(tmuxWorkspaceSessionName(agent.id))] : [shell], {
+    cwd: path, env: useTmux ? tmuxClientEnv() : { ...process.env, ...env },
     stdin: "inherit", stdout: "inherit", stderr: "inherit",
   }).exited;
+  return useTmux && tmuxHasSession(tmuxWorkspaceSessionName(agent.id));
 }
 
 export type ShellTarget =

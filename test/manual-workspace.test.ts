@@ -21,6 +21,7 @@ import { sessionNeedsInput } from "../src/cli/liveness";
 import { prContinuationDecision, prLineageHead } from "../src/prwatch/watch";
 import { changedFiles, createWorktree } from "../src/worktree/worktree";
 import * as worktrees from "../src/worktree/worktree";
+import * as tmux from "../src/session/tmux";
 import * as configLoad from "../src/config/load";
 import * as prs from "../src/projects/prs";
 import * as watch from "../src/prwatch/watch";
@@ -447,7 +448,11 @@ describe("discardManualWorkspace", () => {
   test("a clean scratch workspace is removed: worktree, branch and row", async () => {
     const { repo, session, config } = sessionFixture();
     const m = createManualWorkspace(config, session.id, "app");
-    expect(discardManualWorkspace(config, session.id, m.id)).toMatchObject({ ok: true, removedWorktree: m.worktree_path, removedBranch: m.branch });
+    const kill = spyOn(tmux, "tmuxKillWorkspaceSession").mockImplementation(() => {});
+    try {
+      expect(discardManualWorkspace(config, session.id, m.id)).toMatchObject({ ok: true, removedWorktree: m.worktree_path, removedBranch: m.branch });
+      expect(kill).toHaveBeenCalledWith(m.id);
+    } finally { kill.mockRestore(); }
     expect(existsSync(m.worktree_path!)).toBe(false);
     expect(branchExists(repo, m.branch!)).toBe(false);
     expect(getAgent(m.id)).toBeNull();
