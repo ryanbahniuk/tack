@@ -1,3 +1,4 @@
+import { tmuxKillWorkspaceSession } from "./tmux";
 import { spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import type { TackConfig } from "../config/schema";
@@ -162,6 +163,7 @@ export function discardManualWorkspace(
   const risk = manualWorkspaceRisk(agent, prs, repo);
   if (workspaceAtRisk(risk) && !opts.force)
     return { ok: false, reason: "at_risk", risk, message: `${agentId} holds work that would be lost: ${describeWorkspaceRisk(risk).join(", ")}. Pass --force to discard it anyway.` };
+  tmuxKillWorkspaceSession(agent.id);
   const path = agent.worktree_path && existsSync(agent.worktree_path) ? agent.worktree_path : null;
   if (agent.branch) removeWorktree({ repo, path: agent.worktree_path ?? "", branch: agent.branch, base: agent.diff_base ?? "" });
   else if (path) rmSync(path, { recursive: true, force: true });

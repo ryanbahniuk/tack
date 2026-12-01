@@ -824,7 +824,7 @@ hands off a `shell` `Launch` (creation, if needed, runs first on the normal scre
 via the `manual` launch). `runWorkspaceShell` prints a `tack workspace` banner and
 the `worktreeEditSummary`, then runs `$SHELL` (fallback `/bin/sh`) in the worktree
 with `TACK_SESSION_ID`, `TACK_WORKSPACE_ID` and `TACK_PR_NUMBER` (when linked).
-When the shell exits the dashboard shows `shellExitNotice` (for example `PR #12 ·
+Workspace shells run in detached `tack-ws-<agentId>` sessions on Tack’s private tmux server by default, with a persistent return hint. Detach parks the shell and `T` reattaches; `dashboard.shellInTmux: false` selects direct spawning. Discard, archive and delete kill the corresponding workspace sessions. When the shell exits or detaches the dashboard shows `shellExitNotice` (for example `PR #12 ·
 ahead 1 · git push to update`). `tack session shell` resolves its target with
 `resolveShellTarget`, which behaves like `edit`.
 

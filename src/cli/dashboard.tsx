@@ -2003,8 +2003,8 @@ export async function runDashboard(): Promise<void> {
     if (launch.kind === "shell") {
       const agent = getAgent(launch.agentId);
       if (!agent) { pendingNotice = `${launch.agentId} no longer exists`; continue; }
-      await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard");
-      try { pendingNotice = shellExitNotice(agent, listSessionPrs(agent.session_id)); }
+      const parked = await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard", config?.dashboard.shellInTmux);
+      try { pendingNotice = shellExitNotice(agent, listSessionPrs(agent.session_id), undefined, parked); }
       catch (err) { pendingNotice = `could not summarize ${agent.id}: ${(err as Error).message}`; }
       continue;
     }
@@ -2031,9 +2031,10 @@ export async function runDashboard(): Promise<void> {
         try { worktreeEditSummary(agent, listSessionPrs(agent.session_id), launch.path).forEach(line => console.log(line)); }
         catch (err) { console.error(`Could not summarize the worktree: ${(err as Error).message}`); }
       }
-      if (config?.dashboard.shellAfterEdit !== false) {
-        console.log(`Shell in ${collapseHome(launch.path)} — commit/push with git; exit to return to the dashboard`);
-        await Bun.spawn([process.env.SHELL || "/bin/sh"], { cwd: launch.path, stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
+      if (agent && config?.dashboard.shellAfterEdit !== false) {
+        const parked = await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard", config?.dashboard.shellInTmux);
+        try { pendingNotice = shellExitNotice(agent, listSessionPrs(agent.session_id), undefined, parked); }
+        catch (err) { pendingNotice = `could not summarize ${agent.id}: ${(err as Error).message}`; }
       }
     }
   }

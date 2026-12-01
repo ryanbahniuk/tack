@@ -252,6 +252,8 @@ With tmux installed, interactive supervisors run inside a Tack tmux server:
 | `prefix B` | Park it and open a new session that reports a **Tack bug**, with a bounded digest of this session. |
 | `prefix R` | Park it and run `tack session resume` for this session: refresh stale Tack processes, then reattach. |
 
+Workspace shells also run on this server by default, with a persistent return hint. Detach to park a shell and press `T` in the dashboard to reattach. Set `dashboard.shellInTmux: false` to use a direct shell instead.
+
 When you're nested inside your own tmux, press the prefix twice. The status bar
 shows the right keys. From any terminal, `tack session create --tack-bug-from
 <session> -m "what went wrong"` does the same as `prefix B`. Bug reports are always
@@ -282,7 +284,7 @@ tack session edit <session> --new [project]   # create a scratch workspace and o
 - `shell` prints a `tack workspace` banner with the branch and Git status, runs
   `$SHELL` (fallback `/bin/sh`) in the worktree with `TACK_SESSION_ID`,
   `TACK_WORKSPACE_ID` and, for a PR workspace, `TACK_PR_NUMBER` set, and prints a
-  one-line summary when you exit. From the dashboard, press `T` (or `v` → `n`).
+  one-line summary when you exit. From the dashboard, press `T` (or `v` → `n`); detach to park the shell and use `T` to reattach. Set `dashboard.shellInTmux: false` to disable tmux for workspace shells.
 - `discard` refuses when an open PR was opened from the workspace. It also refuses
   when the workspace holds uncommitted or untracked changes, or local commits (past
   its fork point, or ahead of `origin/<branch>` for a PR workspace), unless you pass
@@ -545,6 +547,13 @@ personas: [
 `name` must be unique, and `description` holds the reviewer's instructions. `model`
 is optional (a key or a list) and defaults to `roles.agent`. Reviews prefer a model
 different from the author's when one is available.
+
+### Dashboard settings
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `dashboard.shellAfterEdit` | `true` | Open a workspace shell after the editor. |
+| `dashboard.shellInTmux` | `true` | Host workspace shells in Tack’s tmux server so they can be parked and reattached. |
 
 ### PR watch and PR settings
 
