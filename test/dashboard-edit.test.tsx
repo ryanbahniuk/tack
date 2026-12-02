@@ -5,10 +5,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { agentLabel, Dashboard } from "../src/cli/dashboard";
 import { collapseHome } from "../src/paths";
 import { createAgent, createSession, deleteSession } from "../src/db";
 import * as repositories from "../src/db/repositories";
+import type { SessionPrRow } from "../src/db";
 import type { TackConfig } from "../src/config/schema";
 
 test("dashboard shows the worktree and requires y/Y to edit a running agent", async () => {
@@ -129,7 +130,7 @@ test("agents picker n opens the shell picker, session projects first, and enter 
     await app.waitUntilRenderFlush();
     await press("v");
     expect(state.frame).toContain("n workspace shell");
-    expect(state.frame).toContain(" scratch ");
+    expect(state.frame).toContain(" workspace · scratch ");
     expect(state.frame).not.toContain("null:null");
     await press("n");
     expect(state.frame).toContain(`Shell in ${session.id}`);
@@ -201,4 +202,13 @@ test("a shell picker never survives its session disappearing", async () => {
     deleteSession(gone.id);
     deleteSession(other.id);
   }
+});
+
+test("manual workspace labels use the linked branch without a PR number", () => {
+  const agent = { ...createAgent({ sessionId: createSession({}).id, projectName: "app" }), kind: "manual" as const, session_pr_id: "pr_1", branch: "local" };
+  const pr = { id: "pr_1", number: 12, head_branch: "feature" } as SessionPrRow;
+  expect(agentLabel(agent, [pr])).toBe("workspace · feature");
+  expect(agentLabel(agent, [pr])).not.toContain("PR #");
+  expect(agentLabel(agent, [{ ...pr, head_branch: null }])).toBe("workspace · local");
+  expect(agentLabel({ ...agent, branch: null }, [{ ...pr, head_branch: null }])).toBe("workspace");
 });

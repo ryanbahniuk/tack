@@ -1848,10 +1848,13 @@ export function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): vo
   }
 }
 
-/** The dashboard's name for an agent row: "Agent", `scratch` / `PR #<n>` for a human
- * workspace, or `pr-fix #<n>` for a PR-watch fix agent so it's obvious which PR it's working on. */
-function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
-  if (a.kind === "manual") { const pr = prs.find(p => p.id === a.session_pr_id); return pr ? `PR #${pr.number ?? "?"}` : "scratch"; }
+export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
+  if (a.kind === "manual") {
+    const pr = prs.find(p => p.id === a.session_pr_id);
+    if (!pr) return "workspace · scratch";
+    const branch = pr.head_branch ?? a.branch;
+    return branch == null ? "workspace" : `workspace · ${branch}`;
+  }
   if (a.kind === "review") return `review:${a.persona ?? "?"}`;
   if (a.kind !== "pr_fix") return "Agent";
   const pr = prs.find((p) => p.id === a.session_pr_id);
