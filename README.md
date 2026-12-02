@@ -467,14 +467,20 @@ can fail with an unreachable host. Agents report the entries they need.
 ```ts
 agentSandbox: {
   allowedDomains: ["*.jfrog.io", "rubygems.org", "index.rubygems.org"],
-  readPaths: ["~/.rbenv"],                                  // read-only
-  writePaths: ["~/.rbenv/versions", "~/.gem", "~/.bundle"], // writable (and readable)
+  readPaths: ["~/.rbenv"],                                                  // read-only
+  writePaths: ["~/.rbenv/versions/*/lib/ruby/gems/*", "~/.gem", "~/.bundle"], // writable (and readable)
 },
 ```
 
 - Each list defaults to `[]`; `~` is expanded. A project's
   `projects[].agentSandbox` is unioned with the top-level block for that project's
   agents, so put repo-specific registries there.
+- `readPaths` and `writePaths` accept globs (`*`, `**`, `?`, `[...]`, `{a,b}`), so a
+  newly installed Ruby or Node version is picked up without editing config. Globs
+  are expanded to the matching files and directories each time an agent launches.
+  A glob that matches nothing is dropped and named in the agent's context so it can
+  report it. Entries without glob characters pass through as-is. A parent directory
+  still grants its whole subtree, so keep patterns narrow (avoid `~/**`).
 - Only worktree agents get it. The supervisor, summaries and read-only runs never do.
 - **Claude** adds the domains to `sandbox.network.allowedDomains`, `readPaths` (and
   `writePaths`) to `sandbox.filesystem.allowRead`, and `writePaths` to

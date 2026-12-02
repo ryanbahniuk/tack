@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { effectiveAgentSandbox, loadConfig } from "../src/config/load";
+import { resolveSandboxPaths } from "../src/config/sandbox-paths";
 import { ConfigSchema } from "../src/config/schema";
 import { agentSandboxSettings, ClaudeRuntime } from "../src/runtimes/claude";
 import { codexSandboxFlags, CodexRuntime } from "../src/runtimes/codex";
@@ -167,5 +168,46 @@ describe("codex worktree agent sandbox flags", () => {
   test("read-only runs ignore allowances", () => {
     const ro = { ...opts, readOnly: true };
     expect(argv(new CodexRuntime(), { ...ro, sandbox: RUBY })).toEqual(argv(new CodexRuntime(), ro));
+  });
+});
+
+describe("glob sandbox paths at agent launch", () => {
+  function versions(): string {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "tack-rbenv-")));
+    dirs.push(root);
+    for (const v of ["3.2.2/lib/ruby/gems/3.2.0", "3.3.0/lib/ruby/gems/3.3.0"]) mkdirSync(join(root, "versions", v), { recursive: true });
+    return root;
+  }
+
+  test("project and top-level blocks are unioned, then each glob expands", async () => {
+    const root = versions();
+    const config = await loadConfig(configFile(CONFIG(`agentSandbox: { writePaths: ["${root}/versions/*/lib/ruby/gems/*", "/h/.bundle"] },
+  projects: [{ name: "p", path: "/p", description: "P.", agentSandbox: { readPaths: ["${root}/versions/3.3.*"], writePaths: ["/h/.bundle", "${root}/nodenv/*"] } }],`)));
+    expect(resolveSandboxPaths(effectiveAgentSandbox(config, "p"))).toEqual({
+      sandbox: {
+        allowedDomains: [],
+        readPaths: [`${root}/versions/3.3.0`],
+        writePaths: [`${root}/versions/3.2.2/lib/ruby/gems/3.2.0`, `${root}/versions/3.3.0/lib/ruby/gems/3.3.0`, "/h/.bundle"],
+      },
+      unmatched: [`${root}/nodenv/*`],
+    });
+  });
+
+  test("a glob writePath reaches codex --add-dir and claude allowWrite as concrete paths, never the pattern", () => {
+    const root = versions();
+    const pattern = `${root}/versions/*/lib/ruby/gems/*`;
+    const { sandbox } = resolveSandboxPaths({ allowedDomains: [], readPaths: [`${root}/versions/*`], writePaths: [pattern] });
+    const gems = [`${root}/versions/3.2.2/lib/ruby/gems/3.2.0`, `${root}/versions/3.3.0/lib/ruby/gems/3.3.0`];
+
+    const codex = argv(new CodexRuntime(), { ...base, model: codexModel, sandbox });
+    expect(codexSandboxFlags(sandbox)).toEqual(gems.flatMap((g) => ["--add-dir", g]));
+    expect(codex.join(" ")).not.toContain("*");
+
+    const claude = argv(new ClaudeRuntime(), { ...base, sandbox });
+    expect(settingsArg(claude).sandbox.filesystem).toEqual({
+      allowRead: [`${root}/versions/3.2.2`, `${root}/versions/3.3.0`, ...gems],
+      allowWrite: gems,
+    });
+    expect(claude.join(" ")).not.toContain("*");
   });
 });
