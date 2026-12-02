@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
+import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import { createSession, deleteSession, getSession, setSessionReadme } from "../src/db";
 import * as repositories from "../src/db/repositories";
@@ -81,7 +82,7 @@ test("r confirms before regenerating; n cancels, y spawns the readmer", async ()
     await ui.press("r");
     await ui.press("y");
     expect(ui.spies.readmer).toHaveBeenCalledWith(ui.id);
-    expect(ui.frame()).toContain(`generating README for ${ui.id}`);
+    expect(sessionRow(ui.frame(), ui.id)).toContain("✔ generating README in the background");
   } finally { ui.cleanup(); }
 });
 
@@ -92,7 +93,7 @@ test("enter on the highlighted option selects it (j moves to Open)", async () =>
     await ui.press("j");
     await ui.press("\r");
     expect(ui.spies.open).toHaveBeenCalledWith(URL);
-    expect(ui.frame()).toContain(`opened README for ${ui.id} in browser`);
+    expect(sessionRow(ui.frame(), ui.id)).toContain("✔ opened README in browser");
   } finally { ui.cleanup(); }
 });
 
@@ -102,7 +103,7 @@ test("o opens the README url", async () => {
     await ui.press("S"); await ui.press("D");
     await ui.press("o");
     expect(ui.spies.open).toHaveBeenCalledWith(URL);
-    expect(ui.frame()).toContain(`opened README for ${ui.id} in browser`);
+    expect(sessionRow(ui.frame(), ui.id)).toContain("✔ opened README in browser");
   } finally { ui.cleanup(); }
 });
 
@@ -113,7 +114,7 @@ for (const ok of [true, false]) {
       await ui.press("S"); await ui.press("D");
       await ui.press("c");
       expect(ui.spies.copy).toHaveBeenCalledWith(URL);
-      expect(ui.frame()).toContain(ok ? `copied README link for ${ui.id}` : `no clipboard tool found · ${URL}`);
+      expect(sessionRow(ui.frame(), ui.id)).toContain(ok ? "✔ copied README link" : `✖ no clipboard tool found · ${URL}`);
     } finally { ui.cleanup(); }
   });
 }

@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
+import { sessionRow } from "./dashboard-row";
 import { createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionStatus } from "../src/db";
 import * as repositories from "../src/db/repositories";
 
@@ -34,19 +35,19 @@ test("hold sorts last and dashboard toggles it while refusing archived sessions"
     expect(frame.indexOf(active!.id)).toBeLessThan(frame.indexOf(held!.id));
     await press("h");
     expect(getSession(active!.id)?.status).toBe("on_hold");
-    expect(frame).toContain(`put ${active!.id} on hold · PR auto-fix off`);
+    expect(sessionRow(frame, active!.id)).toContain("✔ on hold · PR auto-fix off");
     expect(getSession(active!.id)?.pr_fix_enabled).toBe(0);
     await press("j");
     await press("h");
     expect(getSession(active!.id)?.status).toBe("active");
-    expect(frame).toContain(`${active!.id} off hold · PR auto-fix on`);
+    expect(sessionRow(frame, active!.id)).toContain("✔ off hold · PR auto-fix on");
     expect(getSession(active!.id)?.pr_fix_enabled).toBe(1);
     await press("z");
     await press("j");
     await press("h");
     expect(getSession(archived!.id)?.status).toBe("archived");
     expect(getSession(archived!.id)?.pr_fix_enabled).toBe(1);
-    expect(frame).toContain(`${archived!.id} is archived · a to unarchive`);
+    expect(sessionRow(frame, archived!.id)).toContain("archived · a to unarchive");
   } finally {
     app.unmount(); list.mockRestore();
     for (const id of ids) deleteSession(id);

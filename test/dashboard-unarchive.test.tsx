@@ -3,6 +3,7 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
+import { footerLines, sessionRow } from "./dashboard-row";
 import { createAgent, createSession, deleteSession, getSession, markAgentInterrupted, setAgentStatus, setSessionStatus } from "../src/db";
 import * as repositories from "../src/db/repositories";
 import * as detached from "../src/agent/detached";
@@ -49,7 +50,7 @@ for (const count of [0, 1]) {
       expect(spawn).not.toHaveBeenCalled();
       await press("a");
       await press("y");
-      expect(frame).toContain(`unarchived ${session.id} · resumed ${count} agent(s) · enter to rejoin supervisor`);
+      expect(sessionRow(frame, session.id)).toContain(`✔ unarchived · resumed ${count} agent(s) · enter to rejoin supervisor`);
       expect(spawn).toHaveBeenCalledTimes(count);
       expect(launches).toEqual([]);
       await press("o");

@@ -65,8 +65,11 @@ for (const columns of [140, 160]) {
       expect(header).toContain("0 working");
       expect(header).toContain("0 need input");
       expect(header).toContain("$0.0000 in flight");
-      const footerStart = lines.indexOf(notice);
-      expect(footerStart).toBeGreaterThan(1);
+      const statusRow = lines.findIndex(line => line.includes(notice));
+      expect(statusRow).toBe(lines.findIndex(line => line.includes("in flight")) + 1);
+      const footerStart = lines.findIndex(line => line.startsWith("s layout"));
+      expect(footerStart).toBeGreaterThan(statusRow);
+      expect(lines.slice(footerStart).join("\n")).not.toContain(notice);
       const budget = dashboardBodyHeight(40, columns, lines.slice(footerStart));
       const paneRows = lines.slice(0, footerStart - 1);
       expect(paneRows).toHaveLength(budget + 1);

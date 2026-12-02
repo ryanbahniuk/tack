@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
+import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import {
   createSession, deleteSession, getSession, getSessionPr, listSessionPrs, setSessionPrFixEnabled,
@@ -71,7 +72,7 @@ test("ticket actions refuse empty tickets, browse and cancel", async () => {
   try {
     await ui.press("t"); expect(ui.frame()).toContain(`Ticket actions · ${ui.id}`);
     expect(ui.frame()).toContain("Open this session's tickets in the browser (0)");
-    await ui.press("o"); expect(ui.frame()).toContain("has no tickets yet");
+    await ui.press("o"); expect(sessionRow(ui.frame(), ui.id)).toContain("no tickets yet");
     await ui.press("t"); await ui.press("q"); expect(ui.frame()).toContain("cancelled");
     await ui.press("t"); await ui.press("t"); expect(ui.frame()).toContain("Jira tickets");
   } finally { ui.cleanup(); }

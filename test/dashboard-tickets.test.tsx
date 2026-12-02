@@ -12,6 +12,7 @@ import {
   nextTicketStatusFilter,
   ticketEntries,
 } from "../src/cli/dashboard";
+import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import type { JiraRefreshResult } from "../src/projects/jira";
 import { createSession, deleteSession, getDb, getSession, setSessionStatus, setSessionTitle, upsertSessionJiraTicket } from "../src/db";
@@ -54,9 +55,9 @@ for (const tickets of [0, 2]) {
       input.write("t"); await Bun.sleep(30); input.write("o");
       await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
-      expect(frame).toContain(tickets
-        ? `${session.id} has 2 tickets but no Jira site is configured — add a \`jira\` block (siteUrl) to your Tack config`
-        : `${session.id} has no tickets yet`);
+      expect(sessionRow(frame, session.id)).toContain(tickets
+        ? "✖ 2 tickets but no Jira site is configured — add a `jira` block (siteUrl) to your Tack config"
+        : "no tickets yet");
     } finally {
       app.unmount();
       list.mockRestore();
@@ -184,17 +185,17 @@ test("dashboard P polls Jira now and never overlaps an in-flight poll", async ()
   try {
     (await press("t"), await press("t"));
     expect(calls).toBe(1);
-    expect(await press("P")).toContain("polling Jira…");
+    expect(await press("P")).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] polling Jira/);
     expect(calls).toBe(2);
     expect(spies[1]).toHaveBeenLastCalledWith(config, [s.id]);
-    expect(await press("P")).toContain("Jira poll already in progress…");
+    expect(await press("P")).toContain("Jira poll already in progress");
     expect(calls).toBe(2);
     finish({
       tickets: [{ key: "MISSION-7" }, { key: "MISSION-8" }] as never,
       skipped: [{ key: "MISSION-8", reason: "not found" }],
       unavailable: false,
     });
-    expect(await press("j")).toContain("Jira: refreshed 1 ticket(s) · 1 skipped (MISSION-8: not found)");
+    expect(await press("j")).toContain("✔ Jira: refreshed 1 ticket(s) · 1 skipped (MISSION-8: not found)");
   } finally {
     cleanup();
     for (const spy of spies) spy.mockRestore();
