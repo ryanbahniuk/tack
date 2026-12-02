@@ -2,13 +2,11 @@ import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
 import { isSessionOpen } from "../db";
 import { hasUnresolvedDependencies } from "../db";
 import type { TackConfig } from "../config/schema";
-import { resolveModel } from "../config/load";
 import { getSession, listSessions, listSessionPrs, setSessionPrWatchPid, setSupervisorTurnStartedAt, type SessionRow } from "../db";
-import { supervisorCwd } from "../paths";
 import { isAlive } from "../process/self";
 import { currentCodeVersion, currentConfigVersion, isCodeVersionStale } from "../process/version";
 import { isWatchablePr, spawnPrWatcher } from "../prwatch/watch";
-import { recoverSupervisorCost, superviseInteractive } from "../supervisor/supervise";
+import { recoverSupervisorCostById, superviseInteractive } from "../supervisor/supervise";
 import { tmuxAvailable, tmuxHasSession, tmuxKillSession, tmuxListSessions, tmuxRequestExit, tmuxSessionName } from "./tmux";
 
 import { RESTART_MESSAGE } from "./refresh-message";
@@ -88,7 +86,7 @@ export async function stopSupervisorProcess(session: SessionRow, config: TackCon
     if (!await waitUntilGone(() => isAlive(session.pid))) throw new Error(`Supervisor ${id} did not exit`);
   }
   if (tmuxAlive()) throw new Error(`Supervisor ${id} did not exit`);
-  if (session.supervisor_model) recoverSupervisorCost({ session, model: resolveModel(config, session.supervisor_model), cwd: supervisorCwd(id), sessionRef: session.resume_ref ?? undefined });
+  recoverSupervisorCostById(id, config);
   setSupervisorTurnStartedAt(id, null);
   return wasLive;
 }

@@ -59,6 +59,7 @@ import {
   createSupervisorSession,
   writeSupervisorPrompt,
   runSupervisorToCompletion,
+  recoverAttachedSessionCost,
 } from "../src/supervisor/supervise";
 import { describeRestart, parkRestartedSupervisor, restartAllSessions, restartSession } from "../src/session/restart";
 import { RESTART_MESSAGE, isSessionStale, refreshBlockedReason, refreshSession } from "../src/session/refresh";
@@ -1061,6 +1062,15 @@ const GO_FOLLOWUP_TEMPLATE = `<!-- Follow up with the supervisor: a course corre
 <!-- Save and close when you're done; leave this empty to abort. -->
 `;
 
+async function recoverAttachedSourceCost(): Promise<void> {
+  if (!process.env.TACK_ATTACHED_SESSION) return;
+  try {
+    recoverAttachedSessionCost(await loadConfig());
+  } catch {
+    /* best-effort */
+  }
+}
+
 const sessionCreate = defineCommand({
   meta: { name: "create", description: "Create a session: plan and coordinate agents for a problem" },
   args: {
@@ -1070,6 +1080,7 @@ const sessionCreate = defineCommand({
     background: { type: "boolean", alias: "b", description: "Run the supervisor headless & detached instead of interactively; watch it with `tack dashboard`" },
   },
   async run({ args }) {
+    await recoverAttachedSourceCost();
     const bugSourceId = args["tack-bug-from"] ?? (args["tack-bug-from-env"] ? process.env.TACK_ATTACHED_SESSION : undefined);
     if (args["tack-bug-from-env"] && !bugSourceId) throw new Error("TACK_ATTACHED_SESSION is not set");
     if (bugSourceId !== undefined) requireSession(String(bugSourceId));
@@ -1186,6 +1197,7 @@ const sessionResume = defineCommand({
     background: { type: "boolean", alias: "b", description: "Resume headless & detached instead of interactively" },
   },
   async run({ args }) {
+    await recoverAttachedSourceCost();
     const sessionId = args.session ?? (args["from-env"] ? process.env.TACK_ATTACHED_SESSION : undefined);
     if (args["from-env"] && !sessionId) throw new Error("TACK_ATTACHED_SESSION is not set");
     if (!sessionId) throw new Error("Pass a session id or --from-env");

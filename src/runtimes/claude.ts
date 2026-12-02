@@ -372,27 +372,7 @@ export class ClaudeRuntime implements Runtime {
     const slug = opts.cwd.replace(/[/.]/g, "-");
     const file = join(homedir(), ".claude", "projects", slug, `${opts.sessionRef}.jsonl`);
     if (!existsSync(file)) return null;
-    const usage: RecoveredUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    let saw = false;
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      let ev: any;
-      try {
-        ev = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const u = ev?.message?.usage;
-      if (!u) continue;
-      saw = true;
-      // Per-message usage is additive across the whole conversation (each turn is a
-      // fresh request), so we accumulate rather than keep-latest.
-      usage.input += u.input_tokens ?? 0;
-      usage.output += u.output_tokens ?? 0;
-      usage.cacheRead += u.cache_read_input_tokens ?? 0;
-      usage.cacheWrite += u.cache_creation_input_tokens ?? 0;
-    }
-    return saw ? usage : null;
+    return claudeTranscriptUsage(readFileSync(file, "utf8"));
   }
 
   private buildCmd(opts: RunOptions): string[] {
@@ -607,4 +587,37 @@ function supportsFork(bin: string): boolean {
     forkSupport.set(bin, help.status === 0 && help.stdout.includes("--fork-session"));
   }
   return forkSupport.get(bin)!;
+}
+
+/**
+ * Sums a Claude Code JSONL transcript's usage. Claude writes one line per content
+ * block of an assistant message, each repeating that message's usage, so lines are
+ * deduped by message id (or request id), keeping the last usage seen per id.
+ */
+export function claudeTranscriptUsage(text: string): RecoveredUsage | null {
+  const keyed = new Map<string, any>();
+  const unkeyed: any[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let ev: any;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const u = ev?.message?.usage;
+    if (!u) continue;
+    const key = ev.message.id ?? ev.requestId;
+    if (key) keyed.set(String(key), u);
+    else unkeyed.push(u);
+  }
+  if (!keyed.size && !unkeyed.length) return null;
+  const usage: RecoveredUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const u of [...keyed.values(), ...unkeyed]) {
+    usage.input += u.input_tokens ?? 0;
+    usage.output += u.output_tokens ?? 0;
+    usage.cacheRead += u.cache_read_input_tokens ?? 0;
+    usage.cacheWrite += u.cache_creation_input_tokens ?? 0;
+  }
+  return usage;
 }
