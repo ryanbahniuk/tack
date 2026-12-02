@@ -9,6 +9,8 @@ export interface AgentContextParts {
   agentId: string;
   projectName: string;
   sandbox?: RunOptions["sandbox"];
+  /** agentSandbox globs that matched nothing at launch and were dropped. */
+  unmatchedSandboxPatterns?: string[];
   runtime?: RuntimeKind;
   /** Defaults to `process.platform`; grok's network posture depends on it. */
   platform?: NodeJS.Platform;
@@ -111,6 +113,9 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "Shell commands run in an OS sandbox.",
     networkLine(parts.runtime, domains, parts.platform ?? process.platform),
     writes.length ? `Writable outside your worktree: ${writes.join(", ")}.` : "Only your worktree is writable.",
+    ...(parts.unmatchedSandboxPatterns?.length
+      ? [`These agentSandbox patterns matched nothing on disk: ${parts.unmatchedSandboxPatterns.join(", ")}.`]
+      : []),
     "An unreachable registry or host (DNS failure, connection refused or timeout to JFrog, rubygems, npm, PyPI, etc.)",
     "or a denied write outside the worktree (gem home, ~/.bundle, caches) is the Tack sandbox, not a VPN or outage.",
     "Do not retry in loops or try to work around the sandbox. Continue work that does not need access.",

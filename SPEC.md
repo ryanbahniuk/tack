@@ -1126,7 +1126,11 @@ supervisor never uses them to change an existing one.
   already reads the full disk, so `readPaths` are a no-op. These flags precede
   `resume` like the rest. With nothing configured, the argv is unchanged. Read
   paths expose whatever credentials they hold (e.g. `~/.bundle/config`) to agent
-  shell commands. The agent context describes the effective sandbox.
+  shell commands. The agent context describes the effective sandbox. Glob entries
+  in `readPaths` / `writePaths` are expanded with `Bun.Glob` at each agent launch
+  (`resolveSandboxPaths`, applied in `runAgent` before the context and
+  `RunOptions.sandbox`), so runtimes only see concrete paths. Unmatched globs are
+  dropped and named in the agent context. A parent path still grants its subtree.
   Grok writes these into the `tack-agent` profile (`extends = "workspace"`). It
   adds the worktree's git dirs and `writePaths` as `read_write`. Its `deny` covers
   credential paths plus Tack's home except the worktree, the context file and the

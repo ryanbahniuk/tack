@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
 import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel, roleModelKeys } from "../config/load";
+import { resolveSandboxPaths } from "../config/sandbox-paths";
 import {
   createAgent,
   getAgent,
@@ -127,12 +128,13 @@ export async function* runAgent(
   const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
   const persona = agent.kind === "review" ? resolvePersona(config, agent.persona ?? "") : undefined;
   const shared = latestSharedContext(session.id);
-  const sandbox = effectiveAgentSandbox(config, project.name);
+  const { sandbox, unmatched: unmatchedSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
   const contextFile = buildAgentContext({
     sessionId: session.id,
     agentId: agent.id,
     projectName: project.name,
     sandbox,
+    unmatchedSandboxPatterns,
     runtime: model.runtime,
     sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
     kind: agent.kind,
