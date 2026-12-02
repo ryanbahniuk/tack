@@ -428,8 +428,13 @@ stdout/stderr to the log, and yields parsed JSON lines.
    page-source exception in §8), so you chat with the supervisor directly and
    follow up with `--resume` in the same live session. Since the TUI
    owns the terminal there is no event stream to persist; cost is recovered from the
-   runtime's transcript once it exits (claude sums per-message `usage` × pricing;
-   codex reads its rollout's cumulative token count). `--background` keeps the
+   runtime's transcript whenever the attach client returns, on detach as well as
+   exit, so a parked session reports its supervisor cost so far (claude sums
+   per-message `usage` × pricing, counting each assistant message once by
+   `message.id`, falling back to `requestId`, since Claude Code repeats a message's
+   usage on every content-block line; codex reads its rollout's cumulative token
+   count). Recovered figures are cumulative and overwrite the stored ones; a
+   missing transcript leaves them untouched. `--background` keeps the
    headless, detached, streamed runner for unattended runs.
    When tmux is available, the interactive TUI runs in `tack-<sessionId>` on
    Tack's private server (`tmux -L tack`). `prefix d` detaches with the live state
@@ -437,7 +442,10 @@ stdout/stderr to the log, and yields parsed JSON lines.
    runs `detach-client -E` with the shell-quoted Tack self command followed by
    `session create`. This replaces the attach client with a normal create child,
    preserving its full lifecycle (DB row, tmux session, cost recovery, outcome
-   report) while the original supervisor stays parked. After the new session
+   report) while the original supervisor stays parked. Because the source session
+   is parked without its attach client returning, `session create` and
+   `session resume` first recover the cost of the session named by
+   `TACK_ATTACHED_SESSION` (best-effort). After the new session
    detaches or exits, control returns to the original caller; reporting the old
    session as detached is expected. The binding is refreshed on create and attach,
    and the status hint doubles the prefix for all shortcuts when nested inside

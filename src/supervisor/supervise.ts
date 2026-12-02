@@ -226,7 +226,7 @@ export function permissionResolvedHookArgs(sessionId: string): string[] {
  * `tack-supervisor` MCP tools, the supervisor context, and read access to the
  * projects. The runtime owns the terminal, so unlike `supervise` there is no event
  * stream to persist; instead we pre-persist the resume handle up front and recover
- * the session's cost from the runtime's transcript once the TUI exits.
+ * the session's cost from the runtime's transcript whenever the attach client returns.
  *
  * `resume` continues an existing session's conversation (its stored `resume_ref`);
  * a fresh run pre-assigns a claude session id so its resume handle and transcript
@@ -236,8 +236,8 @@ export function permissionResolvedHookArgs(sessionId: string): string[] {
  * session so it can be left parked and reattached (see ./tmux and `attachSupervisor`).
  * The returned `detached` flag says which way the client exited: `true` means the
  * user detached and the supervisor is still running (still on its prompt), `false`
- * means the TUI genuinely exited. Cost is recovered from the transcript only on a
- * real exit — a detach leaves the session live to accrue more.
+ * means the TUI genuinely exited. Cost is recovered from the transcript either way,
+ * so a parked session reports its cost so far; later recoveries overwrite it.
  */
 export async function superviseInteractive(opts: {
   session: SessionRow;
@@ -369,7 +369,7 @@ export async function superviseInteractive(opts: {
   // the session's survival is the discriminator — detach leaves it alive, quitting
   // tears it down. Non-tmux runs can only truly exit.
   const detached = useTmux && tmuxHasSession(tmuxName);
-  if (!detached) recoverSupervisorCost({ session, model, cwd, sessionRef });
+  recoverSupervisorCost({ session, model, cwd, sessionRef });
 
   return { code, detached };
 }
@@ -380,8 +380,8 @@ export async function superviseInteractive(opts: {
  * approval). Returns `alive: false` when there's no live tmux session to attach to
  * (it exited, tmux isn't installed, or this session never ran interactively) so the
  * caller can point the user at `--resume` instead. As with the initial launch,
- * `detached` distinguishes leaving again from a real exit, and cost is recovered
- * only on a real exit.
+ * `detached` distinguishes leaving again from a real exit; cost is recovered on
+ * either.
  */
 export async function attachSupervisor(
   sessionId: string,
@@ -406,21 +406,44 @@ export async function attachSupervisor(
   const code = await proc.exited;
 
   const detached = tmuxHasSession(name);
-  if (!detached) {
-    const session = getSession(sessionId);
-    if (session?.supervisor_model) {
-      const model = resolveModel(config, session.supervisor_model);
-      const cwd = supervisorCwd(sessionId);
-      recoverSupervisorCost({ session, model, cwd, sessionRef: session.resume_ref ?? undefined });
-    }
-  }
+  recoverSupervisorCostById(sessionId, config);
   return { code, detached, alive: true };
 }
 
 /**
- * Recover cost from the runtime's transcript once an interactive TUI has exited and
- * persist it. For codex, whose id we couldn't pre-assign, recovery falls back to the
- * newest rollout under this cwd's sessions tree.
+ * Recover cost for a session by id, if it has an interactive supervisor. Used when
+ * the human leaves a supervisor (detach, exit, or a prefix N / B / R hand-off).
+ */
+export function recoverSupervisorCostById(sessionId: string, config: TackConfig): void {
+  const session = getSession(sessionId);
+  if (!session?.supervisor_model) return;
+  recoverSupervisorCost({
+    session,
+    model: resolveModel(config, session.supervisor_model),
+    cwd: supervisorCwd(sessionId),
+    sessionRef: session.resume_ref ?? undefined,
+  });
+}
+
+/**
+ * Prefix N / B / R hand off from an attached supervisor to a nested `tack session`
+ * command, leaving the source session parked; recover its cost first. Best-effort.
+ */
+export function recoverAttachedSessionCost(config: TackConfig, env: NodeJS.ProcessEnv = process.env): void {
+  const id = env.TACK_ATTACHED_SESSION;
+  if (!id) return;
+  try {
+    recoverSupervisorCostById(id, config);
+  } catch {
+    /* best-effort: never block the nested command */
+  }
+}
+
+/**
+ * Recover cost from the runtime's interactive transcript and persist it. The
+ * figures are cumulative, so they overwrite rather than add to stored values. For
+ * codex, whose id we couldn't pre-assign, recovery falls back to the newest rollout
+ * under this cwd's sessions tree.
  */
 export function recoverSupervisorCost(opts: {
   session: SessionRow;
