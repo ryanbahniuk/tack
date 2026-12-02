@@ -1129,8 +1129,15 @@ supervisor never uses them to change an existing one.
   shell commands. The agent context describes the effective sandbox. Glob entries
   in `readPaths` / `writePaths` are expanded with `Bun.Glob` at each agent launch
   (`resolveSandboxPaths`, applied in `runAgent` before the context and
-  `RunOptions.sandbox`), so runtimes only see concrete paths. Unmatched globs are
-  dropped and named in the agent context. A parent path still grants its subtree.
+  `RunOptions.sandbox`), so runtimes only see concrete paths. A pattern whose
+  segments from its first `**` on are only `**` / `*` resolves, without a walk, to
+  what precedes that `**`: the literal directory itself, or the directories its
+  glob prefix matches. Since a parent path grants its subtree, each list then drops
+  entries equal to or under another (by path segment), keeping config order. A
+  glob that still walks and matches more than `MAX_GLOB_MATCHES` (256) paths after
+  that collapse stops scanning and grants nothing (`tooBroad`), so one broad pattern
+  can't overflow the runtime argv (`E2BIG`). Unmatched and too-broad globs are
+  dropped and named in the agent context.
   Grok writes these into the `tack-agent` profile (`extends = "workspace"`). It
   adds the worktree's git dirs and `writePaths` as `read_write`. Its `deny` covers
   credential paths plus Tack's home except the worktree, the context file and the

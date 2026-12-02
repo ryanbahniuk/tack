@@ -478,9 +478,12 @@ agentSandbox: {
 - `readPaths` and `writePaths` accept globs (`*`, `**`, `?`, `[...]`, `{a,b}`), so a
   newly installed Ruby or Node version is picked up without editing config. Globs
   are expanded to the matching files and directories each time an agent launches.
-  A glob that matches nothing is dropped and named in the agent's context so it can
-  report it. Entries without glob characters pass through as-is. A parent directory
-  still grants its whole subtree, so keep patterns narrow (avoid `~/**`).
+  A trailing `**` or `**/*` grants the directory before it (`~/.rbenv/**/*` grants
+  `~/.rbenv`) without walking the tree, since a directory grants its whole subtree.
+  Entries already covered by a parent entry in the same list are dropped. A glob
+  that matches nothing, or more than 256 paths, is not granted and is named in the
+  agent's context so it can report it; use a directory entry instead of a broad
+  glob. Entries without glob characters pass through as-is.
 - Only worktree agents get it. The supervisor, summaries and read-only runs never do.
 - **Claude** adds the domains to `sandbox.network.allowedDomains`, `readPaths` (and
   `writePaths`) to `sandbox.filesystem.allowRead`, and `writePaths` to

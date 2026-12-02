@@ -281,6 +281,15 @@ describe("grok run", () => {
     expect(events.at(-1)).toEqual({ type: "done", ok: false, summary: undefined });
   });
 
+  test("a spawn failure is the last error persisted, not masked by \"no recognizable output\"", async () => {
+    const cwd = tmp();
+    const events = await collect({ bin: join(cwd, "missing-grok"), cwd });
+    const errors = events.filter((e) => e.type === "error").map((e) => (e as any).message);
+    expect(errors.length).toBe(1);
+    expect(errors[0]).toMatch(/ENOENT/);
+    expect(events.at(-1)).toMatchObject({ type: "done", ok: false });
+  });
+
   test("an error result event fails the run even with a zero exit", async () => {
     const events = await collect(fakeGrok(nd({ type: "result", is_error: true, result: "rate limited" })));
     expect(events).toContainEqual({ type: "error", message: "rate limited" });

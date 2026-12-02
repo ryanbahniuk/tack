@@ -11,6 +11,8 @@ export interface AgentContextParts {
   sandbox?: RunOptions["sandbox"];
   /** agentSandbox globs that matched nothing at launch and were dropped. */
   unmatchedSandboxPatterns?: string[];
+  /** agentSandbox globs that matched too many paths at launch and were not granted. */
+  tooBroadSandboxPatterns?: string[];
   runtime?: RuntimeKind;
   /** Defaults to `process.platform`; grok's network posture depends on it. */
   platform?: NodeJS.Platform;
@@ -115,6 +117,9 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     writes.length ? `Writable outside your worktree: ${writes.join(", ")}.` : "Only your worktree is writable.",
     ...(parts.unmatchedSandboxPatterns?.length
       ? [`These agentSandbox patterns matched nothing on disk: ${parts.unmatchedSandboxPatterns.join(", ")}.`]
+      : []),
+    ...(parts.tooBroadSandboxPatterns?.length
+      ? [`These agentSandbox patterns matched too many paths and were not granted: ${parts.tooBroadSandboxPatterns.join(", ")}. Use a directory entry instead, since a directory grants its whole subtree.`]
       : []),
     "An unreachable registry or host (DNS failure, connection refused or timeout to JFrog, rubygems, npm, PyPI, etc.)",
     "or a denied write outside the worktree (gem home, ~/.bundle, caches) is the Tack sandbox, not a VPN or outage.",
