@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -46,6 +46,56 @@ test("read_config redacts MCP server env and reports effective values and the de
   expect(view.denylisted).toContain("projects.<name>.boot");
   // Authored, not parsed: defaults the user never wrote aren't reported as authored.
   expect(view.authored.prWatch).toEqual({});
+});
+
+test("read_config reports the resolved agentSandbox, redundant entries and Claude Code read denies, per project only where set", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "tack-config-tools-policy-")));
+  dirs.push(root);
+  mkdirSync(join(root, "managed"), { recursive: true });
+  writeFileSync(join(root, "managed", "managed-settings.json"), JSON.stringify({
+    env: { API_KEY: "managed-s3cret" },
+    permissions: { deny: ["Read(//**/*.pem)", "Bash(rm:*)"] },
+  }));
+  const path = configFile(`export default {
+  models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
+  roles: { supervisor: "a", agent: "a", summary: "a" },
+  agentSandbox: {
+    allowedDomains: ["rubygems.org"],
+    readPaths: ["/h/.rbenv/versions/3.4.10/lib/ruby/3.4.0/rubygems/ssl_certs", "/h/.config/gcloud"],
+    writePaths: ["/h/.rbenv", "/h/.bundle"],
+  },
+  projects: [
+    { name: "plain", path: "/p", description: "P." },
+    { name: "ruby", path: "/r", description: "R.", agentSandbox: { readPaths: ["/h/.config/gcloud/creds"], writePaths: ["/h/.gem"] } },
+  ],
+};
+`);
+  const view = await readConfigView(path, { claudePolicy: { managedDir: join(root, "managed"), home: join(root, "home") } });
+  const sandbox = (view.effective as { agentSandbox: Record<string, unknown> }).agentSandbox;
+  expect(sandbox).toEqual({
+    readable: ["/h/.config/gcloud", "/h/.rbenv", "/h/.bundle"],
+    writable: ["/h/.rbenv", "/h/.bundle"],
+    allowedDomains: ["rubygems.org"],
+    redundant: [{ entry: "/h/.rbenv/versions/3.4.10/lib/ruby/3.4.0/rubygems/ssl_certs", coveredBy: "/h/.rbenv" }],
+    claudeReadDenies: [{ pattern: "/**/*.pem", source: join(root, "managed", "managed-settings.json") }],
+    projects: {
+      ruby: {
+        readable: ["/h/.config/gcloud", "/h/.rbenv", "/h/.bundle", "/h/.gem"],
+        writable: ["/h/.rbenv", "/h/.bundle", "/h/.gem"],
+        allowedDomains: ["rubygems.org"],
+        redundant: [
+          { entry: "/h/.rbenv/versions/3.4.10/lib/ruby/3.4.0/rubygems/ssl_certs", coveredBy: "/h/.rbenv" },
+          { entry: "/h/.config/gcloud/creds", coveredBy: "/h/.config/gcloud" },
+        ],
+      },
+    },
+  });
+  expect(JSON.stringify(view)).not.toContain("managed-s3cret");
+});
+
+test("read_config keeps its load error and reports no agentSandbox when the config doesn't load", async () => {
+  const view = await readConfigView(configFile("export default { models: 42 };\n"));
+  expect(view.effective).toEqual({ error: expect.stringContaining("The config doesn't load") });
 });
 
 test("update_config writes only on accept, after showing the diff", async () => {

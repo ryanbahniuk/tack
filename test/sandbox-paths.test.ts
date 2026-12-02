@@ -43,7 +43,7 @@ describe("resolveSandboxPaths", () => {
     const files = Array.from({ length: MAX_GLOB_MATCHES * 2 }, (_, i) => `.rbenv/versions/3.3.0/lib/f${i}.rb`);
     const root = tree(files);
     for (const pattern of [`${root}/.rbenv/**/*`, `${root}/.rbenv/**`, `${root}/.rbenv/**/**`]) {
-      expect(resolveSandboxPaths(writes(pattern))).toEqual({ sandbox: writes(`${root}/.rbenv`), unmatched: [], tooBroad: [] });
+      expect(resolveSandboxPaths(writes(pattern))).toEqual({ sandbox: writes(`${root}/.rbenv`), unmatched: [], tooBroad: [], redundant: [] });
     }
   });
 
@@ -68,11 +68,52 @@ describe("resolveSandboxPaths", () => {
     const root = tree(["a/b/c/", "a/bc/", "a/b/d/"]);
     const { sandbox } = resolveSandboxPaths({
       allowedDomains: [],
-      readPaths: [`${root}/a/b/c`],
+      readPaths: [`${root}/a/b/c`, `${root}/a/bcd`],
       writePaths: [`${root}/a/b/c`, `${root}/a/bc`, `${root}/a/b/`, `${root}/a/b/*`, `${root}/a/b`],
     });
-    expect(sandbox?.readPaths).toEqual([`${root}/a/b/c`]);
+    expect(sandbox?.readPaths).toEqual([`${root}/a/bcd`]);
     expect(sandbox?.writePaths).toEqual([`${root}/a/bc`, `${root}/a/b/`]);
+  });
+
+  test("a readPaths entry nested under another readPaths entry is reported as redundant with its covering entry", () => {
+    const sandbox = {
+      allowedDomains: [],
+      readPaths: ["/h/.rbenv", "/h/.rbenv/versions/3.4.10/lib/ruby/3.4.0/rubygems/ssl_certs", "/h/.rbenv"],
+      writePaths: [],
+    };
+    const r = resolveSandboxPaths(sandbox);
+    expect(r.sandbox?.readPaths).toEqual(["/h/.rbenv"]);
+    expect(r.redundant).toEqual([{ entry: "/h/.rbenv/versions/3.4.10/lib/ruby/3.4.0/rubygems/ssl_certs", coveredBy: "/h/.rbenv" }]);
+  });
+
+  test("a writePaths entry nested under another writePaths entry is reported as redundant", () => {
+    const r = resolveSandboxPaths(writes("/h/.bundle/cache", "/h/.bundle"));
+    expect(r.sandbox?.writePaths).toEqual(["/h/.bundle"]);
+    expect(r.redundant).toEqual([{ entry: "/h/.bundle/cache", coveredBy: "/h/.bundle" }]);
+  });
+
+  test("readPaths at or under a writePaths entry are pruned and reported, since writable paths are readable", () => {
+    const r = resolveSandboxPaths({
+      allowedDomains: [],
+      readPaths: ["/h/.rbenv/versions/3.4.10/ssl_certs", "/h/.bundle", "/h/.config/gcloud"],
+      writePaths: ["/h/.rbenv", "/h/.bundle/"],
+    });
+    expect(r.sandbox).toEqual({ allowedDomains: [], readPaths: ["/h/.config/gcloud"], writePaths: ["/h/.rbenv", "/h/.bundle/"] });
+    expect(r.redundant).toEqual([
+      { entry: "/h/.rbenv/versions/3.4.10/ssl_certs", coveredBy: "/h/.rbenv" },
+      { entry: "/h/.bundle", coveredBy: "/h/.bundle/" },
+    ]);
+  });
+
+  test("a writePaths entry under a readPaths entry stays, since read access doesn't grant writes", () => {
+    const r = resolveSandboxPaths({ allowedDomains: [], readPaths: ["/h/.rbenv"], writePaths: ["/h/.rbenv/versions/3.3.0/gems"] });
+    expect(r.sandbox).toEqual({ allowedDomains: [], readPaths: ["/h/.rbenv"], writePaths: ["/h/.rbenv/versions/3.3.0/gems"] });
+    expect(r.redundant).toEqual([]);
+  });
+
+  test("plain duplicates and overlapping glob matches are de-duplicated without being reported as redundant", () => {
+    const root = tree(["v/1/", "v/2/"]);
+    expect(resolveSandboxPaths(writes(`${root}/v/2`, `${root}/v/*`, `${root}/v/2/`)).redundant).toEqual([]);
   });
 
   test("a walking glob over MAX_GLOB_MATCHES (counted after collapsing its own nested matches) grants nothing and is reported as too broad", () => {
@@ -100,7 +141,7 @@ describe("resolveSandboxPaths", () => {
 
   test("literal entries pass through unchanged even when missing", () => {
     const sandbox = { allowedDomains: ["*.jfrog.io"], readPaths: ["/does/not/exist", "rel/path"], writePaths: ["/nope"] };
-    expect(resolveSandboxPaths(sandbox)).toEqual({ sandbox, unmatched: [], tooBroad: [] });
+    expect(resolveSandboxPaths(sandbox)).toEqual({ sandbox, unmatched: [], tooBroad: [], redundant: [] });
   });
 
   test("an unmatched glob is dropped, never passed literally, and reported once", () => {
@@ -115,8 +156,8 @@ describe("resolveSandboxPaths", () => {
   });
 
   test("all globs unmatched with no other allowances yields no sandbox, keeping the default argv", () => {
-    expect(resolveSandboxPaths(writes("/definitely/not/here/*"))).toEqual({ sandbox: undefined, unmatched: ["/definitely/not/here/*"], tooBroad: [] });
-    expect(resolveSandboxPaths(undefined)).toEqual({ sandbox: undefined, unmatched: [], tooBroad: [] });
+    expect(resolveSandboxPaths(writes("/definitely/not/here/*"))).toEqual({ sandbox: undefined, unmatched: ["/definitely/not/here/*"], tooBroad: [], redundant: [] });
+    expect(resolveSandboxPaths(undefined)).toEqual({ sandbox: undefined, unmatched: [], tooBroad: [], redundant: [] });
   });
 
   test("a static prefix that is a file yields zero matches, not an error", () => {

@@ -1,9 +1,24 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { loadConfig } from "../config/load";
+import { claudeReadDenies, type ClaudePolicyOptions } from "../config/claude-policy";
+import { effectiveAgentSandbox, loadConfig } from "../config/load";
+import { resolveSandboxPaths } from "../config/sandbox-paths";
+import type { AgentSandbox } from "../config/schema";
 import { CONFIG_DENYLIST, commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConfig, type ConfigChange } from "../config/mutate";
 import { CONFIG_PATH } from "../paths";
 
-export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?: boolean } = {}) {
+/** What agents actually get after glob expansion and pruning; `readable` includes `writable`. */
+function resolvedAgentSandbox(sandbox: AgentSandbox | undefined) {
+  const { sandbox: resolved, redundant } = resolveSandboxPaths(sandbox);
+  const writable = resolved?.writePaths ?? [];
+  return {
+    readable: [...new Set([...(resolved?.readPaths ?? []), ...writable])],
+    writable,
+    allowedDomains: resolved?.allowedDomains ?? [],
+    redundant,
+  };
+}
+
+export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?: boolean; claudePolicy?: ClaudePolicyOptions } = {}) {
   const authored = redactConfig(await readAuthoredConfig(configPath));
   let effective: Record<string, unknown>;
   try {
@@ -11,6 +26,12 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
     effective = {
       prWatch: c.prWatch, baseCache: c.baseCache, agentReuse: c.agentReuse, dashboard: c.dashboard,
       autoOpenPrs: c.autoOpenPrs, autoLinkPrs: c.autoLinkPrs, draftPrs: c.draftPrs, roles: c.roles,
+      agentSandbox: {
+        ...resolvedAgentSandbox(c.agentSandbox),
+        claudeReadDenies: claudeReadDenies(opts.claudePolicy),
+        projects: Object.fromEntries(c.projects.filter((p) => p.agentSandbox)
+          .map((p) => [p.name, resolvedAgentSandbox(effectiveAgentSandbox(c, p.name))])),
+      },
     };
   } catch (err) {
     effective = { error: `The config doesn't load: ${(err as Error).message}` };
