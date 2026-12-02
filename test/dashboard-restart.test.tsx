@@ -3,6 +3,7 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
+import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import { createAgent, createSession, deleteSession, getDb, getSession, setAgentPid, setAgentStatus, setSessionStatus } from "../src/db";
 import * as repositories from "../src/db/repositories";
@@ -63,8 +64,8 @@ for (const [plan, park] of [[false, { parked: true }], [true, { parked: true }],
       expect(run).toHaveBeenCalledWith(session.id, config);
       expect(parkSpy).toHaveBeenCalledWith(session.id, config);
       expect(ui.launches).toEqual([]);
-      const summary = `${session.id}: ${reconnect.describeRestart(result)}`;
-      expect(ui.frame()).toContain(park.parked ? `${summary} · parked in tmux · enter to attach` : `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
+      const summary = reconnect.describeRestart(result);
+      expect(sessionRow(ui.frame(), session.id)).toContain(park.parked ? `${summary} · parked in tmux · enter to attach` : `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
     } finally {
       ui.app.unmount();
       ui.restore();
@@ -84,7 +85,7 @@ test("dashboard w refuses archived sessions", async () => {
   const ui = await mount(config);
   try {
     await ui.press("S"); await ui.press("r");
-    expect(ui.frame()).toContain(`${session.id} is archived`);
+    expect(sessionRow(ui.frame(), session.id)).toContain("archived · a to unarchive");
     expect(ui.frame()).not.toContain("Restart ");
     expect(run).not.toHaveBeenCalled();
   } finally {

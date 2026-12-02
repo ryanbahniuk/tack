@@ -60,6 +60,7 @@ import { loadConfig } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { readInsights, RANGES, type InsightRange } from "./stats";
 import { Insights, insightChartWidth } from "./insights";
+import { SPINNER_FRAMES, clearExpired, clearStatus, hasBusyStatus, renderStatus, setStatus, statusExpired, statusLabel, type RowStatus, type StatusKind } from "./dashboard-status";
 
 const DIVIDER_WIDTH = 3;
 
@@ -281,7 +282,7 @@ type Confirm =
 
 const KEY_HINT = "s layout · [/] range · j/k move · enter/o open · v agents/output · T shell · S session actions · p PR actions · t ticket actions · c new · O ops · h hold/unhold · a archive/unarchive · d delete · C config · z archived · q quit";
 
-/** Render the same wrapped rows we count, including wide characters in notices.
+/** Render the same wrapped rows we count, including wide characters in confirm prompts.
  * Explicit rows avoid a mismatch between footer wrapping and the body budget. */
 export function wrapFooter(line: string, columns: number): string[] {
   const width = Math.max(1, columns);
@@ -362,7 +363,7 @@ const TITLE_INDENT = "    ";
 /** One session's line units: its summary row, plus title/agent/PR/ticket detail
  * when selected. Rendering is windowed, so only visible sessions (and the
  * cursor's expanded block) ever pay for building these. */
-function sessionRowLines(v: View, selected: boolean, frame: number, config: TackConfig | null, width: number) {
+function sessionRowLines(v: View, selected: boolean, frame: number, config: TackConfig | null, width: number, status?: RowStatus) {
   const titleLines = selected ? wrapTitle(v.session.title ?? "", width - TITLE_INDENT.length) : [];
   return flattenSessionLines(
     <Box key={v.session.id} flexDirection="column">
@@ -375,6 +376,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
         <Text color="green">{usd(v.cost)}</Text>
         {v.needsInput ? <Text color="yellow"> ◆ needs input</Text> : null}
         {v.working ? <Text color="cyan"> {SPINNER_FRAMES[frame]} working {turnElapsed(v.session.supervisor_turn_started_at!)}</Text> : null}
+        {status ? <Text color={renderStatus(status, frame).color}> {statusLabel(status, frame)}</Text> : null}
         {v.prs.some(prHasConflicts) ? <Text color="red"> ⚠ conflicts</Text> : null}
         {!selected ? <Text dimColor> {oneLine(v.session.title ?? "", Number.MAX_SAFE_INTEGER)}</Text> : null}
         {v.boots.length > 0 ? <Text color="green"> booted: {v.boots.join(", ")}</Text> : null}
@@ -534,12 +536,6 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [rows, setRows] = useState<View[]>(() => snapshot(false));
   const [frame, setFrame] = useState(0);
   const workingCount = rows.filter((v) => v.working).length;
-  // Animate only while supervisors are working; idle boards don't repaint.
-  useEffect(() => {
-    if (!workingCount) return;
-    const timer = setInterval(() => setFrame((f) => (f + 1) % SPINNER_FRAMES.length), 120);
-    return () => clearInterval(timer);
-  }, [workingCount]);
   // Selection is pinned to a session *id*, not a row index, so re-sorting (sessions
   // float as they start needing input) and deletions never move the highlight onto
   // the wrong session under the human's cursor.
@@ -574,9 +570,21 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [bootBusy, setBootBusy] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [sessionRefreshing, setSessionRefreshing] = useState(false);
-  const [notice, setNotice] = useState(initialNotice);
+  const [sessionStatus, setSessionStatus] = useState<ReadonlyMap<string, RowStatus>>(() => new Map());
+  const [globalStatus, setGlobalStatus] = useState<RowStatus | null>(() => initialNotice ? { kind: "info", text: initialNotice, at: Date.now() } : null);
+  const setRowStatus = (id: string, kind: StatusKind, text: string) => setSessionStatus((m) => setStatus(m, id, { kind, text, at: Date.now() }));
+  const clearRowStatus = (id: string) => setSessionStatus((m) => clearStatus(m, id));
+  const setGlobal = (kind: StatusKind, text: string) => setGlobalStatus({ kind, text, at: Date.now() });
   const [ghMissing, setGhMissing] = useState(false);
   const [jiraUnavailable, setJiraUnavailable] = useState(false);
+
+  const animating = workingCount > 0 || hasBusyStatus(sessionStatus, globalStatus);
+  // Animate only while something is in progress; idle boards don't repaint.
+  useEffect(() => {
+    if (!animating) return;
+    const timer = setInterval(() => setFrame((f) => (f + 1) % SPINNER_FRAMES.length), 120);
+    return () => clearInterval(timer);
+  }, [animating]);
 
   const cursor = Math.max(0, rows.findIndex((r) => r.session.id === cursorId));
   const selected = rows[cursor] as View | undefined;
@@ -617,6 +625,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         sigRef.current = sig;
         setRows(next);
       }
+      const now = Date.now();
+      setSessionStatus((m) => clearExpired(m, now));
+      setGlobalStatus((g) => (g && statusExpired(g, now) ? null : g));
     };
     tick();
     const t = setInterval(tick, 1000);
@@ -682,22 +693,22 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const refreshingJira = useRef(false);
   /** One Jira poll, shared by the 2-minute tick and the on-demand `P` so both sit
    * behind the same `refreshingJira` guard and can never overlap. The background
-   * tick stays silent; on demand it reports progress/results in the notice line and
+   * tick stays silent; on demand it reports progress/results in the global status and
    * re-snapshots so new statuses show immediately instead of on the next 1s poll. */
   const pollJira = (cfg: TackConfig, ids: string[], onDemand: boolean) => {
     if (refreshingJira.current) {
-      if (onDemand) setNotice("Jira poll already in progress…");
+      if (onDemand) setGlobal("info", "Jira poll already in progress");
       return;
     }
     refreshingJira.current = true;
-    if (onDemand) setNotice("polling Jira…");
+    if (onDemand) setGlobal("busy", "polling Jira");
     refreshSessionJiraTickets(cfg, ids)
       .then((res) => {
         setJiraUnavailable(Boolean(cfg.jira) && res.unavailable);
-        if (onDemand) setNotice(describeJiraPoll(cfg, res));
+        if (onDemand) setGlobal(res.unavailable ? "error" : "ok", describeJiraPoll(cfg, res));
       })
       .catch((err) => {
-        if (onDemand) setNotice(`Jira poll failed: ${(err as Error).message}`);
+        if (onDemand) setGlobal("error", `Jira poll failed: ${(err as Error).message}`);
       })
       .finally(() => {
         refreshingJira.current = false;
@@ -705,7 +716,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       });
   };
   const startJiraPoll = () => {
-    if (!config) return setNotice("config is unavailable");
+    if (!config) return setGlobal("error", "config is unavailable");
     pollJira(config, rows.map((v) => v.session.id), true);
   };
   useEffect(() => {
@@ -724,78 +735,81 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const runBootWorker = (session: string, action: "boot" | "unboot", agents: Record<string, string> = {}, projects?: string[], steal = false) => {
     if (!config || bootBusy) return;
     setBootBusy(true);
-    setNotice(`${action === "boot" ? "booting" : "unbooting"} ${session}…`);
+    setRowStatus(session, "busy", action === "boot" ? "booting" : "unbooting");
     const worker = new Worker(new URL("../boot/worker.ts", import.meta.url));
     worker.onmessage = (event: MessageEvent<{ progress?: string; error?: string; results?: import("../boot").BootOutcome[] }>) => {
-      if (event.data.progress) { setNotice(event.data.progress); return; }
+      if (event.data.progress) { setRowStatus(session, "busy", event.data.progress); return; }
       worker.terminate(); setBootBusy(false); refresh();
-      if (event.data.error) { setNotice(`${action} failed: ${event.data.error}`); return; }
+      if (event.data.error) { setRowStatus(session, "error", `${action} failed: ${event.data.error}`); return; }
       const results = event.data.results ?? [];
       const locked = results.filter(r => r.status === "locked");
-      setNotice(results.map(r => `${r.project}: ${r.status}${r.error ? `: ${r.error}` : ""}`).join(" · ") || "no configured worktrees");
+      const failed = results.some(r => r.error || r.status === "locked" || r.status === "failed");
+      setRowStatus(session, results.length ? (failed ? "error" : "ok") : "info", results.map(r => `${r.project}: ${r.status}${r.error ? `: ${r.error}` : ""}`).join(" · ") || "no configured worktrees");
       if (locked.length) setConfirm({ action: "steal", id: session, projects: locked.map(r => r.project), holders: locked.map(r => r.holder ?? "unknown"), agents });
     };
-    worker.onerror = event => { worker.terminate(); setBootBusy(false); setNotice(`${action} failed: ${event.message}`); };
+    worker.onerror = event => { worker.terminate(); setBootBusy(false); setRowStatus(session, "error", `${action} failed: ${event.message}`); };
     worker.postMessage({ config, session, action, agents, projects, steal });
   };
 
-  /** Run one `p` menu action on all of a session's PRs or on one of them. Notices
-   * name the target: the session for "all", `#N` for a single PR. */
+  /** Run one `p` menu action on all of a session's PRs or on one of them. Statuses
+   * land on the session's row and name `#N` when the target is a single PR. */
   const runPrAction = (view: View, target: "all" | string, action: PrAction) => {
     const id = view.session.id;
     const pr = target === "all" ? null : view.prs.find((p) => p.id === target);
-    if (target !== "all" && !pr) return setNotice("that PR is no longer in this session");
-    const label = pr ? `#${pr.number ?? "?"}` : id;
+    const row = (kind: StatusKind, text: string) => setRowStatus(id, kind, text);
+    if (target !== "all" && !pr) return row("info", "that PR is no longer in this session");
+    const label = pr ? `#${pr.number ?? "?"}` : "all PRs";
     switch (action) {
       case "s": {
-        if (!pr) return setNotice("pick a single PR to squash");
-        if (pr.state !== "open" && pr.state !== "draft") return setNotice(`${label} is not open`);
-        if (!pr.head_branch) return setNotice(`${label} has no head branch`);
+        if (!pr) return row("info", "pick a single PR to squash");
+        if (pr.state !== "open" && pr.state !== "draft") return row("info", `${label} is not open`);
+        if (!pr.head_branch) return row("error", `${label} has no head branch`);
         const project = config?.projects.find(p => p.name === pr.project_name);
-        if (!project) return setNotice(`project for ${label} is not configured`);
-        if (prFixBusy(pr.id)) return setNotice(`a PR fix is running on ${label} · try again when it finishes`);
+        if (!project) return row("error", `project for ${label} is not configured`);
+        if (prFixBusy(pr.id)) return row("info", `a PR fix is running on ${label} · try again when it finishes`);
         const base = pr.base_branch || remoteDefaultBranch(project.path)?.replace(/^origin\//, "");
-        if (!base) return setNotice(`cannot determine the base branch for ${label}`);
+        if (!base) return row("error", `cannot determine the base branch for ${label}`);
         return setConfirm({ action: "squash", sessionId: id, prId: pr.id, label, base });
       }
       case "o": {
         const urls = pr ? [pr.url] : view.prs.map((p) => p.url);
         for (const url of urls) openUrl(url);
-        return setNotice(pr ? `opened ${label} in browser` : `opened ${urls.length} PR${urls.length === 1 ? "" : "s"} in browser`);
+        return row("ok", pr ? `opened ${label} in browser` : `opened ${urls.length} PR${urls.length === 1 ? "" : "s"} in browser`);
       }
       case "c":
-        if (!pr) return setNotice("pick a single PR to copy its link");
-        void copyToClipboard(pr.url).then((ok) => setNotice(ok ? `copied link for ${label}` : `no clipboard tool found · ${pr.url}`));
+        if (!pr) return row("info", "pick a single PR to copy its link");
+        void copyToClipboard(pr.url).then((ok) => ok ? row("ok", `copied link for ${label}`) : row("error", `no clipboard tool found · ${pr.url}`));
         return;
       case "p":
-        if (!config) return setNotice("config is unavailable");
-        setNotice(`polling PRs for ${label}…`);
+        if (!config) return setGlobal("error", "config is unavailable");
+        row("busy", `polling PRs ${label}`);
         void triggerPrWatch(id, config, undefined, { prId: pr?.id }).then((result) => {
           switch (result.kind) {
-            case "disabled": setNotice("PR watch is disabled"); break;
-            case "inactive": setNotice(`${id} is not active`); break;
-            case "no-open-prs": setNotice(pr ? `${label} is not open (status refreshed)` : `${id} has no open PRs (statuses refreshed)`); break;
-            case "signalled":
-            case "started": setNotice(`polling PRs for ${label} · ${result.kind} watcher pid ${result.pid}`); break;
+            case "disabled": row("info", "PR watch is disabled"); break;
+            case "inactive": row("info", "session is not active · PR poll skipped"); break;
+            case "no-open-prs": row("info", pr ? `${label} is not open · status refreshed` : "no open PRs · statuses refreshed"); break;
+            case "signalled": row("ok", `PR poll queued ${label}`); break;
+            case "started": row("ok", `PR watcher started ${label}`); break;
           }
         }).catch((err) => {
-          setNotice(`PR poll failed: ${(err as Error).message}`);
+          row("error", `PR poll failed: ${(err as Error).message}`);
         }).finally(refresh);
         return;
       case "R":
-        if (!config) return setNotice("config is unavailable");
-        if (!config.personas.length) return setNotice("no personas configured");
+        if (!config) return setGlobal("error", "config is unavailable");
+        if (!config.personas.length) return setGlobal("info", "no personas configured");
         return setPersonaPick({ options: config.personas.map((p) => p.name), cursor: 0, sessionId: id, prId: pr?.id });
       case "f": {
-        if (!config) return setNotice("config is unavailable");
+        if (!config) return setGlobal("error", "config is unavailable");
         // "All PRs" is the session switch (today's semantics); a single PR flips
         // only its own flag, which still needs the session's on to take effect.
         const enabled = pr ? !pr.pr_fix_enabled : !view.session.pr_fix_enabled;
-        const done = pr && enabled && !view.session.pr_fix_enabled
-          ? `on for ${label}, but session auto-fix is off · toggle from All PRs`
+        const partial = pr && enabled && !view.session.pr_fix_enabled;
+        const done = partial
+          ? `PR auto-fix on for ${label}, but session auto-fix is off · toggle from All PRs`
           : `PR auto-fix ${enabled ? "on" : "off"} for ${label}`;
-        void setPrFix(id, enabled, config, { prId: pr?.id }).then(() => setNotice(done))
-          .catch((err) => setNotice(`PR auto-fix failed: ${(err as Error).message}`)).finally(refresh);
+        void setPrFix(id, enabled, config, { prId: pr?.id }).then(() => row(partial ? "info" : "ok", done))
+          .catch((err) => row("error", `PR auto-fix failed: ${(err as Error).message}`)).finally(refresh);
         return;
       }
     }
@@ -813,9 +827,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     return { sessionId, options, cursor: Math.max(0, Math.min(cursor, options.length - 1)) };
   };
   const openShellPick = (sessionId: string) => {
-    if (!config) return setNotice("config is unavailable");
+    if (!config) return setGlobal("error", "config is unavailable");
     const pick = buildShellPick(sessionId);
-    if (!pick.options.length) return setNotice("no projects configured");
+    if (!pick.options.length) return setGlobal("info", "no projects configured");
     setShellPick(pick);
   };
 
@@ -825,19 +839,19 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     switch (action) {
     case "D": setReadmePick({ sessionId: view.session.id, url: view.session.readme_url, cursor: 0 }); break;
     case "b":
-      if (!config) return setNotice("config is unavailable");
-      if (bootBusy) return setNotice("boot operation already running");
+      if (!config) return setGlobal("error", "config is unavailable");
+      if (bootBusy) return setRowStatus(view.session.id, "info", "boot operation already running");
       const groups = config.projects.filter(p => p.boot).map(p => ({ project: p.name, agents: view.agents.filter(a => a.project_name === p.name && a.kind !== "pr_fix" && a.worktree_path && existsSync(a.worktree_path)) })).filter(g => g.agents.length > 1);
       if (groups.length) setBootPick({ session: view.session.id, groups, choices: {}, cursor: 0 });
       else runBootWorker(view.session.id, "boot");
       break;
     case "B":
-      if (bootBusy) return setNotice("boot operation already running");
+      if (bootBusy) return setRowStatus(view.session.id, "info", "boot operation already running");
       setConfirm({ action: "unboot", id: view.session.id });
       break;
     case "m":
       if (view.amendments.length === 0) {
-        setNotice(`${view.session.id} has no pending amendments`);
+        setRowStatus(view.session.id, "info", "no pending amendments");
         return;
       }
       setPickerId(view.session.id);
@@ -846,7 +860,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       break;
     case "r": {
       const s = view.session;
-      if (s.status === "archived") return setNotice(`${s.id} is archived · a to unarchive`);
+      if (s.status === "archived") return setRowStatus(s.id, "info", "archived · a to unarchive");
       setConfirm({ action: "restart", id: s.id, count: selectAgentsToRevive(listAgents(s.id)).length,
         stale: view.stale, midTurn: Boolean(s.supervisor_turn_started_at),
         planPending: Boolean(s.awaiting_input_at && s.awaiting_reason === "plan") });
@@ -856,12 +870,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       break;
     case "h": {
       const s = view.session;
-      if (s.status === "archived") return setNotice(`${s.id} is archived · a to unarchive`);
+      if (s.status === "archived") return setRowStatus(s.id, "info", "archived · a to unarchive");
       if (s.status === "on_hold") {
-        void unholdSession(s.id, config ?? undefined).then(() => setNotice(`${s.id} off hold · PR auto-fix on`))
-          .catch(err => setNotice(`unhold failed: ${(err as Error).message}`)).finally(refresh);
+        setRowStatus(s.id, "busy", "taking off hold");
+        void unholdSession(s.id, config ?? undefined).then(() => setRowStatus(s.id, "ok", "off hold · PR auto-fix on"))
+          .catch(err => setRowStatus(s.id, "error", `unhold failed: ${(err as Error).message}`)).finally(refresh);
       } else {
-        holdSession(s.id); setNotice(`put ${s.id} on hold · PR auto-fix off · h to resume`);
+        holdSession(s.id); setRowStatus(s.id, "ok", "on hold · PR auto-fix off · h to resume");
         refresh();
       }
       break; }
@@ -872,7 +887,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         setConfirm({ action: "archive", id: view.session.id, count: closableSessionPrs(view.session.id).length });
       } else {
         archiveSession(view.session.id);
-        setNotice(`archived ${view.session.id} · z to show archived, a to restore`);
+        clearRowStatus(view.session.id);
+        setGlobal("ok", `archived ${view.session.id} · z to show archived, a to restore`);
         refresh();
       }
       break;
@@ -884,16 +900,16 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const runTicketAction = (view: View | undefined, action: TicketAction) => {
     if (action === "p") return startJiraPoll();
     if (action === "c") {
-      if (!view) return setNotice("select a session");
-      if (!config?.jira) return setNotice("Jira is not configured");
-      if (config.jira.watch.mode === "off") return setNotice("Jira watch is off");
-      if (!isSessionOpen(view.session)) return setNotice("session is not open");
-      if (!view.tickets.length) return setNotice("no linked tickets");
+      if (!view) return setGlobal("info", "select a session");
       const id = view.session.id;
-      setNotice("checking tickets…");
+      if (!config?.jira) return setRowStatus(id, "info", "Jira is not configured");
+      if (config.jira.watch.mode === "off") return setRowStatus(id, "info", "Jira watch is off");
+      if (!isSessionOpen(view.session)) return setRowStatus(id, "info", "session is not open");
+      if (!view.tickets.length) return setRowStatus(id, "info", "no linked tickets");
+      setRowStatus(id, "busy", "checking tickets");
       jiraWatchPass(id, config, { recheck: true })
-        .then(claimed => setNotice(describeJiraCheckOutcome({ claimed, prs: listSessionPrs(id), tickets: listSessionJiraTickets(id) })))
-        .catch(error => setNotice(describeJiraCheckOutcome({ error })))
+        .then(claimed => setRowStatus(id, claimed ? "ok" : "info", describeJiraCheckOutcome({ claimed, prs: listSessionPrs(id), tickets: listSessionJiraTickets(id) })))
+        .catch(error => setRowStatus(id, "error", describeJiraCheckOutcome({ error })))
         .finally(refresh);
       return;
     }
@@ -901,19 +917,19 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       setTicketSel({ id: null, index: 0 }); setTicketFilter(DEFAULT_TICKET_FILTER);
       setTicketTyping(false); refreshTickets(); setMode("tickets"); return;
     }
-    if (!view) return setNotice("select a session to open its tickets");
+    if (!view) return setGlobal("info", "select a session to open its tickets");
 
       const id = view.session.id;
       const total = view.tickets.length;
-      if (total === 0) return setNotice(`${id} has no tickets yet`);
+      if (total === 0) return setRowStatus(id, "info", "no tickets yet");
       // Without a stored url or a `jira` siteUrl a ticket has nowhere to link.
       const urls = view.tickets.map((t) => resolveTicketUrl(config, t)).filter((u): u is string => Boolean(u));
       if (urls.length === 0) {
-        return setNotice(`${id} has ${total} ticket${total === 1 ? "" : "s"} but no Jira site is configured — add a \`jira\` block (siteUrl) to your Tack config`);
+        return setRowStatus(id, "error", `${total} ticket${total === 1 ? "" : "s"} but no Jira site is configured — add a \`jira\` block (siteUrl) to your Tack config`);
       }
       for (const url of urls) openUrl(url);
       const skipped = total - urls.length;
-      setNotice(`opened ${urls.length} ticket${urls.length === 1 ? "" : "s"} in browser${skipped ? ` · ${skipped} without a link (no jira siteUrl)` : ""}`);
+      setRowStatus(id, "ok", `opened ${urls.length} ticket${urls.length === 1 ? "" : "s"} in browser${skipped ? ` · ${skipped} without a link (no jira siteUrl)` : ""}`);
   };
 
   useInput((input, key) => {
@@ -923,7 +939,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     if (sessionRefreshing) return;
     if (bootPick) {
       const group = bootPick.groups[0]!;
-      if (input === "q" || key.escape) { setBootPick(null); setNotice("cancelled"); return; }
+      if (input === "q" || key.escape) { setBootPick(null); setGlobal("info", "cancelled"); return; }
       if (key.downArrow || input === "j") { setBootPick({ ...bootPick, cursor: Math.min(bootPick.cursor + 1, group.agents.length - 1) }); return; }
       if (key.upArrow || input === "k") { setBootPick({ ...bootPick, cursor: Math.max(bootPick.cursor - 1, 0) }); return; }
       if (key.return) {
@@ -944,22 +960,23 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           setConfirm(null);
           const pr = listSessionPrs(pending.sessionId).find(p => p.id === pending.prId);
           const project = config?.projects.find(p => p.name === pr?.project_name);
-          if (!config || !pr || !project || !pr.head_branch || !pr.number) return setNotice("PR or project is no longer available");
-          if (prFixBusy(pr.id)) return setNotice(`a PR fix is running on ${pending.label} · try again when it finishes`);
-          setNotice(`squashing ${pending.label}…`);
+          if (!config || !pr || !project || !pr.head_branch || !pr.number) return setRowStatus(pending.sessionId, "error", "PR or project is no longer available");
+          if (prFixBusy(pr.id)) return setRowStatus(pending.sessionId, "info", `a PR fix is running on ${pending.label} · try again when it finishes`);
+          const row = (kind: StatusKind, text: string) => setRowStatus(pending.sessionId, kind, text);
+          row("busy", `squashing ${pending.label}`);
           void (async () => {
             const body = await fetchPrBody(project.path, pr.number!);
             const result = await squashPrBranch(project.path, { headBranch: pr.head_branch!, baseBranch: pending.base, message: subjects => squashCommitMessage({ title: pr.title ?? pending.label, body, commitSubjects: subjects }) });
-            if (result.status === "squashed") setNotice(`squashed ${pending.label} into 1 signed commit (${result.sha.slice(0, 7)}) on ${result.base}`);
-            else if (result.status === "unchanged") setNotice(`${pending.label} is already one signed commit on ${pending.base}`);
-            else if (result.status === "conflict") setNotice(`squash failed for ${pending.label}: conflicts with ${pending.base} in ${result.files.join(", ")}`);
-            else setNotice(`squash failed for ${pending.label}: ${result.error}`);
-          })().catch(err => setNotice(`squash failed for ${pending.label}: ${String(err.message ?? err).split("\n")[0]}`)).finally(() => { refresh(); void triggerPrWatch(pending.sessionId, config, undefined, { prId: pending.prId }).catch(() => {}); });
+            if (result.status === "squashed") row("ok", `squashed ${pending.label} into 1 signed commit (${result.sha.slice(0, 7)}) on ${result.base}`);
+            else if (result.status === "unchanged") row("info", `${pending.label} is already one signed commit on ${pending.base}`);
+            else if (result.status === "conflict") row("error", `squash failed for ${pending.label}: conflicts with ${pending.base} in ${result.files.join(", ")}`);
+            else row("error", `squash failed for ${pending.label}: ${result.error}`);
+          })().catch(err => row("error", `squash failed for ${pending.label}: ${String(err.message ?? err).split("\n")[0]}`)).finally(() => { refresh(); void triggerPrWatch(pending.sessionId, config, undefined, { prId: pending.prId }).catch(() => {}); });
           return;
         } else if (confirm.action === "readme") {
           if (confirm.publisher) spawnSessionReadmer(confirm.id, confirm.publisher);
           else spawnSessionReadmer(confirm.id);
-          setNotice(`generating README for ${confirm.id} · tack session show ${confirm.id} for the link`);
+          setRowStatus(confirm.id, "ok", "generating README in the background · S → D for the link");
         } else if (confirm.action === "unboot" || confirm.action === "steal") {
           const pending = confirm; setConfirm(null);
           if (pending.action === "unboot") runBootWorker(pending.id, "unboot");
@@ -968,9 +985,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         } else if (confirm.action === "discard") {
           const { sessionId, agentId, label, risk } = confirm;
           setConfirm(null);
-          if (!config) return setNotice("config is unavailable");
+          if (!config) return setGlobal("error", "config is unavailable");
           const result = discardManualWorkspace(config, sessionId, agentId, { force: risk.length > 0 });
-          setNotice(result.ok ? `discarded ${label} · removed its worktree and local branch` : result.message);
+          setRowStatus(sessionId, result.ok ? "ok" : "error", result.ok ? `discarded ${label} · removed its worktree and local branch` : result.message);
           if (shellPick) setShellPick(buildShellPick(sessionId, shellPick.cursor));
           refresh();
           return;
@@ -985,52 +1002,54 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           // covers stopping the old TUI, which can take a couple of seconds.
           const id = confirm.id;
           setConfirm(null);
-          if (!config) { setNotice("Configuration unavailable"); return; }
+          if (!config) { setGlobal("error", "config is unavailable"); return; }
           setSessionRefreshing(true);
-          setNotice(`restarting ${id}…`);
+          setRowStatus(id, "busy", "restarting");
           void (async () => {
             const result = await restartSession(id, config);
             const park = await parkRestartedSupervisor(id, config);
-            const summary = `${id}: ${describeRestart(result)}`;
-            if (park.parked) setNotice(`${summary} · parked in tmux · enter to attach`);
-            else if (park.reason === "no-resume-ref") setNotice(`${summary} · no resume handle yet — it never got far enough to follow up on`);
-            else if (park.reason === "no-tmux") setNotice(`${summary} · tmux unavailable, supervisor stopped · enter to resume`);
-            else setNotice(`${summary} · could not park in tmux · enter to resume`);
-          })().catch(err => setNotice(`restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
+            const summary = describeRestart(result);
+            const kind = result.failedAgents.length ? "error" : "ok";
+            if (park.parked) setRowStatus(id, kind, `${summary} · parked in tmux · enter to attach`);
+            else if (park.reason === "no-resume-ref") setRowStatus(id, kind, `${summary} · no resume handle yet — it never got far enough to follow up on`);
+            else if (park.reason === "no-tmux") setRowStatus(id, kind, `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
+            else setRowStatus(id, "error", `${summary} · could not park in tmux · enter to resume`);
+          })().catch(err => setRowStatus(id, "error", `restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
           return;
         } else if (confirm.action === "archive" || confirm.action === "delete") {
           const { action, id, count } = confirm;
           setConfirm(null);
-          const finish = (prs?: string) => {
+          const finish = (prs?: string, failed = false) => {
             const suffix = prs ? ` · ${prs}` : "";
+            clearRowStatus(id);
             if (action === "archive") {
               archiveSession(id);
-              setNotice(`archived ${id}${suffix} · z to show archived, a to restore`);
+              setGlobal(failed ? "error" : "ok", `archived ${id}${suffix} · z to show archived, a to restore`);
             } else {
               deleteSession(id, config);
-              setNotice(`deleted ${id}${suffix}`);
+              setGlobal(failed ? "error" : "ok", `deleted ${id}${suffix}`);
             }
           };
           if (count === 0) { finish(); refresh(); return; }
-          if (!config) { finish("config unavailable, PRs left open"); refresh(); return; }
+          if (!config) { finish("config unavailable, PRs left open", true); refresh(); return; }
           setSessionRefreshing(true);
-          setNotice(`closing ${count} PR(s) for ${id}…`);
+          setRowStatus(id, "busy", `closing ${count} PR(s)`);
           void (async () => {
             const { closed, failed } = await closeSessionPrs(id, config, action === "archive" ? "archived" : "deleted");
-            finish(`closed ${closed.length} PR(s)${failed.length ? ` · ${failed.length} failed: ${failed.map(f => `${f.pr.url} (${f.error})`).join(", ")}` : ""}`);
-          })().catch(err => setNotice(`${action} failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
+            finish(`closed ${closed.length} PR(s)${failed.length ? ` · ${failed.length} failed: ${failed.map(f => `${f.pr.url} (${f.error})`).join(", ")}` : ""}`, failed.length > 0);
+          })().catch(err => setRowStatus(id, "error", `${action} failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
           return;
         } else if (confirm.action === "unarchive") {
           const { resumedAgents } = unarchiveSession(confirm.id);
           setCursorId(confirm.id);
-          setNotice(`unarchived ${confirm.id} · resumed ${resumedAgents.length} agent(s) · enter to rejoin supervisor`);
+          setRowStatus(confirm.id, "ok", `unarchived · resumed ${resumedAgents.length} agent(s) · enter to rejoin supervisor`);
         } else {
           stopSession(confirm.id);
-          setNotice(`stopped ${confirm.id}`);
+          setRowStatus(confirm.id, "ok", "stopped");
         }
         refresh();
       } else {
-        setNotice("cancelled");
+        setGlobal("info", "cancelled");
       }
       setConfirm(null);
       return;
@@ -1081,16 +1100,16 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       // Polls what the view is showing (archived sessions included), not just the
       // main list's rows; same guard as the background tick, so they never overlap.
       if (input === "P") {
-        if (!config) return setNotice("config is unavailable");
-        if (entries.length === 0) return setNotice("no tickets match the filters — nothing to poll");
+        if (!config) return setGlobal("error", "config is unavailable");
+        if (entries.length === 0) return setGlobal("info", "no tickets match the filters — nothing to poll");
         return pollJira(config, [...new Set(entries.map((e) => e.session.id))], true);
       }
       if (!entry) return;
       if (key.return || input === "o") {
         const url = resolveTicketUrl(config, entry.ticket);
-        if (!url) return setNotice(`can't open ${entry.ticket.key}: no Jira site is configured — add a \`jira\` block (siteUrl) to your Tack config`);
+        if (!url) return setGlobal("error", `can't open ${entry.ticket.key}: no Jira site is configured — add a \`jira\` block (siteUrl) to your Tack config`);
         openUrl(url);
-        return setNotice(`opened ${entry.ticket.key} in browser`);
+        return setGlobal("ok", `opened ${entry.ticket.key} in browser`);
       }
       if (input === "g") {
         // An archived session only has a row in the main list with `z` on, so turn
@@ -1103,14 +1122,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     }
 
     if (personaPick) {
-      if (input === "q" || key.escape) { setPersonaPick(null); setNotice("cancelled"); return; }
+      if (input === "q" || key.escape) { setPersonaPick(null); setGlobal("info", "cancelled"); return; }
       if (key.downArrow || input === "j") return setPersonaPick({ ...personaPick, cursor: Math.min(personaPick.cursor + 1, personaPick.options.length - 1) });
       if (key.upArrow || input === "k") return setPersonaPick({ ...personaPick, cursor: Math.max(personaPick.cursor - 1, 0) });
       if (key.return && config) {
         try {
           const review = startRemoteReview(config, personaPick.sessionId, { persona: personaPick.options[personaPick.cursor]!, prId: personaPick.prId });
-          setNotice(`started ${review.reviews.length} review(s)`); refresh();
-        } catch (err) { setNotice(`review failed: ${(err as Error).message}`); }
+          setRowStatus(personaPick.sessionId, "ok", `started ${review.reviews.length} review(s)`); refresh();
+        } catch (err) { setRowStatus(personaPick.sessionId, "error", `review failed: ${(err as Error).message}`); }
         setPersonaPick(null);
       }
       return;
@@ -1118,7 +1137,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
     if (sessionPick) {
       const view = rows.find(r => r.session.id === sessionPick.sessionId);
-      if (input === "q" || key.escape || !view) { setSessionPick(null); setNotice("cancelled"); return; }
+      if (input === "q" || key.escape || !view) { setSessionPick(null); setGlobal("info", "cancelled"); return; }
       if (key.downArrow || input === "j") return setSessionPick({ ...sessionPick, cursor: Math.min(sessionPick.cursor + 1, SESSION_ACTIONS.length - 1) });
       if (key.upArrow || input === "k") return setSessionPick({ ...sessionPick, cursor: Math.max(sessionPick.cursor - 1, 0) });
       const action = key.return ? SESSION_ACTIONS[sessionPick.cursor]!.key : SESSION_ACTIONS.find(a => a.key === input)?.key;
@@ -1126,7 +1145,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       return;
     }
     if (ticketPick) {
-      if (input === "q" || key.escape) { setTicketPick(null); setNotice("cancelled"); return; }
+      if (input === "q" || key.escape) { setTicketPick(null); setGlobal("info", "cancelled"); return; }
       if (key.downArrow || input === "j") return setTicketPick({ cursor: Math.min(ticketPick.cursor + 1, TICKET_ACTIONS.length - 1) });
       if (key.upArrow || input === "k") return setTicketPick({ cursor: Math.max(ticketPick.cursor - 1, 0) });
       const action = key.return ? TICKET_ACTIONS[ticketPick.cursor]!.key : TICKET_ACTIONS.find(a => a.key === input)?.key;
@@ -1137,18 +1156,18 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     // README menu: swallows every key while open and closes after any action
     // (including a refused open/copy), so it never lingers behind a notice.
     if (readmePick?.step === "destination") {
-      if (input === "q" || key.escape) { setReadmePick(null); setNotice("cancelled"); return; }
+      if (input === "q" || key.escape) { setReadmePick(null); setGlobal("info", "cancelled"); return; }
       if (key.downArrow || input === "j") return setReadmePick({ ...readmePick, cursor: Math.min(readmePick.cursor + 1, README_DESTINATIONS.length - 1) });
       if (key.upArrow || input === "k") return setReadmePick({ ...readmePick, cursor: Math.max(readmePick.cursor - 1, 0) });
       const dest = key.return ? README_DESTINATIONS[readmePick.cursor] : README_DESTINATIONS.find(d => d.key === input);
       if (!dest) return;
       setReadmePick(null);
-      if (!config) return setNotice("Configuration unavailable");
+      if (!config) return setGlobal("error", "config is unavailable");
       const publisher = selectReadmePublisher(config, readmePick.url, dest.kind);
       return setConfirm({ action: "readme", id: readmePick.sessionId, label: publisher.label, local: publisher.kind === "local", publisher: publisher.kind });
     }
     if (readmePick) {
-      if (input === "q" || key.escape) { setReadmePick(null); setNotice("cancelled"); return; }
+      if (input === "q" || key.escape) { setReadmePick(null); setGlobal("info", "cancelled"); return; }
       if (key.downArrow || input === "j") return setReadmePick({ ...readmePick, cursor: Math.min(readmePick.cursor + 1, README_ACTIONS.length - 1) });
       if (key.upArrow || input === "k") return setReadmePick({ ...readmePick, cursor: Math.max(readmePick.cursor - 1, 0) });
       const action: ReadmeAction | undefined = key.return ? README_ACTIONS[readmePick.cursor]!.key
@@ -1159,13 +1178,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       setReadmePick(null);
       if (action === "r") {
         // Regenerating spends tokens and may publish, so keep the y/N confirm.
-        if (!config) return setNotice("Configuration unavailable");
+        if (!config) return setGlobal("error", "config is unavailable");
         const publisher = selectReadmePublisher(config, url);
         return setConfirm({ action: "readme", id, label: publisher.label, local: publisher.kind === "local" });
       }
-      if (!url) return setNotice("no README yet · S → D → r to generate");
-      if (action === "o") { openUrl(url); return setNotice(`opened README for ${id} in browser`); }
-      void copyToClipboard(url).then(ok => setNotice(ok ? `copied README link for ${id}` : `no clipboard tool found · ${url}`));
+      if (!url) return setRowStatus(id, "info", "no README yet · S → D → r to generate");
+      if (action === "o") { openUrl(url); return setRowStatus(id, "ok", "opened README in browser"); }
+      void copyToClipboard(url).then(ok => ok ? setRowStatus(id, "ok", "copied README link") : setRowStatus(id, "error", `no clipboard tool found · ${url}`));
       return;
     }
 
@@ -1192,7 +1211,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         if (!workspace) return;
         const prs = listSessionPrs(shellPick.sessionId);
         const authored = prs.find(p => p.agent_id === workspace.id && (p.state === "open" || p.state === "draft"));
-        if (authored) return setNotice(`PR #${authored.number ?? "?"} was opened from ${workspace.id}; close it first`);
+        if (authored) return setRowStatus(shellPick.sessionId, "info", `PR #${authored.number ?? "?"} was opened from ${workspace.id}; close it first`);
         const repo = config?.projects.find(p => p.name === workspace.project_name)?.path;
         const risk = manualWorkspaceRisk(workspace, prs, repo);
         return setConfirm({ action: "discard", sessionId: shellPick.sessionId, agentId: workspace.id,
@@ -1207,7 +1226,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     // including a refused one, so it never lingers behind a notice.
     if (prPick) {
       const view = rows.find((r) => r.session.id === prPick.sessionId);
-      if (input === "q" || key.escape || !view) { setPrPick(null); setNotice("cancelled"); return; }
+      if (input === "q" || key.escape || !view) { setPrPick(null); setGlobal("info", "cancelled"); return; }
       if (prPick.step === "target") {
         const last = view.prs.length; // row 0 is "All PRs"
         if (key.downArrow || input === "j") return setPrPick({ ...prPick, cursor: Math.min(prPick.cursor + 1, last) });
@@ -1241,7 +1260,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         const target = resolveEditTarget(agents, a.id, existsSync, {});
         if (!target.ok) {
           if (target.reason === "running") setConfirm({ action: "edit", agentId: a.id, path: a.worktree_path! });
-          else setNotice(target.message);
+          else setRowStatus(pickerView.session.id, "info", target.message);
           return;
         }
         onLaunch({ kind: "edit", path: target.path, agentId: a.id });
@@ -1252,7 +1271,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         if (!a) return;
         const target = agentViewTarget(a, existsSync);
         if (target.kind === "none") {
-          setNotice(a.kind === "manual" ? `${a.id} is a workspace with no agent output · e to edit · T for a shell` : `agent ${a.id} has no output yet`);
+          setRowStatus(pickerView.session.id, "info", a.kind === "manual" ? `${a.id} is a workspace with no agent output · e to edit · T for a shell` : `agent ${a.id} has no output yet`);
           return;
         }
         if (target.kind === "follow") {
@@ -1298,7 +1317,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       onLaunch({ kind: "ops" });
       exit();
     } else if (input === "S") {
-      if (!selected) return setNotice("no session selected · c to create one");
+      if (!selected) return setGlobal("info", "no session selected · c to create one");
       setSessionPick({ sessionId: selected.session.id, cursor: 0 });
     } else if (!selected) {
       return;
@@ -1316,7 +1335,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       setAgentCursor(0);
       setMode("agents");
     } else if (input === "p") {
-      if (selected.prs.length === 0) return setNotice(`${selected.session.id} has no PRs yet`);
+      if (selected.prs.length === 0) return setRowStatus(selected.session.id, "info", "no PRs yet");
       const only = selected.prs.length === 1 ? selected.prs[0]! : null;
       setPrPick({ sessionId: selected.session.id, step: only ? "action" : "target", target: only ? only.id : "all", cursor: 0 });
     } else if (input === "h" || input === "a" || input === "d") {
@@ -1373,7 +1392,15 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.needsUrl && !readmePick.url}>{current ? "❯ " : "  "}{a.key}  {a.label}</Text>;
   })}<Text dimColor>j/k move · enter select · r/o/c/p · esc/q cancel</Text></Box>;
 
-  if (shellPick && rows.some(r => r.session.id === shellPick.sessionId)) return <ShellPickPanel pick={shellPick} notice={notice} confirmText={confirmText} />;
+  const warnings = [ghMissing ? "gh not found — PR status not updating" : "", jiraUnavailable ? "jira unavailable — ticket status not updating" : ""].filter(Boolean);
+  const shownGlobal: RowStatus | null = globalStatus ?? (warnings.length ? { kind: "error", text: warnings.join(" · "), at: 0 } : null);
+  const panelStatus = (sessionId: string): RowStatus | null => {
+    const own = sessionStatus.get(sessionId);
+    if (!own) return shownGlobal;
+    return globalStatus && globalStatus.at > own.at ? globalStatus : own;
+  };
+
+  if (shellPick && rows.some(r => r.session.id === shellPick.sessionId)) return <ShellPickPanel pick={shellPick} status={panelStatus(shellPick.sessionId)} frame={frame} confirmText={confirmText} />;
 
   const prPickView = prPick ? rows.find((r) => r.session.id === prPick.sessionId) : undefined;
   if (prPick && prPickView) {
@@ -1399,7 +1426,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   }
 
   if (mode === "agents" && pickerView) {
-    return <AgentsPanel view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.agents.length - 1))} notice={notice} confirmText={confirmText} />;
+    return <AgentsPanel view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.agents.length - 1))} status={panelStatus(pickerView.session.id)} frame={frame} confirmText={confirmText} />;
   }
 
   if (mode === "amendments" && pickerView) {
@@ -1407,7 +1434,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       <AmendmentsPanel
         view={pickerView}
         cursor={Math.min(amendmentCursor, Math.max(0, pickerView.amendments.length - 1))}
-        notice={notice}
+        status={panelStatus(pickerView.session.id)}
+        frame={frame}
       />
     );
   }
@@ -1420,8 +1448,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         filter={ticketFilter}
         typing={ticketTyping}
         cursor={ticketCursorIndex(shownTickets, ticketSel)}
-        notice={notice}
-        jiraUnavailable={jiraUnavailable}
+        status={globalStatus ?? (jiraUnavailable ? { kind: "error", text: "jira unavailable — ticket status not updating", at: 0 } : null)}
+        frame={frame}
         size={size}
       />
     );
@@ -1431,12 +1459,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const liveCount = rows.filter((v) => v.live).length;
   const needsCount = rows.filter((v) => v.needsInput).length;
 
-  const footer = confirmText ? [confirmText] : [
-    notice,
-    ghMissing ? "gh not found — PR status not updating" : "",
-    jiraUnavailable ? "jira unavailable — ticket status not updating" : "",
-    KEY_HINT,
-  ].filter(Boolean);
+  const footer = [confirmText ?? KEY_HINT];
   const split = effectiveLayout === "split";
   const headerParts = [
     `Tack · ${split ? "" : `${effectiveLayout === "list" ? "list-only" : effectiveLayout} · `}${range} ${showArchived ? "(all)" : "(active)"} · ${rows.length} session${rows.length === 1 ? "" : "s"} · `,
@@ -1445,9 +1468,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   ];
   // Hard wrapping makes the measured width exact, even when counts/cost grow.
   const headerRows = split ? Math.ceil(Bun.stringWidth(headerParts.join("")) / listWidth) : 1;
+  const statusRows = shownGlobal ? 1 : 0;
   const bodyBudget = dashboardBodyHeight(size.rows, size.columns, footer);
-  const budget = Math.max(0, bodyBudget - (headerRows - 1));
-  const paneHeight = split ? Math.min(bodyBudget + 1, budget + headerRows) : budget;
+  const budget = Math.max(0, bodyBudget - (headerRows - 1) - statusRows);
+  const paneHeight = split ? Math.min(bodyBudget + 1, budget + headerRows + statusRows) : budget;
   const header = (
     <Text bold wrap={split ? "hard" : "truncate"}>
       {headerParts[0]}<Text color="green">{headerParts[1]}</Text>{headerParts[2]}
@@ -1456,25 +1480,28 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       <Text color="green">{headerParts[7]}</Text>{headerParts[8]}<Text dimColor>{headerParts[9]}</Text>
     </Text>
   );
+  const globalLine = shownGlobal ? <StatusLine status={shownGlobal} frame={frame} /> : null;
   // Unselected sessions are always exactly one line, so only the cursor's expanded
   // block is built to size the window; every other row is built only if visible.
-  const cursorLines = selected ? sessionRowLines(selected, true, frame, config, listWidth) : [];
+  const cursorLines = selected ? sessionRowLines(selected, true, frame, config, listWidth, sessionStatus.get(selected.session.id)) : [];
   const counts = rows.map((_, i) => (i === cursor ? cursorLines.length : 1));
   const window = windowSessionLines(counts, cursor, budget);
   const visibleLines: React.ReactElement<React.ComponentProps<typeof Text>>[] = [];
   for (let i = 0, offset = 0; i < rows.length && offset < window.end; offset += counts[i]!, i++) {
     if (offset + counts[i]! <= window.start) continue;
-    const lines = i === cursor ? cursorLines : sessionRowLines(rows[i]!, false, frame, config, listWidth);
+    const lines = i === cursor ? cursorLines : sessionRowLines(rows[i]!, false, frame, config, listWidth, sessionStatus.get(rows[i]!.session.id));
     visibleLines.push(...lines.slice(Math.max(0, window.start - offset), window.end - offset));
   }
 
   return (
     <Box flexDirection="column" maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
       {!split && header}
+      {!split && globalLine}
       <Box flexDirection="row" height={paneHeight} flexShrink={0} overflowY="hidden">
         {effectiveLayout !== "insights" && (
           <Box width={listWidth} flexShrink={0} flexDirection="column" overflowX="hidden">
             {split && header}
+            {split && globalLine}
             {rows.length === 0 && <Text dimColor wrap="truncate">No sessions. Press c to create one.</Text>}
             {window.above > 0 && <Text dimColor wrap="truncate">↑ {window.above} more</Text>}
             {visibleLines.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}
@@ -1489,15 +1516,19 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         )}
       </Box>
       <Box marginTop={1} flexDirection="column" flexShrink={0}>
-        {footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirm ? "yellow" : undefined} dimColor={!confirm}>{line}</Text>)}
+        {footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirmText ? "yellow" : undefined} dimColor={!confirmText}>{line}</Text>)}
       </Box>
     </Box>
   );
 }
 
+function StatusLine({ status, frame }: { status: RowStatus; frame: number }) {
+  return <Text color={renderStatus(status, frame).color} wrap="truncate">{statusLabel(status, frame)}</Text>;
+}
+
 /** The `T` shell picker: PR rows, existing workspaces, then "New scratch" rows. */
-function ShellPickPanel({ pick, notice, confirmText }: {
-  pick: { sessionId: string; options: ShellOption[]; cursor: number }; notice: string; confirmText: string | null;
+function ShellPickPanel({ pick, status, frame, confirmText }: {
+  pick: { sessionId: string; options: ShellOption[]; cursor: number }; status: RowStatus | null; frame: number; confirmText: string | null;
 }) {
   return (
     <Box flexDirection="column">
@@ -1512,7 +1543,7 @@ function ShellPickPanel({ pick, notice, confirmText }: {
         </Text>
       ))}
       <Box marginTop={1} flexDirection="column">
-        {notice ? <Text dimColor>{notice}</Text> : null}
+        {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
         <Text dimColor>j/k move · enter shell · e editor · D discard workspace · esc/q cancel</Text>
       </Box>
@@ -1522,8 +1553,8 @@ function ShellPickPanel({ pick, notice, confirmText }: {
 
 /** The agent picker shows worktree paths alongside output so the human can inspect or
  * edit; `n` opens the shell picker to start a workspace. */
-function AgentsPanel({ view, cursor, notice, confirmText }: {
-  view: View; cursor: number; notice: string; confirmText: string | null;
+function AgentsPanel({ view, cursor, status, frame, confirmText }: {
+  view: View; cursor: number; status: RowStatus | null; frame: number; confirmText: string | null;
 }) {
   return (
     <Box flexDirection="column">
@@ -1554,7 +1585,7 @@ function AgentsPanel({ view, cursor, notice, confirmText }: {
         );
       })}
       <Box marginTop={1} flexDirection="column">
-        {notice ? <Text dimColor>{notice}</Text> : null}
+        {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
         <Text dimColor>j/k move · enter/v view output · e edit worktree · n workspace shell · esc/q back</Text>
       </Box>
@@ -1563,7 +1594,7 @@ function AgentsPanel({ view, cursor, notice, confirmText }: {
 }
 
 /** The pending-amendments panel for one session: read each proposal, accept/reject. */
-function AmendmentsPanel({ view, cursor, notice }: { view: View; cursor: number; notice: string }) {
+function AmendmentsPanel({ view, cursor, status, frame }: { view: View; cursor: number; status: RowStatus | null; frame: number }) {
   const selected = view.amendments[cursor];
   return (
     <Box flexDirection="column">
@@ -1585,7 +1616,7 @@ function AmendmentsPanel({ view, cursor, notice }: { view: View; cursor: number;
         </Box>
       ) : null}
       <Box marginTop={1} flexDirection="column">
-        {notice ? <Text dimColor>{notice}</Text> : null}
+        {status ? <StatusLine status={status} frame={frame} /> : null}
         <Text dimColor>the supervisor adjudicates these · j/k move · esc/q back</Text>
       </Box>
     </Box>
@@ -1699,7 +1730,7 @@ function ticketCursorIndex(entries: readonly TicketEntry[], sel: { id: string | 
   return pinned >= 0 ? pinned : Math.max(0, Math.min(sel.index, entries.length - 1));
 }
 
-/** The notice for an on-demand Jira poll. A missing `jira` block reads as "not
+/** The status text for an on-demand Jira poll. A missing `jira` block reads as "not
  * configured" rather than "unavailable", which would send the human hunting for
  * an auth problem that doesn't exist. Skips list a few keys, then a count. */
 export function describeJiraPoll(config: TackConfig, res: JiraRefreshResult): string {
@@ -1746,19 +1777,15 @@ const TICKETS_TYPING_HINT = "type to filter · enter keep · esc clear";
  * independent of the main list's `z` — one row per (session, ticket), narrowed by
  * the view's own filters. Rows truncate to one line each and window around the
  * cursor inside the same body budget as the main list, so the panel fits the terminal. */
-function TicketsPanel({ entries, total, filter, typing, cursor, notice, jiraUnavailable, size }: {
+function TicketsPanel({ entries, total, filter, typing, cursor, status, frame, size }: {
   entries: TicketEntry[]; total: number; filter: TicketFilter; typing: boolean; cursor: number;
-  notice: string; jiraUnavailable: boolean; size: { columns: number; rows: number };
+  status: RowStatus | null; frame: number; size: { columns: number; rows: number };
 }) {
   const sessions = new Set(entries.map((e) => e.session.id)).size;
   const done = entries.filter((e) => e.ticket.status_category === "done").length;
   const filters = describeTicketFilters(filter);
-  const footer = [
-    notice,
-    jiraUnavailable ? "jira unavailable — ticket status not updating" : "",
-    typing ? `/${filter.text}▏  ${TICKETS_TYPING_HINT}` : TICKETS_HINT,
-  ].filter(Boolean);
-  const budget = dashboardBodyHeight(size.rows, size.columns, footer);
+  const footer = [typing ? `/${filter.text}▏  ${TICKETS_TYPING_HINT}` : TICKETS_HINT];
+  const budget = Math.max(0, dashboardBodyHeight(size.rows, size.columns, footer) - (status ? 1 : 0));
   const window = windowSessionLines(entries.map(() => 1), cursor, budget);
   return (
     <Box flexDirection="column" maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
@@ -1767,6 +1794,7 @@ function TicketsPanel({ entries, total, filter, typing, cursor, notice, jiraUnav
         {" · "}<Text color={done > 0 ? "green" : undefined} dimColor={done === 0}>{done} done</Text>
         {filters ? <Text color="cyan">{" · "}{filters}</Text> : null}
       </Text>
+      {status ? <StatusLine status={status} frame={frame} /> : null}
       <Box flexDirection="column" height={budget} flexShrink={0} overflowY="hidden">
         {total === 0 && <Text dimColor wrap="truncate">No Jira tickets linked to any session.</Text>}
         {total > 0 && entries.length === 0 && <Text dimColor wrap="truncate">No tickets match the filters.</Text>}
@@ -1794,8 +1822,6 @@ function TicketsPanel({ entries, total, filter, typing, cursor, notice, jiraUnav
     </Box>
   );
 }
-
-const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 
 /** Compact duration of the supervisor's current turn, refreshed by spinner ticks. */
 function turnElapsed(iso: string): string {
