@@ -1343,6 +1343,26 @@ export function listSessionJiraTickets(sessionId: string): SessionJiraTicketRow[
     .all(sessionId) as SessionJiraTicketRow[];
 }
 
+/** Every other session (archived included) that links Jira ticket `key`, oldest link first. */
+export function listOtherSessionIdsForJiraTicket(sessionId: string, key: string): string[] {
+  return (getDb()
+    .prepare(`SELECT session_id FROM session_jira_tickets WHERE key = ? AND session_id != ? ORDER BY created_at ASC, rowid ASC`)
+    .all(key, sessionId) as { session_id: string }[]).map(r => r.session_id);
+}
+
+/** PRs of every other session (archived included) that links Jira ticket `key`;
+ * each row's `session_id` names the session it belongs to. */
+export function listOtherSessionPrsForJiraTicket(sessionId: string, key: string): SessionPrRow[] {
+  return getDb()
+    .prepare(
+      `SELECT p.* FROM session_prs p
+         JOIN session_jira_tickets t ON t.session_id = p.session_id
+        WHERE t.key = ? AND p.session_id != ?
+        ORDER BY t.created_at ASC, p.created_at ASC, p.rowid ASC`,
+    )
+    .all(key, sessionId) as SessionPrRow[];
+}
+
 /** A linked ticket plus the few fields of its session the cross-session tickets
  * view shows and filters on. Columns are prefixed `session_` so they can't shadow
  * the ticket's own `title`/`status`/`created_at`. */

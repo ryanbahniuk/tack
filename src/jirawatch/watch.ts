@@ -2,13 +2,13 @@ import { spawn } from "node:child_process";
 import { mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type { TackConfig } from "../config/schema";
-import { claimJiraCheck, getDb, getSession, isSessionOpen, listSessionJiraTickets, listSessionPrs, releaseJiraCheck } from "../db";
+import { claimJiraCheck, getDb, type SessionJiraTicketRow, type SessionPrRow, getSession, isSessionOpen, listSessionJiraTickets, listSessionPrs, releaseJiraCheck } from "../db";
 import { closeJiraClient, refreshSessionJiraTickets } from "../projects/jira";
 import { isAlive, selfInvocation } from "../process/self";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
 import { LOGS_DIR } from "../paths";
 import { createWakeableSleep } from "../prwatch/watch";
-import { completionDue, completionMarker, runCompletion } from "./completion";
+import { completionDue, completionMarker, runCompletion, sessionPrsSettled } from "./completion";
 
 export function spawnJiraWatcher(sessionId: string, config: TackConfig): number | null {
   const session = getSession(sessionId);
@@ -33,7 +33,7 @@ export function triggerJiraWatch(sessionId: string, config: TackConfig): void {
   spawnJiraWatcher(sessionId, config);
 }
 
-export async function jiraWatchPass(sessionId: string, config: TackConfig, options: { force?: boolean; dryRun?: boolean; runner?: NonNullable<Parameters<typeof runCompletion>[3]>["runner"]; deps?: NonNullable<Parameters<typeof runCompletion>[3]>["deps"]; refresh?: typeof refreshSessionJiraTickets; signal?: AbortSignal } = {}): Promise<boolean> {
+export async function jiraWatchPass(sessionId: string, config: TackConfig, options: { force?: boolean; recheck?: boolean; dryRun?: boolean; runner?: NonNullable<Parameters<typeof runCompletion>[3]>["runner"]; deps?: NonNullable<Parameters<typeof runCompletion>[3]>["deps"]; refresh?: typeof refreshSessionJiraTickets; signal?: AbortSignal } = {}): Promise<boolean> {
   if (!claimJiraCheck(sessionId)) return false;
   const claimedAt = getSession(sessionId)!.jira_check_claimed_at!;
   try {
@@ -42,10 +42,22 @@ export async function jiraWatchPass(sessionId: string, config: TackConfig, optio
     const checks = [{ name: "completion", due: completionDue, run: runCompletion }];
     for (const ticket of listSessionJiraTickets(sessionId)) {
       if (options.signal?.aborted) break;
-      for (const check of checks) if (check.due(ticket, prs, options.force)) await check.run(config, sessionId, ticket, options);
+      for (const check of checks) if (check.due(ticket, prs, options)) await check.run(config, sessionId, ticket, options);
     }
     return true;
   } finally { releaseJiraCheck(sessionId, claimedAt); }
+}
+
+export type JiraCheckOutcome = { claimed: boolean; prs: Pick<SessionPrRow, "state">[]; tickets: Pick<SessionJiraTicketRow, "key" | "status_category" | "check_result" | "check_reason">[] } | { error: unknown };
+
+export function describeJiraCheckOutcome(outcome: JiraCheckOutcome): string {
+  if ("error" in outcome) return outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+  if (!outcome.claimed) return "A Jira check is already running";
+  if (!sessionPrsSettled(outcome.prs)) return "PRs not all merged/closed yet; nothing to check";
+  return outcome.tickets.map(t => {
+    const result = t.check_result ?? (t.status_category === "done" ? "already_done" : "not_checked");
+    return t.check_reason ? `${t.key}: ${result} — ${t.check_reason}` : `${t.key}: ${result}`;
+  }).join(" · ");
 }
 
 export function jiraWatchFinished(sessionId: string, config: TackConfig): boolean {

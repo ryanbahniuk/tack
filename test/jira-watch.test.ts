@@ -185,3 +185,145 @@ test("a later merge re-triggers a ticket check", async () => {
     expect(listSessionJiraTickets(id)[0]!.check_marker).toBe("2026-02-01");
   });
 });
+
+import { addSharedContext, listSessionPrs, setSessionPrBodyRef } from "../src/db";
+import { writeSessionPrBody, writeSharedContext } from "../src/artifacts/store";
+import { describeJiraCheckOutcome } from "../src/jirawatch/watch";
+import { jiraTicketChecks } from "../src/jirawatch/completion";
+
+async function relatedFixture<T>(fn: (id: string, otherId: string) => Promise<T> | T): Promise<T> {
+  const other = createSession({});
+  try { return await checkFixture(id => fn(id, other.id)); } finally { deleteSession(other.id); }
+}
+
+function addOtherSessionWork(otherId: string, url: string, state: string, body: string, contract?: string) {
+  upsertSessionJiraTicket({ sessionId: otherId, key: "ABC-1", statusCategory: "new" });
+  upsertSessionPr({ sessionId: otherId, url, title: `PR ${url}`, state, mergedAt: state === "merged" ? "2025-12-01" : null });
+  const pr = listSessionPrs(otherId).find(p => p.url === url)!;
+  setSessionPrBodyRef(pr.id, writeSessionPrBody(otherId, pr.id, body));
+  if (contract) addSharedContext({ sessionId: otherId, bodyRef: writeSharedContext(otherId, 1, contract), authoredBy: "supervisor" });
+}
+
+async function capturePrompt(id: string, mode: "evaluate" | "update" = "evaluate", fake = fakeJira()): Promise<string> {
+  let prompt = "";
+  await jiraWatchPass(id, watchConfig(mode), { refresh, deps: fake.deps, runner: async (_c, _s, p) => { prompt = p; return verdict(); } });
+  return prompt;
+}
+
+describe("cross-session completion evidence", () => {
+  test("another session's merged PR and shared contract appear in the prompt", async () => {
+    await relatedFixture(async (id, otherId) => {
+      addTicketAndPr(id);
+      addOtherSessionWork(otherId, "https://example.com/other/3097", "merged", "Refuses Poppy clients for secret auth", "Earlier contract: AC2");
+      const prompt = await capturePrompt(id);
+      expect(prompt).toContain("PRs from other Tack sessions linked to ABC-1");
+      expect(prompt).toContain(`Session ${otherId}`);
+      expect(prompt).toContain(`${otherId} | PR https://example.com/other/3097 | merged | 2025-12-01 | https://example.com/other/3097`);
+      expect(prompt).toContain("Refuses Poppy clients for secret auth");
+      expect(prompt).toContain("Earlier contract: AC2");
+      expect(prompt).not.toContain("exceeds this session");
+    });
+  });
+
+  test("another session's open PR is listed with its open state", async () => {
+    await relatedFixture(async (id, otherId) => {
+      addTicketAndPr(id);
+      addOtherSessionWork(otherId, "https://example.com/other/4", "open", "Still in review");
+      const prompt = await capturePrompt(id);
+      expect(prompt).toContain("| open |  | https://example.com/other/4");
+      expect(prompt).toContain("still open or draft");
+    });
+  });
+
+  test("archived sessions linking the same ticket still count as evidence", async () => {
+    await relatedFixture(async (id, otherId) => {
+      addTicketAndPr(id);
+      addOtherSessionWork(otherId, "https://example.com/other/5", "merged", "Archived work");
+      setSessionStatus(otherId, "archived");
+      expect(await capturePrompt(id)).toContain("https://example.com/other/5");
+    });
+  });
+
+  test("sessions linking a different ticket are not evidence", async () => {
+    await relatedFixture(async (id, otherId) => {
+      addTicketAndPr(id);
+      upsertSessionJiraTicket({ sessionId: otherId, key: "XYZ-9" });
+      upsertSessionPr({ sessionId: otherId, url: "https://example.com/unrelated", state: "merged", mergedAt: "2025-12-01" });
+      expect(await capturePrompt(id)).not.toContain("https://example.com/unrelated");
+    });
+  });
+
+  test("the Done comment lists merged PRs from every linked session but not open ones", async () => {
+    await relatedFixture(async (id, otherId) => {
+      addTicketAndPr(id);
+      addOtherSessionWork(otherId, "https://example.com/other/3097", "merged", "body");
+      upsertSessionPr({ sessionId: otherId, url: "https://example.com/other/closed", state: "closed" });
+      const fake = fakeJira();
+      await capturePrompt(id, "update", fake);
+      const comment = fake.calls[1]!;
+      expect(comment).toContain("https://example.com/pr/1");
+      expect(comment).toContain("https://example.com/other/3097");
+      expect(comment).not.toContain("https://example.com/other/closed");
+    });
+  });
+
+  test("another session's PRs do not move this session's marker or settled gate", async () => {
+    await relatedFixture(async (id, otherId) => {
+      addTicketAndPr(id, "open");
+      addOtherSessionWork(otherId, "https://example.com/other/6", "merged", "body");
+      let runs = 0;
+      await jiraWatchPass(id, watchConfig("evaluate"), { refresh, deps: fakeJira().deps, runner: async () => { runs++; return verdict(); } });
+      expect(runs).toBe(0);
+    });
+  });
+});
+
+test("recheck re-runs a ticket already checked at the current marker but keeps the settled gate", async () => {
+  await checkFixture(async id => {
+    addTicketAndPr(id);
+    let runs = 0;
+    const options = { refresh, deps: fakeJira().deps, runner: async () => { runs++; return verdict("medium"); } };
+    await jiraWatchPass(id, watchConfig("evaluate"), options);
+    await jiraWatchPass(id, watchConfig("evaluate"), options);
+    expect(runs).toBe(1);
+    await jiraWatchPass(id, watchConfig("evaluate"), { ...options, recheck: true });
+    expect(runs).toBe(2);
+    upsertSessionPr({ sessionId: id, url: "https://example.com/pr/2", state: "draft" });
+    await jiraWatchPass(id, watchConfig("evaluate"), { ...options, recheck: true });
+    expect(runs).toBe(2);
+  });
+});
+
+describe("describeJiraCheckOutcome", () => {
+  const ticket = (key: string, check_result: string | null, check_reason: string | null, status_category: string | null = "new") => ({ key, check_result, check_reason, status_category });
+  test("lists each ticket's result and reason", () => {
+    expect(describeJiraCheckOutcome({ claimed: true, prs: [{ state: "merged" }], tickets: [ticket("ABC-1", "not_done", "AC2 missing"), ticket("ABC-2", "would_update", "Requirements met")] }))
+      .toBe("ABC-1: not_done — AC2 missing · ABC-2: would_update — Requirements met");
+  });
+  test("reports unchecked and already-done tickets without a reason", () => {
+    expect(describeJiraCheckOutcome({ claimed: true, prs: [{ state: "merged" }], tickets: [ticket("ABC-1", null, null), ticket("ABC-2", null, null, "done")] }))
+      .toBe("ABC-1: not_checked · ABC-2: already_done");
+  });
+  test("explains the settled-PR gate", () => {
+    expect(describeJiraCheckOutcome({ claimed: true, prs: [{ state: "merged" }, { state: "open" }], tickets: [ticket("ABC-1", "not_done", "old")] }))
+      .toBe("PRs not all merged/closed yet; nothing to check");
+  });
+  test("reports a check that is already running", () => {
+    expect(describeJiraCheckOutcome({ claimed: false, prs: [{ state: "merged" }], tickets: [] })).toBe("A Jira check is already running");
+  });
+  test("reports an error message", () => {
+    expect(describeJiraCheckOutcome({ error: new Error("Jira unreachable") })).toBe("Jira unreachable");
+  });
+});
+
+test("check_prs ticket entries carry status and the latest check verdict", async () => {
+  await checkFixture(id => {
+    upsertSessionJiraTicket({ sessionId: id, key: "ABC-1", status: "In Progress", statusCategory: "indeterminate" });
+    upsertSessionJiraTicket({ sessionId: id, key: "ABC-2", status: "To Do", statusCategory: "new" });
+    setJiraCheckResult(id, "ABC-1", "not_done", "AC2 missing", null, "2026-01-01");
+    const [checked, unchecked] = jiraTicketChecks(listSessionJiraTickets(id));
+    expect(checked).toMatchObject({ key: "ABC-1", status: "In Progress", statusCategory: "indeterminate", check: { result: "not_done", reason: "AC2 missing" } });
+    expect(typeof checked!.check!.at).toBe("string");
+    expect(unchecked).toEqual({ key: "ABC-2", status: "To Do", statusCategory: "new", check: null });
+  });
+});

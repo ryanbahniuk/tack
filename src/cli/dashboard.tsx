@@ -1,4 +1,4 @@
-import { triggerJiraWatch, jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
+import { describeJiraCheckOutcome, jiraWatchFinished, jiraWatchPass, spawnJiraWatcher } from "../jirawatch/watch";
 import { isSessionOpen } from "../db";
 import { spawnSessionReadmer } from "../session/readme";
 import { PUBLISHER_KINDS, selectReadmePublisher, type PublisherKind } from "../publish";
@@ -22,6 +22,7 @@ import {
   listInterruptedAgents,
   listAllSessionJiraTickets,
   listPendingAmendmentsBySession,
+  listSessionJiraTickets,
   listSessionJiraTicketsBySession,
   listSessionPrs,
   getAgent,
@@ -888,7 +889,12 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (config.jira.watch.mode === "off") return setNotice("Jira watch is off");
       if (!isSessionOpen(view.session)) return setNotice("session is not open");
       if (!view.tickets.length) return setNotice("no linked tickets");
-      try { triggerJiraWatch(view.session.id, config); setNotice("Jira check requested"); } catch (err) { setNotice((err as Error).message); }
+      const id = view.session.id;
+      setNotice("checking tickets…");
+      jiraWatchPass(id, config, { recheck: true })
+        .then(claimed => setNotice(describeJiraCheckOutcome({ claimed, prs: listSessionPrs(id), tickets: listSessionJiraTickets(id) })))
+        .catch(error => setNotice(describeJiraCheckOutcome({ error })))
+        .finally(refresh);
       return;
     }
     if (action === "t") {
