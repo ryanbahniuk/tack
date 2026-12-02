@@ -27,6 +27,18 @@ export function horizontalBars(rows: readonly { label: string; value: number }[]
   }).join("\n");
 }
 
+export function groupedBars(rows: readonly { label: string; a: number; b: number }[], width: number): [string, string][] {
+  const w = size(width);
+  const labelWidth = Math.min(18, Math.floor(w / 3));
+  const max = Math.max(0, ...rows.flatMap(r => [positive(r.a), positive(r.b)]));
+  const line = (label: string, n: number) => {
+    const value = String(positive(n));
+    const room = Math.max(0, w - labelWidth - value.length - 2);
+    return `${label.slice(0, labelWidth).padEnd(labelWidth)} ${"█".repeat(max ? Math.round(positive(n) / max * room) : 0)} ${value}`.slice(0, w);
+  };
+  return rows.map(r => [line(r.label, r.a), line("", r.b)]);
+}
+
 /** Labels and color identify paired rows; heights use one shared scale. */
 export function pairedBars(a: readonly number[], b: readonly number[], width: number): [string, string] {
   const first = compress(a, width), second = compress(b, width);

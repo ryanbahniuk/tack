@@ -5,7 +5,7 @@ import { PassThrough } from "node:stream";
 import { Box, Text, render } from "ink";
 import { migrate, getDb, readInsightEvents, createSession, upsertSessionPr, listSessionPrs, setSessionPrStatus, setSessionUsage, getSession } from "../src/db";
 import { aggregateInsights, localDay } from "../src/cli/stats";
-import { compress, heatmap, horizontalBars, pairedBars, sparkline, timeAxis } from "../src/cli/charts";
+import { compress, groupedBars, heatmap, horizontalBars, pairedBars, sparkline, timeAxis } from "../src/cli/charts";
 import { Dashboard } from "../src/cli/dashboard";
 import { Insights } from "../src/cli/insights";
 
@@ -200,6 +200,29 @@ describe("Unicode charts", () => {
   });
 });
 
+describe("groupedBars", () => {
+  test("opened and merged bars share one scale across every repo, with the label only on the first row", () => {
+    expect(groupedBars([{ label: "alpha", a: 4, b: 2 }, { label: "beta", a: 1, b: 8 }], 15)).toEqual([
+      ["alpha ████ 4", "      ██ 2"],
+      ["beta  █ 1", "      ███████ 8"],
+    ]);
+  });
+  test("zero, negative and non-finite values draw no bar and count as 0", () => {
+    expect(groupedBars([{ label: "a", a: 0, b: 0 }], 6)).toEqual([["a   0", "    0"]]);
+    expect(groupedBars([{ label: "a", a: -3, b: NaN }, { label: "b", a: Infinity, b: 2 }], 9)).toEqual([["a    0", "     0"], ["b    0", "    ███ 2"]]);
+  });
+  test("empty input returns no rows", () => {
+    expect(groupedBars([], 40)).toEqual([]);
+  });
+  test("every line stays within the width, including tiny widths", () => {
+    for (const width of [0, 1, 2, 3, 5, 10, 18, 40, 120]) {
+      for (const pair of groupedBars([{ label: "a very long repository name", a: 120, b: 7 }, { label: "x", a: 0, b: 1000 }], width)) {
+        for (const line of pair) expect(line.length).toBeLessThanOrEqual(width);
+      }
+    }
+  });
+});
+
 describe("chart labels and stretching", () => {
   test("whole bucket stretching and shared scales", () => {
     expect(sparkline([0, 1, 2], 10)).toBe("···▄▄▄███");
@@ -297,7 +320,7 @@ describe("Insights Ink smoke render", () => {
     expect(empty).toContain("no repos in range");
     db.close();
   });
-  test("split repositories panel ranks repos by PRs opened, breaking ties by merged, agents then name, and omits repos without PRs", async () => {
+  test("split repositories panel shows the top 3 repos by PRs opened as opened and merged row pairs under a legend, breaking ties by merged, agents then name, and omits repos without PRs", async () => {
     const stats = aggregateInsights([], "7d", now);
     stats.repos = [
       { repo: "busy", agents: 9, prs: 0, merged: 0, cost: 9 },
@@ -309,13 +332,19 @@ describe("Insights Ink smoke render", () => {
     ];
     const original = structuredClone(stats.repos);
     const frame = await renderFrame(<Insights stats={stats} width={60} rows={40} />, 60);
-    expect(frame).toContain("Repositories · PRs opened");
+    expect(frame).toContain("Repositories · PRs opened + merged");
     expect(frame).not.toContain("agent count");
     const lines = frame.split("\n");
-    const start = lines.findIndex(l => l.includes("Repositories · PRs opened"));
-    const bars = lines.slice(start + 1, start + 6).map(l => l.replace(/[│╰╯─]/g, "").trim());
-    expect(bars.map(l => l.split(" ")[0])).toEqual(["alpha", "delta", "zeta", "gamma", "beta"]);
-    expect(bars.map(l => l.split(" ").at(-1))).toEqual(["6", "2", "2", "2", "2"]);
+    const start = lines.findIndex(l => l.includes("Repositories · PRs opened + merged"));
+    const rows = lines.slice(start + 1, start + 8).map(l => l.replace(/[│╰╯─]/g, "").trim());
+    expect(rows[0]).toBe("█ Opened  █ Merged");
+    const pairs = [rows.slice(1, 3), rows.slice(3, 5), rows.slice(5, 7)];
+    expect(pairs.map(([opened]) => opened!.split(" ")[0])).toEqual(["alpha", "delta", "zeta"]);
+    expect(pairs.map(([opened]) => opened!.split(" ").at(-1))).toEqual(["6", "2", "2"]);
+    expect(pairs.map(([, merged]) => merged!.split(" ").at(-1))).toEqual(["0", "2", "1"]);
+    for (const [, merged] of pairs) expect(merged).not.toMatch(/[a-z]/);
+    expect(lines[start + 8]).toContain("╰");
+    expect(frame).not.toContain("gamma");
     expect(frame).not.toContain("busy");
     expect(stats.repos).toEqual(original);
   });
@@ -324,8 +353,9 @@ describe("Insights Ink smoke render", () => {
     stats.repos = [{ repo: "busy", agents: 9, prs: 0, merged: 0, cost: 9 }];
     const frame = await renderFrame(<Insights stats={stats} width={60} rows={40} />, 60);
     const lines = frame.split("\n");
-    const start = lines.findIndex(l => l.includes("Repositories · PRs opened"));
+    const start = lines.findIndex(l => l.includes("Repositories · PRs opened + merged"));
     expect(lines[start + 1]).toContain("no PRs in range");
+    expect(frame).not.toContain("█ Opened");
     expect(frame).not.toContain("busy");
     expect(frame).not.toContain("no repos in range");
   });
