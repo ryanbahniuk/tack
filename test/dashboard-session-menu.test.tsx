@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
+import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import {
   createSession, deleteSession, getSession, getSessionPr, listSessionPrs, setSessionPrFixEnabled,
@@ -75,7 +76,7 @@ test("session actions show labels, refuse missing amendments, and open README", 
     expect(ui.frame()).toContain("View amendments (0)");
     expect(ui.frame()).toContain("Hold (turns PR auto-fix off)");
     expect(ui.frame()).toContain("Archive");
-    await ui.press("m"); expect(ui.frame()).toContain("has no pending amendments");
+    await ui.press("m"); expect(sessionRow(ui.frame(), ui.id)).toContain("no pending amendments");
     await ui.press("S"); await ui.press("D"); expect(ui.frame()).toContain(`README actions · ${ui.id}`);
     await ui.press("q"); expect(ui.frame()).toContain("cancelled");
     await ui.press("S"); await ui.press("x"); expect(ui.frame()).toContain(`Stop ${ui.id}`);
@@ -102,7 +103,7 @@ test("archived sessions refuse restart and hold and show unarchive", async () =>
   try {
     await ui.press("a"); await ui.press("z"); await ui.press("S");
     expect(ui.frame()).toContain("Unarchive");
-    await ui.press("r"); expect(ui.frame()).toContain("is archived · a to unarchive");
-    await ui.press("S"); await ui.press("h"); expect(ui.frame()).toContain("is archived · a to unarchive");
+    await ui.press("r"); expect(ui.frame()).toContain("archived · a to unarchive");
+    await ui.press("S"); await ui.press("h"); expect(ui.frame()).toContain("archived · a to unarchive");
   } finally { ui.cleanup(); }
 });

@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
+import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import {
   createSession, deleteSession, getSession, getSessionPr, listSessionPrs, setSessionPrFixEnabled,
@@ -70,7 +71,7 @@ test("p with no PRs shows a notice instead of the menu", async () => {
   const ui = await mount({ prs: 0 });
   try {
     await ui.press("p");
-    expect(ui.frame()).toContain(`${ui.id} has no PRs yet`);
+    expect(sessionRow(ui.frame(), ui.id)).toContain("no PRs yet");
     expect(ui.frame()).not.toContain("Open in browser");
   } finally { ui.cleanup(); }
 });
@@ -151,12 +152,14 @@ test("poll is scoped to the chosen PR, or session-wide for All PRs", async () =>
     await ui.press("\r");
     await ui.press("p");
     expect(ui.spies.trigger).toHaveBeenLastCalledWith(ui.id, ui.config, undefined, { prId: ui.prs[0]!.id });
-    expect(ui.frame()).toContain("polling PRs for #1 · signalled watcher pid 42");
+    expect(sessionRow(ui.frame(), ui.id)).toContain("✔ PR poll queued #1");
+    expect(ui.frame()).not.toContain("pid 42");
+    expect(footerLines(ui.frame()).join("\n")).not.toContain("PR poll");
     await ui.press("p");
     await ui.press("\r");
     await ui.press("p");
     expect(ui.spies.trigger).toHaveBeenLastCalledWith(ui.id, ui.config, undefined, { prId: undefined });
-    expect(ui.frame()).toContain(`polling PRs for ${ui.id} · signalled watcher pid 42`);
+    expect(sessionRow(ui.frame(), ui.id)).toContain("✔ PR poll queued all PRs");
   } finally { ui.cleanup(); }
 });
 
@@ -225,7 +228,7 @@ test("All PRs toggle flips the session flag and leaves PR flags alone", async ()
     await new Promise(resolve => setTimeout(resolve, 25));
     expect(getSession(ui.id)!.pr_fix_enabled).toBe(0);
     expect(ui.prs.map(pr => getSessionPr(pr.id)!.pr_fix_enabled)).toEqual([1, 1]);
-    expect(ui.frame()).toContain(`PR auto-fix off for ${ui.id}`);
+    expect(sessionRow(ui.frame(), ui.id)).toContain("✔ PR auto-fix off for all PRs");
   } finally { ui.cleanup(); }
 });
 
