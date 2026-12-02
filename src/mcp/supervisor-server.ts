@@ -1,4 +1,5 @@
 import { triggerJiraWatch } from "../jirawatch/watch";
+import { jiraTicketChecks } from "../jirawatch/completion";
 import { existsSync, statSync } from "node:fs";
 import { inferPackage, readManifests } from "../prwatch/dependency";
 import { insertPrDependency, listPrDependencies, resetPrDependency } from "../db";
@@ -938,7 +939,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       description:
         "Snapshot of this session's pull requests as the PR watcher sees them: state, mergeability, " +
         "review feedback and failing CI checks (pending, and handled with the decision + reply link), and the pr_fix agents Tack " +
-        "spawned to address it, each with its run history (a PR's fix agent is reused across fix runs). Tack handles PR feedback, merge conflicts and failing CI automatically — use this to report " +
+        "spawned to address it, each with its run history (a PR's fix agent is reused across fix runs). jiraTickets lists the " +
+        "session's linked Jira tickets with their status and the latest completion-check verdict (result, reason, at; null if never checked). Tack handles PR feedback, merge conflicts and failing CI automatically — use this to report " +
         "on it. Read-only by default; refresh updates PR statuses immediately and wakes or starts the watcher " +
         "only if PRs remain open. Feedback handling happens asynchronously in the watcher. For any change " +
         "to an open PR (human follow-ups, a persistent conflict, a failed run), call fix_pr to update the same PR branch.",
@@ -955,6 +957,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         prFixEnabled: !!s.pr_fix_enabled,
         watcherPid: s.pr_watch_pid,
         prWatchEnabled: config.prWatch.enabled,
+        jiraTickets: jiraTicketChecks(listSessionJiraTickets(sessionId)),
         prs: listSessionPrs(sessionId).map((pr) => {
           const feedback = listPrFeedback(pr.id);
           const brief = (f: (typeof feedback)[number]) => ({
