@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { userGuidanceSection } from "../src/context/user-guidance";
 import * as store from "../src/artifacts/store";
 import { buildAgentContext } from "../src/context/build";
+import { CREDENTIAL_DENY } from "../src/runtimes/grok";
 
 test("personal guidance is last for every agent kind and absent when missing", () => {
   const dir = mkdtempSync(join(tmpdir(), "tack-agent-guidance-"));
@@ -57,18 +58,56 @@ test("every agent kind sees the default sandbox between coordination and finishi
   } finally { writer.mockRestore(); }
 });
 
-test("Claude lists allowed hosts and writable paths without exposing read paths", () => {
+test("Claude lists allowed hosts, writable paths and readable paths (reads plus writes) with subtree coverage", () => {
   let written = "";
   const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
   try {
     buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", runtime: "claude", sandbox: {
-      allowedDomains: ["registry.example", "gems.example"], readPaths: ["/secret/credentials"], writePaths: ["/gem/cache"],
+      allowedDomains: ["registry.example", "gems.example"], readPaths: ["/h/.rbenv"], writePaths: ["/gem/cache"],
     } });
     expect(written).toContain("registry.example, gems.example");
-    expect(written).toContain("/gem/cache");
-    expect(written).not.toContain("/secret/credentials");
+    expect(written).toContain("Writable outside your worktree: /gem/cache.");
+    expect(written).toContain("Readable outside your worktree: /h/.rbenv, /gem/cache. A directory grants its whole subtree");
     expect(written).toContain("blocked by the Tack agent sandbox");
   } finally { writer.mockRestore(); }
+});
+
+function sandboxSection(parts: Partial<Parameters<typeof buildAgentContext>[0]>): string {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", ...parts });
+  } finally { writer.mockRestore(); }
+  return written.split("## Sandbox")[1]!.split("\n## ")[0]!;
+}
+
+const managedDeny = { pattern: "/**/*.pem", source: "/Library/Application Support/ClaudeCode/managed-settings.json" };
+
+test("Claude lists Claude Code read denies with sources and says readPaths can't lift them", () => {
+  const section = sandboxSection({ runtime: "claude", claudeReadDenies: [managedDeny, { pattern: "/h/.aws", source: "/h/.claude/settings.json" }] });
+  expect(section).toContain("Claude Code settings outside Tack and override `agentSandbox`");
+  expect(section).toContain("- `/**/*.pem` (/Library/Application Support/ClaudeCode/managed-settings.json)");
+  expect(section).toContain("- `/h/.aws` (/h/.claude/settings.json)");
+  expect(section).toContain("can't be fixed with `readPaths`");
+  expect(section).toContain("name the rule and the path it blocked");
+  expect(section).toContain("do not ask for a `readPaths` entry");
+});
+
+test("Claude without any read denies gets no deny list", () => {
+  expect(sandboxSection({ runtime: "claude", claudeReadDenies: [] })).not.toContain("deny");
+});
+
+test("Grok lists Tack's own credential denies, not Claude Code's", () => {
+  const section = sandboxSection({ runtime: "grok", platform: "linux", claudeReadDenies: [managedDeny] });
+  for (const p of CREDENTIAL_DENY) expect(section).toContain(`- \`${p}\``);
+  expect(section).toContain("can't be fixed with `readPaths`");
+  expect(section).not.toContain("managed-settings.json");
+});
+
+test("Codex gets no deny list", () => {
+  const section = sandboxSection({ runtime: "codex", claudeReadDenies: [managedDeny] });
+  expect(section).not.toContain("deny");
+  expect(section).not.toContain("~/.ssh");
 });
 
 test("Codex enables network access for all hosts when a domain is allowed", () => {

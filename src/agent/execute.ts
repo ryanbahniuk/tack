@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
 import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel, roleModelKeys } from "../config/load";
+import { claudeReadDenies } from "../config/claude-policy";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
 import {
   createAgent,
@@ -136,6 +137,7 @@ export async function* runAgent(
     sandbox,
     unmatchedSandboxPatterns,
     tooBroadSandboxPatterns,
+    claudeReadDenies: model.runtime === "claude" ? claudeReadDenies() : undefined,
     runtime: model.runtime,
     sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
     kind: agent.kind,

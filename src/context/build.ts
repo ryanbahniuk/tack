@@ -1,6 +1,8 @@
 import { writeContextFile } from "../artifacts/store";
 import type { AgentKind } from "../db";
+import type { ClaudeReadDeny } from "../config/claude-policy";
 import type { RuntimeKind } from "../config/schema";
+import { CREDENTIAL_DENY } from "../runtimes/grok";
 import type { RunOptions } from "../runtimes/types";
 import { userGuidanceSection } from "./user-guidance";
 
@@ -13,6 +15,8 @@ export interface AgentContextParts {
   unmatchedSandboxPatterns?: string[];
   /** agentSandbox globs that matched too many paths at launch and were not granted. */
   tooBroadSandboxPatterns?: string[];
+  /** Claude Code Read deny rules from settings outside Tack (claude runtime only). */
+  claudeReadDenies?: ClaudeReadDeny[];
   runtime?: RuntimeKind;
   /** Defaults to `process.platform`; grok's network posture depends on it. */
   platform?: NodeJS.Platform;
@@ -109,12 +113,17 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
 
   const domains = parts.sandbox?.allowedDomains ?? [];
   const writes = parts.sandbox?.writePaths ?? [];
+  const reads = [...new Set([...(parts.sandbox?.readPaths ?? []), ...writes])];
   sections.push([
     "## Sandbox",
     "",
     "Shell commands run in an OS sandbox.",
     networkLine(parts.runtime, domains, parts.platform ?? process.platform),
     writes.length ? `Writable outside your worktree: ${writes.join(", ")}.` : "Only your worktree is writable.",
+    ...(reads.length
+      ? [`Readable outside your worktree: ${reads.join(", ")}. A directory grants its whole subtree, so never ask for a path under one of these.`]
+      : []),
+    ...readDenyLines(parts.runtime, parts.claudeReadDenies ?? []),
     ...(parts.unmatchedSandboxPatterns?.length
       ? [`These agentSandbox patterns matched nothing on disk: ${parts.unmatchedSandboxPatterns.join(", ")}.`]
       : []),
@@ -175,6 +184,29 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
   if (guidance) sections.push(guidance);
 
   return writeContextFile(parts.sessionId, `${parts.agentId}.context.md`, sections.join("\n\n") + "\n");
+}
+
+/**
+ * Read denies that win over agentSandbox, so the agent doesn't ask for a
+ * `readPaths` entry that can't work. Codex has none of its own.
+ */
+function readDenyLines(runtime: RuntimeKind | undefined, claude: ClaudeReadDeny[]): string[] {
+  const unfixable = "A read blocked by one of these can't be fixed with `readPaths`. If one blocks you, name the rule and the path it blocked in your final message, and do not ask for a `readPaths` entry.";
+  if (runtime === "claude" && claude.length) {
+    return [
+      "These Claude Code read deny rules come from Claude Code settings outside Tack and override `agentSandbox`:",
+      ...claude.map((d) => `- \`${d.pattern}\` (${d.source})`),
+      unfixable,
+    ];
+  }
+  if (runtime === "grok") {
+    return [
+      "Tack's grok sandbox profile always denies reads of these credential paths, overriding `agentSandbox`:",
+      ...CREDENTIAL_DENY.map((p) => `- \`${p}\``),
+      unfixable,
+    ];
+  }
+  return [];
 }
 
 /**

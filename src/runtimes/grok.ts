@@ -252,7 +252,7 @@ export function grokMcpToml(servers: McpServer[]): string {
   return out.join("\n") + "\n";
 }
 
-const CREDENTIAL_DENY = ["~/.ssh", "~/.aws", "~/.config/gh", "~/.gnupg", "**/.env", "**/*.pem"];
+export const CREDENTIAL_DENY = ["~/.ssh", "~/.aws", "~/.config/gh", "~/.gnupg", "**/.env", "**/*.pem"];
 
 /** Tack-home entries an agent run still needs: its context file and the state the
  * coordination MCP server reads, in case grok sandboxes MCP children too. */

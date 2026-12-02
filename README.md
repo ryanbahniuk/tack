@@ -480,10 +480,25 @@ agentSandbox: {
   are expanded to the matching files and directories each time an agent launches.
   A trailing `**` or `**/*` grants the directory before it (`~/.rbenv/**/*` grants
   `~/.rbenv`) without walking the tree, since a directory grants its whole subtree.
-  Entries already covered by a parent entry in the same list are dropped. A glob
+  A glob
   that matches nothing, or more than 256 paths, is not granted and is named in the
   agent's context so it can report it; use a directory entry instead of a broad
   glob. Entries without glob characters pass through as-is.
+- A directory entry grants its whole subtree, so a path under one adds nothing.
+  Tack drops an entry that a parent entry in the same list already covers, and a
+  `readPaths` entry at or under a `writePaths` entry, since writable paths are
+  readable too. `read_config` lists these under `effective.agentSandbox.redundant`
+  next to the resolved `readable`, `writable` and `allowedDomains`.
+- **Claude Code deny rules win.** `Read(...)` entries in `permissions.deny` and
+  `sandbox.filesystem.denyRead` in Claude Code's own settings (managed
+  `managed-settings.json` and `managed-settings.d/*.json`, often org-managed, and
+  `~/.claude/settings.json`) also apply to the sandbox and override `agentSandbox`
+  allowances. A rule like `Read(//**/*.pem)` blocks those files under an allowed
+  `~/.rbenv` too, and no `readPaths` entry can lift it. Tack reads only these deny
+  patterns (never anything else in those files), lists them in claude agents'
+  context and in `read_config` as `effective.agentSandbox.claudeReadDenies`, and
+  leaves them alone: changing one is a decision for whoever owns that policy.
+  Grok agents see Tack's own fixed credential denies the same way.
 - Only worktree agents get it. The supervisor, summaries and read-only runs never do.
 - **Claude** adds the domains to `sandbox.network.allowedDomains`, `readPaths` (and
   `writePaths`) to `sandbox.filesystem.allowRead`, and `writePaths` to
