@@ -51,7 +51,8 @@ export function shellPickerOptions(input: {
   const claimed = new Set(prRows.flatMap(o => o.kind === "pr" && o.workspace ? [o.workspace.id] : []));
   const workspaceRows: ShellOption[] = onDisk.filter(a => !claimed.has(a.id)).map(a => {
     const pr = linkedPr(a, prs);
-    const label = pr ? `PR #${pr.number ?? "?"} ${a.id} · ${a.project_name}` : `scratch ${a.id} · ${a.project_name}`;
+    const branch = pr?.head_branch ?? a.branch;
+    const label = pr ? [`workspace ${a.id}`, branch, a.project_name].filter(part => part != null).join(" · ") : `scratch ${a.id} · ${a.project_name}`;
     return { kind: "workspace", label, detail: detail(a), project: a.project_name, workspace: a };
   });
   const newRows: ShellOption[] = manualProjectCandidates(projects, agents)

@@ -383,7 +383,10 @@ describe("shell picker options", () => {
   test("a PR workspace whose PR closed still shows so it can be discarded", () => {
     const linked = row({ id: "agt_pr", worktree_path: "/live/pr", session_pr_id: "pr_1" });
     const options = shellPickerOptions({ projects: ["app"], agents: [linked], prs: [pr({ state: "merged" })], exists, collapse });
-    expect(options.map(o => o.label)).toEqual(["PR #12 agt_pr · app", "New scratch · app"]);
+    expect(options.map(o => o.label)).toEqual(["workspace agt_pr · feature · app", "New scratch · app"]);
+    expect(options[0]!.label).not.toContain("PR #");
+    expect(shellPickerOptions({ projects: ["app"], agents: [linked], prs: [pr({ state: "merged", head_branch: null })], exists, collapse })[0]!.label)
+      .toBe("workspace agt_pr · b · app");
   });
   test("an empty session still offers New scratch rows", () => {
     expect(shellPickerOptions({ projects: ["a", "b"], agents: [], prs: [], exists, collapse }).map(o => o.label))
