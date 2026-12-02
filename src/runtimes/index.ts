@@ -1,11 +1,12 @@
 import type { RuntimeKind } from "../config/schema";
 import { ClaudeRuntime } from "./claude";
 import { CodexRuntime } from "./codex";
+import { GrokRuntime } from "./grok";
 import type { Runtime } from "./types";
 
 export * from "./types";
 export { costFromPricing } from "./pricing";
-export { MODEL_CATALOG, pickReplacement, pricingFor } from "./catalog";
+export { MODEL_CATALOG, pickReplacement, pricingFor, replacementFor } from "./catalog";
 export { fetchPricingCatalog, pricingForModel, MODELS_DEV_URL } from "./pricing-sync";
 export {
   resolveRuntime,
@@ -20,6 +21,7 @@ export {
   ensureRuntimeInstalled,
   installRuntime,
   installPlanFor,
+  isVerifyOnlyRuntime,
   type EnsureResult,
   type EnsureAction,
   type InstallPlan,
@@ -33,5 +35,7 @@ export function selectRuntime(kind: RuntimeKind): Runtime {
       return new ClaudeRuntime();
     case "codex":
       return new CodexRuntime();
+    case "grok":
+      return new GrokRuntime();
   }
 }

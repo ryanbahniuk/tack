@@ -5,11 +5,52 @@ import { delimiter, dirname, join } from "node:path";
 import type { RuntimeKind, RuntimeSettings, TackConfig } from "../config/schema";
 import { forgetRuntimeVersion, managedRuntimeBin, managedRuntimeDir, runtimeVersion } from "./resolve";
 
-/** npm packages that ship each runtime CLI. */
-const PACKAGE: Record<RuntimeKind, string> = {
+/** npm packages that ship each runtime CLI. A runtime without one (grok ships only
+ * a piped shell installer, which Tack never runs) is verify-only: see `verifyOnly`. */
+const PACKAGE: Partial<Record<RuntimeKind, string>> = {
   claude: "@anthropic-ai/claude-code",
   codex: "@openai/codex",
 };
+
+/** How the human installs a verify-only runtime themselves. */
+const MANUAL_INSTALL: Partial<Record<RuntimeKind, string>> = {
+  grok: "install Grok Build yourself (see https://docs.grok.com/build), then run `grok login`",
+};
+
+export function isVerifyOnlyRuntime(kind: RuntimeKind): boolean {
+  return PACKAGE[kind] === undefined;
+}
+
+/**
+ * The install paths for a runtime Tack can't install: report what's on PATH (or
+ * the configured `bin`) and check any `version` pin against it, never fetching or
+ * updating anything.
+ */
+function verifyOnly(config: TackConfig, kind: RuntimeKind): EnsureResult {
+  const settings = config.runtimes[kind];
+  const bin = settings?.bin ?? kind;
+  const hint = MANUAL_INSTALL[kind] ?? `install ${kind} yourself`;
+  let version: string;
+  try {
+    version = runtimeVersion(bin, kind);
+  } catch (err) {
+    if (settings?.bin) return { kind, action: "failed", message: `${(err as Error).message} — ${hint}` };
+    const pin = settings?.version ? ` (pinned ${settings.version}; Tack doesn't install ${kind})` : "";
+    return settings?.version
+      ? { kind, action: "failed", message: `${kind} not found${pin} — ${hint}` }
+      : { kind, action: "unpinned-missing", message: `${kind} not found — ${hint}` };
+  }
+  if (settings?.version && !version.includes(settings.version)) {
+    return {
+      kind,
+      action: "mismatch",
+      bin,
+      version,
+      message: `pins ${settings.version} — Tack doesn't install ${kind}; update it yourself or re-pin`,
+    };
+  }
+  return { kind, action: "present", bin, version };
+}
 
 export type EnsureAction =
   | "present" // already installed at the required version (or an unpinned binary is on PATH / already latest)
@@ -41,6 +82,7 @@ export interface EnsureResult {
  *                       (`tack runtimes install` fetches the latest; see `installRuntime`).
  */
 export function ensureRuntimeInstalled(config: TackConfig, kind: RuntimeKind): EnsureResult {
+  if (isVerifyOnlyRuntime(kind)) return verifyOnly(config, kind);
   const settings = config.runtimes[kind];
 
   if (settings?.bin) {
@@ -93,13 +135,15 @@ export function ensureRuntimeInstalled(config: TackConfig, kind: RuntimeKind): E
  * Uses a package manager (never a piped shell installer). Streams output so the
  * install is visible, not silent. */
 function installManaged(kind: RuntimeKind, version: string): void {
+  const pkg = PACKAGE[kind];
+  if (!pkg) throw new Error(`Tack can't install ${kind}: ${MANUAL_INSTALL[kind] ?? "install it yourself"}`);
   const dir = managedRuntimeDir(kind, version);
   mkdirSync(dir, { recursive: true });
   const pkgJson = join(dir, "package.json");
   if (!existsSync(pkgJson)) {
     writeFileSync(pkgJson, JSON.stringify({ name: `tack-runtime-${kind}`, private: true }) + "\n");
   }
-  const spec = `${PACKAGE[kind]}@${version}`;
+  const spec = `${pkg}@${version}`;
   const r = spawnSync("bun", ["add", spec], { cwd: dir, stdio: "inherit", encoding: "utf8" });
   if (r.error) throw new Error(`bun add ${spec} failed: ${r.error.message}`);
   if (r.status !== 0) throw new Error(`bun add ${spec} exited with code ${r.status}`);
@@ -217,13 +261,18 @@ function sameDirReal(a: string, b: string): boolean {
  * when there is one, so a shadowing copy elsewhere on PATH can't mislabel the
  * result; that shadowing is reported as a `warning` instead.
  */
-export function installLatestRuntime(kind: RuntimeKind): EnsureResult {
+export function installLatestRuntime(kind: RuntimeKind, config?: TackConfig): EnsureResult {
+  const pkg = PACKAGE[kind];
+  if (!pkg) {
+    forgetRuntimeVersion(config?.runtimes[kind]?.bin ?? kind);
+    return verifyOnly(config ?? ({ runtimes: {} } as TackConfig), kind);
+  }
   const binDir = bunGlobalBinDir();
   const globalBin = join(binDir, kind);
   const versionOf = () => (existsSync(globalBin) ? freshVersion(globalBin) : freshVersion(kind));
   const before = versionOf();
 
-  const spec = `${PACKAGE[kind]}@latest`;
+  const spec = `${pkg}@latest`;
   const r = spawnSync("bun", ["add", "-g", spec], { stdio: "inherit", encoding: "utf8" });
   if (r.error) return { kind, action: "failed", message: `bun add -g ${spec} failed: ${r.error.message}` };
   if (r.status !== 0) return { kind, action: "failed", message: `bun add -g ${spec} exited with code ${r.status}` };
@@ -254,6 +303,6 @@ export function installLatestRuntime(kind: RuntimeKind): EnsureResult {
  */
 export function installRuntime(config: TackConfig, kind: RuntimeKind): EnsureResult {
   return installPlanFor(config.runtimes[kind]) === "latest"
-    ? installLatestRuntime(kind)
+    ? installLatestRuntime(kind, config)
     : ensureRuntimeInstalled(config, kind);
 }

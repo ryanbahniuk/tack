@@ -6,8 +6,8 @@ file is the day-to-day contributor guide and points there for anything deeper.
 
 ## What Tack is (one line)
 
-A runtime-neutral supervisor that drives Claude Code (`claude`) and the Codex CLI
-(`codex`) as interchangeable "runtimes" to plan and coordinate parallel coding work
+A runtime-neutral supervisor that drives Claude Code (`claude`), the Codex CLI
+(`codex`) and, for headless runs only, Grok Build (`grok`) as interchangeable "runtimes" to plan and coordinate parallel coding work
 in isolated git worktrees. See SPEC.md §1–§3 for the model (Supervisor + Agents).
 
 ## Stack & setup
@@ -35,7 +35,7 @@ bin/tack.ts              CLI entry (citty) + hidden __mcp / __supervisor-mcp / _
 src/config/              schema, load, starter template
 src/boot/                session worktree boot recipes, execution, and locks
 src/db/                  connection, migrate (schema), repositories, index
-src/runtimes/            types (Runtime/AgentEvent), claude.ts, codex.ts, proc.ts, pricing.ts, pricing-sync.ts (models.dev), resolve.ts, install.ts
+src/runtimes/            types (Runtime/AgentEvent), claude.ts, codex.ts, grok.ts, proc.ts, pricing.ts, pricing-sync.ts (models.dev), resolve.ts, install.ts
 src/mcp/                 coordination-server.ts (agents), supervisor-server.ts (supervisor: spawn/continue/touches/dependsOn, check_conflicts)
 src/agent/               execute.ts (prepare/run + activity/error), continue.ts (pre-PR continuation), detached.ts (background runner, dependency self-gate + retry)
 src/supervisor/          supervise.ts (runner), context.ts (system context), conflicts.ts (overlap/collision detection), write-guard.ts (publishable-page write scope)
@@ -78,8 +78,8 @@ src/artifacts/store.ts   refs → files (the DB only stores paths)
   guidance files.
 - **Comment the "why," match surrounding density.** Dense doc-comments explain
   intent and non-obvious decisions, as in the existing files.
-- **Cost:** trust claude's `total_cost_usd`; compute codex from tokens × pricing.
-  Codex models without pricing report no cost — keep that guardrail (SPEC §5).
+- **Cost:** trust claude's `total_cost_usd`; compute codex and grok from tokens × pricing.
+  Models without pricing report no cost — keep that guardrail (SPEC §5).
 - **Git:** never commit unless explicitly asked.
 
 ## Common extensions
@@ -145,6 +145,12 @@ review/auto-fix on all of a session's PRs or one, and `s` squashes a single PR o
   scratch `TACK_HOME`.
 - Live runs cost money and mutate repos — validate with `tack agent <project>
   "<small task>"` before `tack session create`.
+- **Grok (v1) is headless-only and verify-only.** `loadConfig` rejects it on
+  `supervisor`/`readme`. Tack never installs it (no npm package; `PACKAGE` is
+  partial). Each run writes git-excluded `.grok/config.toml` + `.grok/sandbox.toml`
+  into the worktree and refuses repos that track them. `restrict_network` is a
+  no-op on macOS. Its streaming-json schema is undocumented, so re-check
+  `src/runtimes/grok.ts`'s extractors against real output.
 - **Codex `--json` parsing is version-fragile** (targets an internal build); if you
   bump codex, re-check the field extractors in `src/runtimes/codex.ts`.
 - MCP servers speak their protocol over **stdout** — the `__mcp` / `__supervisor-mcp`

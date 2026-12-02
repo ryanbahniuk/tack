@@ -81,3 +81,27 @@ test("Codex enables network access for all hosts when a domain is allowed", () =
     expect(written).toContain("Network access is on for all hosts");
   } finally { writer.mockRestore(); }
 });
+
+test("Grok on macOS always has network, since grok can't restrict it there", () => {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", runtime: "grok", platform: "darwin" });
+    expect(written).toContain("Network access is on for all hosts");
+    expect(written).not.toContain("There is no network access");
+  } finally { writer.mockRestore(); }
+});
+
+test("Grok on Linux has no network without allowed domains and all hosts with any", () => {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", runtime: "grok", platform: "linux" });
+    expect(written).toContain("There is no network access");
+    buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", runtime: "grok", platform: "linux", sandbox: {
+      allowedDomains: ["registry.example"], readPaths: [], writePaths: [],
+    } });
+    expect(written).toContain("Network access is on for all hosts");
+    expect(written).not.toContain("registry.example");
+  } finally { writer.mockRestore(); }
+});

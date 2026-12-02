@@ -1,4 +1,4 @@
-import type { Model, Pricing, RuntimeKind } from "../config/schema";
+import { runtimeServesRole, type Model, type Pricing, type RuntimeKind } from "../config/schema";
 
 /**
  * The models each runtime CLI offers, keyed by runtime. When a runtime can list its
@@ -48,6 +48,20 @@ export const MODEL_CATALOG: Record<RuntimeKind, Model[]> = {
       effort: "medium",
       // UNVERIFIED placeholder rates — run `tack models sync` to fill from models.dev
       pricing: { inputPer1M: 4, outputPer1M: 20, cacheReadPer1M: 0.4, cacheWritePer1M: 5 },
+    },
+  ],
+  grok: [
+    {
+      key: "grok-4.7",
+      provider: "xai",
+      name: "Grok",
+      version: "4.7",
+      runtime: "grok",
+      id: "grok-4.7",
+      effort: "high",
+      // Standard-tier Grok Build overage rates from docs.grok.com (models-and-pricing);
+      // not cross-checked against models.dev. Long-context and Fast tiers cost more.
+      pricing: { inputPer1M: 2, outputPer1M: 6, cacheReadPer1M: 0.5 },
     },
   ],
 };
@@ -113,4 +127,26 @@ export function pickReplacement(stale: Model, pool: Model[]): Model | undefined 
     return sameFamily.reduce((best, m) => (compareVersions(m.version, best.version) > 0 ? m : best));
   }
   return pool[0];
+}
+
+/**
+ * The model a role pinned to the stale model `stale` moves to during `tack models
+ * sync`. `candidates` are the configured models still offered, and `rank` orders
+ * them best-first. The pool is the stale model's provider, on its own runtime when
+ * any such model is configured, else on another runtime. Provider alone isn't enough
+ * now that grok hosts anthropic/openai/google models: a stale claude pin must not
+ * drift onto grok's `claude-opus-5-5` while a claude model is available. A runtime
+ * that can't serve the role (grok on `supervisor` / `readme`) is never picked.
+ */
+export function replacementFor(
+  stale: Model,
+  role: string,
+  candidates: Model[],
+  rank: (m: Model) => number = () => 0,
+): Model | undefined {
+  const eligible = candidates
+    .filter((m) => m.key !== stale.key && m.provider === stale.provider && runtimeServesRole(m.runtime, role))
+    .sort((a, b) => rank(a) - rank(b));
+  const sameRuntime = eligible.filter((m) => m.runtime === stale.runtime);
+  return pickReplacement(stale, sameRuntime.length ? sameRuntime : eligible);
 }

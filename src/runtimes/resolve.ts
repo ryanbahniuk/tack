@@ -49,19 +49,34 @@ export function runtimeBin(config: TackConfig, kind: RuntimeKind): string {
   return kind;
 }
 
-/** Runs `<bin> --version` (cached) and returns its trimmed output. Throws a clear
- * error if the binary can't be executed. */
-export function runtimeVersion(bin: string): string {
+/**
+ * The argv tried, in order, to read a runtime's version. Grok documents `grok
+ * version` and may not accept `--version`, so it falls back. claude and codex get
+ * only `--version`: an unknown positional would start a real (billed) session.
+ */
+const VERSION_ARGVS: Record<RuntimeKind, string[][]> = {
+  claude: [["--version"]],
+  codex: [["--version"]],
+  grok: [["--version"], ["version"]],
+};
+
+/** Runs `<bin> --version` (cached; per `kind` see `VERSION_ARGVS`) and returns its
+ * trimmed output. Throws a clear error if the binary can't be executed. */
+export function runtimeVersion(bin: string, kind?: RuntimeKind): string {
   const cached = versionCache.get(bin);
   if (cached !== undefined) return cached;
-  const r = spawnSync(bin, ["--version"], { encoding: "utf8" });
-  if (r.error || r.status !== 0) {
-    const why = r.error ? r.error.message : (r.stderr || "non-zero exit").trim();
-    throw new Error(`Cannot run runtime binary "${bin}": ${why}`);
+  let why = "";
+  for (const argv of kind ? VERSION_ARGVS[kind] : [["--version"]]) {
+    const r = spawnSync(bin, argv, { encoding: "utf8", timeout: 30_000 });
+    if (!r.error && r.status === 0) {
+      const version = (r.stdout || "").trim();
+      versionCache.set(bin, version);
+      return version;
+    }
+    why = r.error ? r.error.message : (r.stderr || "non-zero exit").trim();
+    if (r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT") break;
   }
-  const version = (r.stdout || "").trim();
-  versionCache.set(bin, version);
-  return version;
+  throw new Error(`Cannot run runtime binary "${bin}": ${why}`);
 }
 
 /** Drops a cached `--version` so the next read re-spawns the binary — needed after
@@ -94,7 +109,7 @@ function mismatchMessage(kind: RuntimeKind, bin: string, version: string, pinned
  */
 export function resolveRuntime(config: TackConfig, kind: RuntimeKind): ResolvedRuntime {
   const bin = runtimeBin(config, kind);
-  const version = runtimeVersion(bin);
+  const version = runtimeVersion(bin, kind);
   const pinned = config.runtimes[kind]?.version;
   const policy = config.runtimes[kind]?.versionPolicy ?? DEFAULT_VERSION_POLICY;
   const satisfied = !pinned || version.includes(pinned);

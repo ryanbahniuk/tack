@@ -198,7 +198,7 @@ Two sources, reconciled behind one `AgentEvent`:
   "runtime"` (authoritative).
 - **codex** reports **tokens only** → Tack computes USD from the model's `pricing`
   table (USD per 1M tokens) → `cost_source = "pricing"`. Codex models therefore
-  **must** carry pricing to yield a cost.
+  **must** carry pricing to yield a cost. **grok** is costed the same way.
 
 `sessionTotalCost = supervisor conversation cost + Σ agent costs`, derived on read
 so background agents stay authoritative for their own spend.
@@ -241,7 +241,10 @@ ensure the pinned versions are present. If a pinned version isn't already instal
 @anthropic-ai/claude-code@<v>` / `@openai/codex@<v>`), never a piped shell
 installer, and never over a global/system install. An explicit `bin` override is
 verified only (Tack never installs over a user-managed path); an unpinned runtime is
-reported present if on PATH, otherwise left to the user. `tack runtimes doctor`
+reported present if on PATH, otherwise left to the user. **grok is verify-only**: it
+ships only as a piped shell installer, so `PACKAGE` has no entry for it and every
+install path just checks the binary (and any pin), telling the human to install
+Grok Build and `grok login` themselves. It never runs curl or `grok update`. `tack runtimes doctor`
 reports resolution, drift, and pin status without changing anything; `tack runtimes
 list` gives a status overview; and `tack runtimes sync` re-pins each runtime to the
 version currently installed (the one-command fix after a background CLI upgrade).
@@ -329,14 +332,14 @@ Every runtime normalizes to one streaming contract (`src/runtimes/types.ts`):
 
 ```ts
 interface Runtime {
-  readonly kind: "claude" | "codex";
+  readonly kind: "claude" | "codex" | "grok";
   run(opts: RunOptions): AsyncIterable<AgentEvent>;
 }
 ```
 
 `AgentEvent` = `session | text | tool_call | tool_result | usage | cost | log |
 done | error`. `RunOptions` carries the resolved `bin`, `model`, worktree `cwd`,
-`sessionRef` (pre-assigned UUID for claude / captured for codex), `contextFile`,
+`sessionRef` (pre-assigned UUID for claude and grok / captured for codex), `contextFile`,
 `mcpServers[]`, `readOnly` (supervisor) and `addDirs` (extra read scope).
 
 Adapter specifics, hidden behind the interface:
@@ -412,6 +415,31 @@ Adapter specifics, hidden behind the interface:
   `session_meta`; cost computed from the final `token_count` × pricing. Codex's
   `--json` schema is version-fragile (targets an internal ~0.15x build), so parsing
   is defensive — see the field-extraction helpers.
+- **grok** (`src/runtimes/grok.ts`, Grok Build): **headless only in v1**. It backs
+  worker, `pr_fix` and review agents and the read-only `summary` role. `loadConfig`
+  rejects grok on `supervisor` / `readme`, whose attended hooks are claude-only.
+  The command is `grok -p <prompt> --output-format streaming-json --no-auto-update
+  --cwd <wt> -m <id> [--effort] -s <uuid>`, or `-r <id> [--fork-session]` to
+  resume. Write runs use `--always-approve --sandbox tack-agent`. Read-only runs
+  use `--sandbox read-only --deny Edit [--deny Bash]`. It never passes `--sandbox
+  off`, grok's default.
+  - Grok has no inline MCP or sandbox flags. Before each run the adapter writes
+    Tack-owned `.grok/config.toml` (only `[mcp_servers.*]`) and `.grok/sandbox.toml`
+    (only `[profiles.tack-agent]`) into the cwd, and adds `.grok/` to the repo's
+    `info/exclude` (`git rev-parse --git-path`).
+  - A repo that tracks either file is refused, never overwritten.
+  - Compat MCP imports are off (`GROK_CLAUDE_MCPS_ENABLED=0`,
+    `GROK_CURSOR_MCPS_ENABLED=0`). Compat rules still load.
+  - The context file goes through `--rules` as a directive to read it.
+  - The streaming-json schema is undocumented, so parsing is defensive and
+    accepts Claude-style, flat delta and ACP-style events. Cost comes from tokens ×
+    pricing, and `recoverUsage` returns null.
+  - `listModels` parses the plain-text `grok models` listing: bullets under
+    `Available models:`, default first. Anything off-shape is null. Grok hosts other
+    vendors' ids, so keys are namespaced (`grok-` ids stay, others get a `grok-`
+    prefix), and sync identifies models by (runtime, id). Stale-pin replacement
+    (`replacementFor`) prefers the same runtime and never picks a runtime that
+    can't serve the role.
 
 A shared streaming helper (`src/runtimes/proc.ts`) spawns the subprocess, tees raw
 stdout/stderr to the log, and yields parsed JSON lines.
@@ -1099,6 +1127,12 @@ supervisor never uses them to change an existing one.
   `resume` like the rest. With nothing configured, the argv is unchanged. Read
   paths expose whatever credentials they hold (e.g. `~/.bundle/config`) to agent
   shell commands. The agent context describes the effective sandbox.
+  Grok writes these into the `tack-agent` profile (`extends = "workspace"`). It
+  adds the worktree's git dirs and `writePaths` as `read_write`. Its `deny` covers
+  credential paths plus Tack's home except the worktree, the context file and the
+  coordination server's state. `restrict_network` is set unless any domain is
+  allowed. Grok enforces it on Linux only, so on macOS grok agents always have
+  network, and the context says so.
 - **Codex context injection** is a `developer_instructions` directive to read the
   context file, so it relies on the agent actually reading it. The file-based
   alternative (`model_instructions_file`, née `experimental_instructions_file` —

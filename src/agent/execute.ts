@@ -182,7 +182,7 @@ export async function* runAgent(
     cwd: worktree.path,
     model,
     bin: resolved.bin,
-    // Claude adopts a pre-assigned UUID; codex ignores it and reports its own.
+    // Claude and grok adopt a pre-assigned UUID; codex ignores it and reports its own.
     sessionRef: resume ? agent.resume_ref! : uuid(),
     resume,
     fork: continuation && !agent.continuation_started_at,

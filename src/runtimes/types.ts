@@ -10,7 +10,7 @@ export interface RunOptions {
   bin: string;
   /**
    * Resume handle. On a fresh run this is a pre-assigned id we want the runtime to
-   * adopt (claude `--session-id`); on a continuation it's the id to resume. Codex
+   * adopt (claude `--session-id`, grok `-s`); on a continuation it's the id to resume. Codex
    * can't pre-assign, so on a fresh run it's ignored and the real id arrives as a
    * `session` event.
    */

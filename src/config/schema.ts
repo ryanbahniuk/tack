@@ -5,8 +5,17 @@ import { z } from "zod";
  * exactly one runtime. Bedrock (for open-weight models) is intentionally absent
  * until Chime approves it — when it lands it becomes a third runtime here.
  */
-export const RuntimeKind = z.enum(["claude", "codex"]);
+export const RuntimeKind = z.enum(["claude", "codex", "grok"]);
 export type RuntimeKind = z.infer<typeof RuntimeKind>;
+
+/** Roles whose attended hooks (plan approval, prompt and permission notifications)
+ * only claude implements, so headless-only runtimes can't back them. */
+export const ATTENDED_ROLES = ["supervisor", "readme"] as const;
+const HEADLESS_ONLY_RUNTIMES: readonly RuntimeKind[] = ["grok"];
+
+export function runtimeServesRole(runtime: RuntimeKind, role: string): boolean {
+  return !(HEADLESS_ONLY_RUNTIMES.includes(runtime) && (ATTENDED_ROLES as readonly string[]).includes(role));
+}
 
 /**
  * Structured facts about a repo's tech stack, auto-filled by the summary model
@@ -151,6 +160,7 @@ export const RuntimesSchema = z
   .object({
     claude: RuntimeSettingsSchema.optional(),
     codex: RuntimeSettingsSchema.optional(),
+    grok: RuntimeSettingsSchema.optional(),
   })
   .default({});
 export type Runtimes = z.infer<typeof RuntimesSchema>;

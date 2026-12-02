@@ -1,9 +1,10 @@
 /** The config scaffold written by `tack init`. Kept as a template string so the
  * generated file is a clean, user-editable TS module. */
 export const STARTER_CONFIG = `// Tack config. \`roles\` pins each function to a model by \`key\`; \`models\` maps a
-// model key to its provider/name/version, runtime (claude | codex), and the id
-// passed to that CLI. Codex models must carry \`pricing\` (USD per 1M tokens) to
-// get a cost, since Codex reports tokens only. Claude reports cost directly and
+// model key to its provider/name/version, runtime (claude | codex | grok), and the id
+// passed to that CLI. Codex and grok models must carry \`pricing\` (USD per 1M
+// tokens) to get a cost, since they report tokens only. grok is for headless roles
+// (agent, summary) only. Claude reports cost directly and
 // ignores pricing.
 export default ({
   projects: [

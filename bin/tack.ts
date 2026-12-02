@@ -97,6 +97,7 @@ import { runPrWatcher, triggerPrWatch } from "../src/prwatch/watch";
 import {
   ensureRuntimeInstalled,
   installPlanFor,
+  isVerifyOnlyRuntime,
   installRuntime,
   fetchPricingCatalog,
   pricingForModel,
@@ -105,16 +106,16 @@ import {
   DEFAULT_VERSION_POLICY,
   MODEL_CATALOG,
   MODELS_DEV_URL,
-  pickReplacement,
+  replacementFor,
   selectRuntime,
   type EnsureResult,
 } from "../src/runtimes";
 import type { Pricing } from "../src/config/schema";
-import type { RuntimeKind, TackConfig } from "../src/config/schema";
+import { RuntimeKind as RuntimeKindSchema, type RuntimeKind, type TackConfig } from "../src/config/schema";
 
 const usd = (n: number) => pc.green(`$${n.toFixed(4)}`);
 
-const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex"];
+const RUNTIME_KINDS: RuntimeKind[] = [...RuntimeKindSchema.options];
 
 /** `ensureConfigExists` + `loadConfig`, the opening move of most commands. */
 async function requireConfig(): Promise<TackConfig> {
@@ -145,7 +146,7 @@ function ensureRuntimes(
     const pin = config.runtimes[kind]?.version;
     if (plan === "pinned" && pin && !isPresentAtManagedOrPath(config, kind, pin)) {
       console.log(pc.dim(`Installing ${kind} ${pin}…`));
-    } else if (plan === "latest" && opts.latest) {
+    } else if (plan === "latest" && opts.latest && !isVerifyOnlyRuntime(kind)) {
       console.log(pc.dim(`Installing latest ${kind} (bun add -g)…`));
     }
     const res = opts.latest ? installRuntime(config, kind) : ensureRuntimeInstalled(config, kind);
@@ -186,7 +187,9 @@ function ensureLine(res: EnsureResult): string {
     case "upgraded":
       return `${label} ${pc.green("upgraded")}  ${found}`;
     case "unpinned-missing":
-      return `${label} ${pc.yellow("not found")} — run \`tack runtimes install ${res.kind}\` to install the latest`;
+      return isVerifyOnlyRuntime(res.kind)
+        ? `${label} ${pc.yellow("not found")} — ${res.message ?? `install ${res.kind} yourself`}`
+        : `${label} ${pc.yellow("not found")} — run \`tack runtimes install ${res.kind}\` to install the latest`;
     case "mismatch":
       return `${label} ${pc.red("mismatch")} ${res.bin} ${pc.dim(res.version ?? "")} (${res.message})`;
     case "failed":
@@ -220,9 +223,10 @@ const init = defineCommand({
 
     // Always end on the explicit next step: setup is `tack init` → `tack runtimes
     // install` → log in. Target only the missing runtimes when that's a subset.
-    const missing = results.filter((r) => r.action === "unpinned-missing").map((r) => r.kind);
-    const target = missing.length > 0 && missing.length < RUNTIME_KINDS.length ? ` ${missing.join(" ")}` : "";
-    const what = missing.length > 0 ? missing.join(" + ") : RUNTIME_KINDS.join(" + ");
+    const installable = RUNTIME_KINDS.filter((k) => !isVerifyOnlyRuntime(k));
+    const missing = results.filter((r) => r.action === "unpinned-missing" && !isVerifyOnlyRuntime(r.kind)).map((r) => r.kind);
+    const target = missing.length > 0 && missing.length < installable.length ? ` ${missing.join(" ")}` : "";
+    const what = missing.length > 0 ? missing.join(" + ") : installable.join(" + ");
     console.log(pc.dim(`\nNext: run \`tack runtimes install${target}\` to install the latest ${what} and sync models.`));
   },
 });
@@ -231,10 +235,10 @@ const runtimeInstall = defineCommand({
   meta: {
     name: "install",
     description:
-      "Install the runtimes (default: claude + codex) — latest release unless pinned, pins into ~/.tack/runtimes — then sync models",
+      "Install the runtimes (default: all) — latest release unless pinned, pins into ~/.tack/runtimes; grok is verify-only — then sync models",
   },
   args: {
-    runtime: { type: "positional", required: false, description: "Runtime to install (claude | codex); defaults to both" },
+    runtime: { type: "positional", required: false, description: "Runtime to install (claude | codex | grok); defaults to all. grok is only verified, never installed" },
     all: { type: "boolean", description: "Install every runtime (the default; kept for back-compat)" },
     models: { type: "boolean", default: true, description: "Sync models afterwards (--no-models to skip)" },
   },
@@ -261,6 +265,7 @@ const runtimeInstall = defineCommand({
       const login: Record<RuntimeKind, string> = {
         claude: "`claude`, then `/login` (exit when done)",
         codex: "`codex login`",
+        grok: "`grok login` (or set XAI_API_KEY)",
       };
       console.log(pc.bold("\nNext steps"));
       for (const k of unauthed) console.log(`  Log in to ${pc.cyan(k)}: ${login[k]}`);
@@ -273,7 +278,7 @@ const runtimeInstall = defineCommand({
 const runtimePin = defineCommand({
   meta: { name: "pin", description: "Pin a runtime to a version in the config file" },
   args: {
-    runtime: { type: "positional", required: true, description: "Runtime to pin (claude | codex)" },
+    runtime: { type: "positional", required: true, description: "Runtime to pin (claude | codex | grok)" },
     version: { type: "positional", required: true, description: "Version to pin" },
   },
   async run({ args }) {
@@ -282,7 +287,7 @@ const runtimePin = defineCommand({
     const version = String(args.version);
     await pinRuntimeInConfig(CONFIG_PATH, kind, version);
     console.log(`Pinned ${pc.cyan(kind)} to ${pc.bold(version)} in ${pc.dim(CONFIG_PATH)}`);
-    console.log(pc.dim(`Run \`tack runtimes install ${kind}\` to fetch it.`));
+    console.log(pc.dim(isVerifyOnlyRuntime(kind) ? `Tack doesn't install ${kind}: update it yourself, then run \`tack runtimes doctor\`.` : `Run \`tack runtimes install ${kind}\` to fetch it.`));
   },
 });
 
@@ -635,7 +640,7 @@ const modelsList = defineCommand({
     const config = await loadConfig();
     console.log(pc.bold("Models"));
     for (const m of config.models) {
-      const price = m.pricing ? pc.dim(" (priced)") : m.runtime === "codex" ? pc.red(" (no pricing!)") : "";
+      const price = m.pricing ? pc.dim(" (priced)") : m.runtime !== "claude" ? pc.red(" (no pricing!)") : "";
       console.log(`  ${pc.cyan(m.key)}  ${pc.dim(`${m.runtime}:${m.id}`)}${m.effort ? pc.dim(` @${m.effort}`) : ""}${price}`);
     }
     printRoles(config.roles);
@@ -698,10 +703,10 @@ const roles = defineCommand({
  * models.dev fetch fails so the caller can decide how loudly to react.
  */
 async function fillCodexPricing(config: TackConfig, all: boolean): Promise<void> {
-  const targets = config.models.filter((m) => m.runtime === "codex" && (all || !m.pricing));
+  const targets = config.models.filter((m) => m.runtime !== "claude" && (all || !m.pricing));
   if (targets.length === 0) {
     console.log(
-      pc.dim("No codex models need pricing. (Claude reports cost directly; pass --all to refresh anyway.)"),
+      pc.dim("No codex or grok models need pricing. (Claude reports cost directly; pass --all to refresh anyway.)"),
     );
     return;
   }
@@ -795,11 +800,21 @@ async function syncModels(opts: { allPricing: boolean }): Promise<void> {
 
   // Skip candidates whose id is already configured under another key (e.g. a
   // hand-added `gpt-6.1-sol-high`) so sync doesn't duplicate them.
+  // Identity is (runtime, id): grok hosts ids that other runtimes also use, so a
+  // grok `gpt-5.6-luna` is a different model from codex's. Keys must stay unique,
+  // and a key already taken by another model is skipped rather than overwritten.
   const configuredIds = new Set(config.models.map((m) => `${m.runtime}:${m.id}`));
-  const added = await addModelsToConfig(
-    CONFIG_PATH,
-    candidates.filter((c) => !configuredIds.has(`${c.runtime}:${c.id}`)),
-  );
+  const newCandidates = candidates.filter((c) => !configuredIds.has(`${c.runtime}:${c.id}`));
+  for (const c of newCandidates) {
+    const taken = config.models.find((m) => m.key === c.key);
+    if (taken) {
+      console.log(
+        pc.yellow(`! Skipped ${c.runtime}:${c.id}: key ${c.key} is already ${taken.runtime}:${taken.id}.`) +
+          pc.dim(" Add it by hand under another key."),
+      );
+    }
+  }
+  const added = await addModelsToConfig(CONFIG_PATH, newCandidates);
   if (added.length === 0) {
     console.log(pc.dim("\nNo new models to add — every offered model is already configured."));
   } else {
@@ -829,14 +844,11 @@ async function syncModels(opts: { allPricing: boolean }): Promise<void> {
         const i = (offered.get(m.runtime) ?? []).findIndex((o) => o.id === m.id);
         return i < 0 ? Number.MAX_SAFE_INTEGER : i;
       };
-      const pool = current.models
-        .filter((m) => !allStaleKeys.has(m.key) && m.provider === pinned.provider)
-        .sort((a, b) => rank(a) - rank(b));
-      const replacement = pickReplacement(pinned, pool);
+      const replacement = replacementFor(pinned, role, current.models.filter((m) => !allStaleKeys.has(m.key)), rank);
       if (!replacement) {
         staleKeys.delete(pinned.key);
         console.log(
-          pc.red(`\n! roles.${role} includes ${pinned.key}, which ${pinned.runtime} no longer offers, and no other ${pinned.provider} model is configured.`) +
+          pc.red(`\n! roles.${role} includes ${pinned.key}, which ${pinned.runtime} no longer offers, and no other ${pinned.provider} model that can serve ${role} is configured.`) +
             pc.dim(`\n  Kept ${pinned.key}; re-pin with \`tack roles set ${role} <model>\`.`),
         );
         return key;
