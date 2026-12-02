@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { InsightStats, Totals } from "./stats";
-import { heatmap, horizontalBars, pairedBars, sparkline, timeAxis } from "./charts";
+import { groupedBars, heatmap, pairedBars, sparkline, timeAxis } from "./charts";
 
 function Panel({ title, lines }: { title: string; lines: React.ReactNode[] }) {
   return <Box borderStyle="round" flexDirection="column" paddingX={1} flexShrink={0}>
@@ -57,7 +57,7 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
   };
   const topByPrs = stats.repos.filter(r => r.prs > 0)
     .sort((a, b) => b.prs - a.prs || b.merged - a.merged || b.agents - a.agents || a.repo.localeCompare(b.repo))
-    .slice(0, rows < 38 ? 3 : full ? 8 : 5);
+    .slice(0, rows < 38 ? 2 : full ? 5 : 3);
   const kpis = ([["Sessions", "sessions"], ["Agents", "agents"], ["Tokens", "tokens"], ["Opened", "prs"], ["Merged", "merged"], ["Linked", "tickets"], ["Done (approx.)", "done"], ["Cost", "cost"]] as const);
   const value = (key: keyof Totals) => key === "cost" ? money(stats.totals[key]) : key === "tokens" ? tokens(stats.totals[key]) : String(stats.totals[key]);
   const valueWidth = Math.max(...kpis.map(([, key]) => value(key).length));
@@ -85,7 +85,10 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
     timeChart("Cost", [["Cost", "cost", "yellow"]]),
   ];
   const secondary: PanelSpec[] = [
-    { title: "Repositories · PRs opened", lines: topByPrs.length ? horizontalBars(topByPrs.map(r => ({ label: r.repo, value: r.prs })), inner).split("\n") : [<Text dimColor>no PRs in range</Text>] },
+    { title: "Repositories · PRs opened + merged", lines: topByPrs.length ? [
+      <Text dimColor><Text color="green">█ Opened</Text>  <Text color="magenta">█ Merged</Text></Text>,
+      ...groupedBars(topByPrs.map(r => ({ label: r.repo, a: r.prs, b: r.merged })), inner).flatMap(([opened, merged]) => [<Text color="green">{opened}</Text>, <Text color="magenta">{merged}</Text>]),
+    ] : [<Text dimColor>no PRs in range</Text>] },
     { title: "Daily contributions", lines: [...heatmap(stats.daily, inner).split("\n"), <Text dimColor>Sessions, agents, PRs, tickets</Text>, <Text dimColor>Done uses last status refresh</Text>] },
     timeChart("Tickets", [["Linked", "tickets", "cyan"], ["Done (approx.)", "done", "green"]]),
   ];
