@@ -460,11 +460,14 @@ read and write outside their worktree. Toolchains that need more, like
 `bundle install` against a private JFrog gem source with an rbenv Ruby, get it
 from an opt-in allowlist:
 
+Without an allowlist, `bundle install`, `npm install`, or `uv sync` in an agent
+can fail with an unreachable host. Agents report the entries they need.
+
 ```ts
 agentSandbox: {
   allowedDomains: ["*.jfrog.io", "rubygems.org", "index.rubygems.org"],
-  readPaths: ["~/.rbenv", "~/.bundle"],         // read-only
-  writePaths: ["~/.rbenv/versions", "~/.gem"],  // writable (and readable)
+  readPaths: ["~/.rbenv"],                                  // read-only
+  writePaths: ["~/.rbenv/versions", "~/.gem", "~/.bundle"], // writable (and readable)
 },
 ```
 
@@ -481,7 +484,7 @@ agentSandbox: {
   network access for all hosts (`sandbox_workspace_write.network_access=true`).
   `writePaths` become `--add-dir`s. `readPaths` are a no-op because Codex's sandbox
   already reads the whole disk.
-- **Credentials:** a read path like `~/.bundle` exposes the credentials in it (e.g.
+- **Credentials:** an allowed path like `~/.bundle` exposes the credentials in it (e.g.
   a JFrog token in `~/.bundle/config`) to every agent shell command. List only
   what the toolchain needs.
 - It widens the sandbox, so ops' `update_config` refuses

@@ -42,3 +42,42 @@ test("working agents must never bypass signing; reviewers do not commit", () => 
     }
   } finally { writer.mockRestore(); }
 });
+
+test("every agent kind sees the default sandbox between coordination and finishing", () => {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    for (const kind of ["agent", "pr_fix", "review"] as const) {
+      buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", kind });
+      expect(written).toContain("no network access");
+      expect(written).toContain("Only your worktree is writable");
+      expect(written.indexOf("## Coordination")).toBeLessThan(written.indexOf("## Sandbox"));
+      expect(written.indexOf("## Sandbox")).toBeLessThan(written.indexOf("## Finishing up"));
+    }
+  } finally { writer.mockRestore(); }
+});
+
+test("Claude lists allowed hosts and writable paths without exposing read paths", () => {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", runtime: "claude", sandbox: {
+      allowedDomains: ["registry.example", "gems.example"], readPaths: ["/secret/credentials"], writePaths: ["/gem/cache"],
+    } });
+    expect(written).toContain("registry.example, gems.example");
+    expect(written).toContain("/gem/cache");
+    expect(written).not.toContain("/secret/credentials");
+    expect(written).toContain("blocked by the Tack agent sandbox");
+  } finally { writer.mockRestore(); }
+});
+
+test("Codex enables network access for all hosts when a domain is allowed", () => {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", runtime: "codex", sandbox: {
+      allowedDomains: ["registry.example"], readPaths: [], writePaths: [],
+    } });
+    expect(written).toContain("Network access is on for all hosts");
+  } finally { writer.mockRestore(); }
+});

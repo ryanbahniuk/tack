@@ -1090,7 +1090,7 @@ supervisor never uses them to change an existing one.
   already reads the full disk, so `readPaths` are a no-op. These flags precede
   `resume` like the rest. With nothing configured, the argv is unchanged. Read
   paths expose whatever credentials they hold (e.g. `~/.bundle/config`) to agent
-  shell commands.
+  shell commands. The agent context describes the effective sandbox.
 - **Codex context injection** is a `developer_instructions` directive to read the
   context file, so it relies on the agent actually reading it. The file-based
   alternative (`model_instructions_file`, née `experimental_instructions_file` —

@@ -1,11 +1,15 @@
 import { writeContextFile } from "../artifacts/store";
 import type { AgentKind } from "../db";
+import type { RuntimeKind } from "../config/schema";
+import type { RunOptions } from "../runtimes/types";
 import { userGuidanceSection } from "./user-guidance";
 
 export interface AgentContextParts {
   sessionId: string;
   agentId: string;
   projectName: string;
+  sandbox?: RunOptions["sandbox"];
+  runtime?: RuntimeKind;
   /** The current shared contract body, if the supervisor has authored one. */
   sharedContext?: string;
   /** Specialized agents have different tools and finishing rules. */
@@ -96,6 +100,23 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
         : []),
     ].join("\n"),
   );
+
+  const domains = parts.sandbox?.allowedDomains ?? [];
+  const writes = parts.sandbox?.writePaths ?? [];
+  sections.push([
+    "## Sandbox",
+    "",
+    "Shell commands run in an OS sandbox.",
+    domains.length === 0 ? "There is no network access." : parts.runtime === "codex"
+      ? "Network access is on for all hosts."
+      : `Network access is limited to these hosts: ${domains.join(", ")}.`,
+    writes.length ? `Writable outside your worktree: ${writes.join(", ")}.` : "Only your worktree is writable.",
+    "An unreachable registry or host (DNS failure, connection refused or timeout to JFrog, rubygems, npm, PyPI, etc.)",
+    "or a denied write outside the worktree (gem home, ~/.bundle, caches) is the Tack sandbox, not a VPN or outage.",
+    "Do not retry in loops or try to work around the sandbox. Continue work that does not need access.",
+    "In your final message, say you were blocked by the Tack agent sandbox and list the exact hosts and paths needed.",
+    "The human can allow them via `tack config edit` using `agentSandbox` (`allowedDomains`, `readPaths`, `writePaths`).",
+  ].join("\n"));
 
   const commitGuidance = [
     "Follow the repo's commit conventions (CLAUDE.md / AGENTS.md and recent `git log`) if any.",

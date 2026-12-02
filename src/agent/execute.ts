@@ -127,10 +127,13 @@ export async function* runAgent(
   const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
   const persona = agent.kind === "review" ? resolvePersona(config, agent.persona ?? "") : undefined;
   const shared = latestSharedContext(session.id);
+  const sandbox = effectiveAgentSandbox(config, project.name);
   const contextFile = buildAgentContext({
     sessionId: session.id,
     agentId: agent.id,
     projectName: project.name,
+    sandbox,
+    runtime: model.runtime,
     sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
     kind: agent.kind,
     persona,
@@ -186,7 +189,7 @@ export async function* runAgent(
     contextFile,
     mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args }],
     logPath,
-    sandbox: effectiveAgentSandbox(config, project.name),
+    sandbox,
   })) {
     if (firstEvent) { firstEvent = false; setPhase("waiting for first response"); }
     if (!firstResponse && ev.type !== "session") {

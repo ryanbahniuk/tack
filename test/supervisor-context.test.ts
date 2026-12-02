@@ -152,6 +152,13 @@ test("project guidance directs the supervisor to check current projects", () => 
   expect(context(true)).toContain("This list is as of session start. `list_projects` is always current; check it and sync from it when the human names a project not listed here.");
 });
 
+test("supervisor reports sandbox blocks and the human-only configuration remedy", () => {
+  const reporting = context(true).split("## Reporting to the human")[1]!.split("\n## ")[0]!;
+  for (const phrase of ["unreachable registry/host", "denied write", "agent sandbox", "`read_config`", "`allowedDomains`", "`writePaths`", "`readPaths`", "human-only", "`tack config edit`", "`projects[].agentSandbox`", "VPN"]) {
+    expect(reporting).toContain(phrase);
+  }
+});
+
 describe("supervisor context: per-call status line", () => {
   const variants: [string, () => string][] = [
     ["autoOpenPrs on", () => context(true)],
