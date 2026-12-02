@@ -11,6 +11,7 @@ export interface AgentContextParts {
   agentId: string;
   projectName: string;
   sandbox?: RunOptions["sandbox"];
+  gitPaths?: { readPaths: string[]; writePaths: string[] };
   /** agentSandbox globs that matched nothing at launch and were dropped. */
   unmatchedSandboxPatterns?: string[];
   /** agentSandbox globs that matched too many paths at launch and were not granted. */
@@ -123,6 +124,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     ...(reads.length
       ? [`Readable outside your worktree: ${reads.join(", ")}. A directory grants its whole subtree, so never ask for a path under one of these.`]
       : []),
+    ...(parts.gitPaths?.writePaths.length ? ["The worktree’s git metadata is writable so git add and commit work."] : []),
     ...readDenyLines(parts.runtime, parts.claudeReadDenies ?? []),
     ...(parts.unmatchedSandboxPatterns?.length
       ? [`These agentSandbox patterns matched nothing on disk: ${parts.unmatchedSandboxPatterns.join(", ")}.`]

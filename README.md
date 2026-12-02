@@ -606,8 +606,10 @@ hooks that only Claude implements, so config load rejects a grok model on the
   that already **tracks** either file is refused, not overwritten. Run that
   project's agents on claude or codex instead.
 - **Posture.** Write runs use `--always-approve --sandbox tack-agent`, a
-  `workspace` profile that also writes the worktree's git dir and your
-  `writePaths`. It denies `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.gnupg`, `**/.env`,
+  `workspace` profile that also grants the shared Git metadata write paths: the
+  worktree's Git directory and the common objects, refs, logs and existing reftable
+  directories, plus your `writePaths`. The common Git root, hooks and config are
+  not writable through this grant. It denies `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.gnupg`, `**/.env`,
   `**/*.pem` and the rest of Tack's home. Read-only runs use `--sandbox read-only`
   and deny the `Edit` tool, plus `Bash` when shell is disallowed. Tack never passes
   `--sandbox off`, which is grok's default.

@@ -5,7 +5,7 @@ import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
 import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel, roleModelKeys } from "../config/load";
 import { claudeReadDenies } from "../config/claude-policy";
-import { resolveSandboxPaths } from "../config/sandbox-paths";
+import { pruneDescendants, resolveSandboxPaths } from "../config/sandbox-paths";
 import {
   createAgent,
   getAgent,
@@ -33,6 +33,7 @@ import { resolveRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
 import { selfCommand } from "../process/self";
 import { uuid } from "../util/id";
+import { worktreeGitPaths } from "../worktree/git-paths";
 import { MANUAL_NOT_RUNNABLE } from "../session/manual";
 
 /** Creates the agent record and persists its prompt — fast, in-process. The heavy
@@ -129,12 +130,19 @@ export async function* runAgent(
   const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
   const persona = agent.kind === "review" ? resolvePersona(config, agent.persona ?? "") : undefined;
   const shared = latestSharedContext(session.id);
-  const { sandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
+  const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
+  const gitPaths = worktreeGitPaths(worktree.path);
+  const sandbox = {
+    allowedDomains: humanSandbox?.allowedDomains ?? [],
+    readPaths: pruneDescendants([...(humanSandbox?.readPaths ?? []), ...gitPaths.readPaths]),
+    writePaths: pruneDescendants([...(humanSandbox?.writePaths ?? []), ...gitPaths.writePaths]),
+  };
   const contextFile = buildAgentContext({
     sessionId: session.id,
     agentId: agent.id,
     projectName: project.name,
-    sandbox,
+    sandbox: humanSandbox,
+    gitPaths,
     unmatchedSandboxPatterns,
     tooBroadSandboxPatterns,
     claudeReadDenies: model.runtime === "claude" ? claudeReadDenies() : undefined,

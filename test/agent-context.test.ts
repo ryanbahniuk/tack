@@ -64,10 +64,12 @@ test("Claude lists allowed hosts, writable paths and readable paths (reads plus 
   try {
     buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", runtime: "claude", sandbox: {
       allowedDomains: ["registry.example", "gems.example"], readPaths: ["/h/.rbenv"], writePaths: ["/gem/cache"],
-    } });
+    }, gitPaths: { readPaths: ["/repo/.git"], writePaths: ["/repo/.git/objects"] } });
     expect(written).toContain("registry.example, gems.example");
     expect(written).toContain("Writable outside your worktree: /gem/cache.");
     expect(written).toContain("Readable outside your worktree: /h/.rbenv, /gem/cache. A directory grants its whole subtree");
+    expect(written).toContain("git metadata is writable");
+    expect(written).not.toContain("/repo/.git");
     expect(written).toContain("blocked by the Tack agent sandbox");
   } finally { writer.mockRestore(); }
 });
