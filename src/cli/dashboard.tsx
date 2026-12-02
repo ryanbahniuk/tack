@@ -197,7 +197,7 @@ const SESSION_ACTIONS = [
 type SessionAction = (typeof SESSION_ACTIONS)[number]["key"];
 const TICKET_ACTIONS = [
   { key: "o", label: "Open this session's tickets in the browser" },
-  { key: "t", label: "Browse all tickets" }, { key: "p", label: "Poll Jira now" }, { key: "c", label: "Check tickets now" },
+  { key: "t", label: "Browse all tickets" }, { key: "c", label: "Check tickets now" },
 ] as const;
 type TicketAction = (typeof TICKET_ACTIONS)[number]["key"];
 
@@ -691,33 +691,31 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   // Only a configured `jira` block can be "unavailable"; without one the feature is
   // simply off and stays silent. Like PRs, never touches `setRows`.
   const refreshingJira = useRef(false);
-  /** One Jira poll, shared by the 2-minute tick and the on-demand `P` so both sit
-   * behind the same `refreshingJira` guard and can never overlap. The background
-   * tick stays silent; on demand it reports progress/results in the global status and
+  /** One Jira poll, shared by the 2-minute tick, the on-demand `P` and the ticket
+   * menu's `c` so all sit behind the same `refreshingJira` guard and can never
+   * overlap. The background tick stays silent; on demand it reports progress/results in the global status and
    * re-snapshots so new statuses show immediately instead of on the next 1s poll. */
-  const pollJira = (cfg: TackConfig, ids: string[], onDemand: boolean) => {
+  const pollJira = (cfg: TackConfig, ids: string[], onDemand: boolean): Promise<JiraRefreshResult | undefined> => {
     if (refreshingJira.current) {
       if (onDemand) setGlobal("info", "Jira poll already in progress");
-      return;
+      return Promise.resolve(undefined);
     }
     refreshingJira.current = true;
     if (onDemand) setGlobal("busy", "polling Jira");
-    refreshSessionJiraTickets(cfg, ids)
+    return refreshSessionJiraTickets(cfg, ids)
       .then((res) => {
         setJiraUnavailable(Boolean(cfg.jira) && res.unavailable);
         if (onDemand) setGlobal(res.unavailable ? "error" : "ok", describeJiraPoll(cfg, res));
+        return res;
       })
       .catch((err) => {
         if (onDemand) setGlobal("error", `Jira poll failed: ${(err as Error).message}`);
+        return undefined;
       })
       .finally(() => {
         refreshingJira.current = false;
         if (onDemand) refresh();
       });
-  };
-  const startJiraPoll = () => {
-    if (!config) return setGlobal("error", "config is unavailable");
-    pollJira(config, rows.map((v) => v.session.id), true);
   };
   useEffect(() => {
     if (!config) return;
@@ -897,22 +895,29 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       break;
     }
   };
-  const runTicketAction = (view: View | undefined, action: TicketAction) => {
-    if (action === "p") return startJiraPoll();
-    if (action === "c") {
-      if (!view) return setGlobal("info", "select a session");
+  const checkTickets = (view: View | undefined) => {
+    const cfg = config;
+    if (!cfg) return setGlobal("error", "config is unavailable");
+    const blocker = !view ? "select a session"
+      : !cfg.jira ? "Jira is not configured"
+      : cfg.jira.watch.mode === "off" ? "Jira watch is off"
+      : !isSessionOpen(view.session) ? "session is not open"
+      : !view.tickets.length ? "no linked tickets"
+      : undefined;
+    if (blocker && view) setRowStatus(view.session.id, "info", blocker);
+    else if (blocker) setGlobal("info", blocker);
+    void pollJira(cfg, rows.map((v) => v.session.id), true).then((res) => {
+      if (!res || res.unavailable || blocker || !view) return;
       const id = view.session.id;
-      if (!config?.jira) return setRowStatus(id, "info", "Jira is not configured");
-      if (config.jira.watch.mode === "off") return setRowStatus(id, "info", "Jira watch is off");
-      if (!isSessionOpen(view.session)) return setRowStatus(id, "info", "session is not open");
-      if (!view.tickets.length) return setRowStatus(id, "info", "no linked tickets");
       setRowStatus(id, "busy", "checking tickets");
-      jiraWatchPass(id, config, { recheck: true })
+      jiraWatchPass(id, cfg, { recheck: true, refresh: async () => res })
         .then(claimed => setRowStatus(id, claimed ? "ok" : "info", describeJiraCheckOutcome({ claimed, prs: listSessionPrs(id), tickets: listSessionJiraTickets(id) })))
         .catch(error => setRowStatus(id, "error", describeJiraCheckOutcome({ error })))
         .finally(refresh);
-      return;
-    }
+    });
+  };
+  const runTicketAction = (view: View | undefined, action: TicketAction) => {
+    if (action === "c") return checkTickets(view);
     if (action === "t") {
       setTicketSel({ id: null, index: 0 }); setTicketFilter(DEFAULT_TICKET_FILTER);
       setTicketTyping(false); refreshTickets(); setMode("tickets"); return;

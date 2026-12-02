@@ -152,11 +152,11 @@ test("dashboard tickets view explains when nothing is linked", async () => {
   }
 });
 
-test("dashboard P without config says so", async () => {
+test("dashboard ticket check without config says so", async () => {
   const s = createSession({});
   const { press, cleanup } = await mount([s.id], null);
   try {
-    await press("t"); expect(await press("p")).toContain("config is unavailable");
+    await press("t"); expect(await press("c")).toContain("config is unavailable");
   } finally {
     cleanup();
     deleteSession(s.id);
