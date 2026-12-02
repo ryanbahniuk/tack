@@ -8,6 +8,15 @@ import { z } from "zod";
 export const RuntimeKind = z.enum(["claude", "codex", "grok"]);
 export type RuntimeKind = z.infer<typeof RuntimeKind>;
 
+/** Roles whose attended hooks (plan approval, prompt and permission notifications)
+ * only claude implements, so headless-only runtimes can't back them. */
+export const ATTENDED_ROLES = ["supervisor", "readme"] as const;
+const HEADLESS_ONLY_RUNTIMES: readonly RuntimeKind[] = ["grok"];
+
+export function runtimeServesRole(runtime: RuntimeKind, role: string): boolean {
+  return !(HEADLESS_ONLY_RUNTIMES.includes(runtime) && (ATTENDED_ROLES as readonly string[]).includes(role));
+}
+
 /**
  * Structured facts about a repo's tech stack, auto-filled by the summary model
  * alongside `description`. Kept separate from the prose description so the

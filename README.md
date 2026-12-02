@@ -593,9 +593,27 @@ hooks that only Claude implements, so config load rejects a grok model on the
   (`GROK_CLAUDE_MCPS_ENABLED=0`, `GROK_CURSOR_MCPS_ENABLED=0`). Servers in your own
   `~/.grok/config.toml` still load. Repo rules (`AGENTS.md`, `CLAUDE.md`,
   `.grok/rules`, …) load as usual.
-- **Cost** is computed from reported tokens × the model's `pricing`. `tack models
-  sync` lists grok's models with `grok models` when that output parses, and
-  otherwise falls back to the catalog (`grok-4.7`).
+- **Models.** `tack models sync` reads the plain-text `grok models` listing (default
+  first), and falls back to the catalog (`grok-4.7`) when that output doesn't parse.
+  Grok also hosts other vendors' models, and their ids clash with claude and codex
+  keys, so **grok keys are namespaced**. An id that starts with `grok-` keeps it as
+  the key. Every other id gets a `grok-` prefix. The `id` passed to `-m` stays bare.
+
+  | `grok models` id | Tack key | `provider` |
+  | --- | --- | --- |
+  | `grok-4.7` | `grok-4.7` | `xai` |
+  | `claude-opus-5-5` | `grok-claude-opus-5-5` | `anthropic` |
+  | `gpt-5.6-luna` | `grok-gpt-5.6-luna` | `openai` |
+  | `auto-smart` | `grok-auto-smart` | `grok` |
+
+  ```bash
+  tack roles set agent grok-4.7                # Grok 4.7 on grok
+  tack roles set agent grok-claude-opus-5-5    # Claude Opus 5.5, hosted by grok
+  ```
+
+  When sync re-pins a role whose model is gone, it stays on the same runtime
+  where it can. It never moves `supervisor` or `readme` onto grok.
+- **Cost** is computed from reported tokens × the model's `pricing`.
 
 ### Personas
 

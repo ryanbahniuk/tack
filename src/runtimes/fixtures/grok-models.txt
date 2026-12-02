@@ -1,0 +1,30 @@
+You are logged in with cursor.com.
+
+Default model: grok-4.7
+
+Available models:
+  - auto-smart
+  * grok-4.7 (default)
+  - grok-4.6
+  - composer-2.5
+  - claude-opus-5-5
+  - gemini-4-neon
+  - gemini-4-carbon
+  - gemini-4-hydrogen
+  - gemini-4-argon
+  - gpt-5.6-sol
+  - gpt-5.5
+  - gpt-5.6-terra
+  - claude-sonnet-5-5
+  - gpt-5.3-codex
+  - gpt-5.4
+  - gpt-5.2
+  - gpt-5.6-luna
+  - gemini-3.1-pro
+  - gpt-5.4-mini
+  - gpt-5.4-nano
+  - claude-haiku-5-5
+  - gpt-5.1
+  - gemini-3-flash
+  - gemini-3.5-flash
+  - gpt-5-mini

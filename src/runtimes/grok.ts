@@ -176,12 +176,9 @@ export class GrokRuntime implements Runtime {
   }
 
   listModels(bin: string): Model[] | null {
-    for (const argv of [["models", "--json"], ["models"]]) {
-      const r = spawnSync(bin, argv, { encoding: "utf8", timeout: 30_000, env: { ...process.env, ...GROK_ENV } });
-      if (r.error || r.status !== 0) continue;
-      return parseGrokModels(r.stdout);
-    }
-    return null;
+    const r = spawnSync(bin, ["models"], { encoding: "utf8", timeout: 30_000, env: { ...process.env, ...GROK_ENV } });
+    if (r.error || r.status !== 0) return null;
+    return parseGrokModels(r.stdout);
   }
 }
 
@@ -371,86 +368,80 @@ export function prepareGrokWorkspace(opts: Pick<RunOptions, "cwd" | "readOnly" |
 
 // --- `grok models` --------------------------------------------------------------
 
-const VENDOR_PREFIXES: [RegExp, string][] = [
-  [/^(grok|xai)\b/i, "xai"],
-  [/^(claude|anthropic)\b/i, "anthropic"],
-  [/^(gpt|o\d|openai|codex)\b/i, "openai"],
-  [/^(gemini|google)\b/i, "google"],
-  [/^composer\b/i, "cursor"],
-  [/^(llama|meta)\b/i, "meta"],
-  [/^(mistral|codestral|devstral)\b/i, "mistral"],
-  [/^deepseek\b/i, "deepseek"],
-  [/^qwen\b/i, "alibaba"],
-  [/^(kimi|moonshot)\b/i, "moonshot"],
+/** Vendors by id prefix. Anything else (e.g. `auto-smart`) is routed by the Grok
+ * service itself, so its provider is `grok`. */
+const VENDOR_PREFIXES: [string, string][] = [
+  ["grok-", "xai"],
+  ["claude-", "anthropic"],
+  ["gpt-", "openai"],
+  ["gemini-", "google"],
+  ["composer-", "cursor"],
 ];
 
-function vendorOf(id: string, declared?: unknown): string | null {
-  if (typeof declared === "string" && declared.trim()) return declared.trim().toLowerCase();
-  const bare = id.includes("/") ? id.split("/")[0]! : id;
-  if (id.includes("/") && bare) return bare.toLowerCase() === "x-ai" ? "xai" : bare.toLowerCase();
-  return VENDOR_PREFIXES.find(([re]) => re.test(id))?.[1] ?? null;
+/**
+ * Config keys are unique across runtimes, and grok hosts ids that are also claude
+ * or codex model keys (`gpt-5.6-luna`, `claude-opus-5-5`). So grok keys are
+ * namespaced: `grok-…` ids stay as they are, everything else gets a `grok-` prefix.
+ */
+export function grokModelKey(id: string): string {
+  return id.startsWith("grok-") ? id : `grok-${id}`;
 }
 
-const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._\/:-]*$/;
+const WORD_CASE: Record<string, string> = { gpt: "GPT" };
 
-function toModel(id: string, name?: unknown, provider?: unknown): Model | null {
-  if (!MODEL_ID.test(id)) return null;
-  const vendor = vendorOf(id, provider);
-  if (!vendor) return null;
+/** `claude-opus-5-5` → `Claude Opus 5.5`, `gpt-5.4-mini` → `GPT 5.4 Mini`. */
+function readableName(id: string): string {
+  const words: string[] = [];
+  for (const t of id.split("-").filter(Boolean)) {
+    const prev = words.at(-1);
+    if (/^\d+$/.test(t) && prev && /^\d+$/.test(prev)) words[words.length - 1] = `${prev}.${t}`;
+    else words.push(WORD_CASE[t.toLowerCase()] ?? (/^\d/.test(t) ? t : t[0]!.toUpperCase() + t.slice(1)));
+  }
+  return words.join(" ");
+}
+
+export function grokModel(id: string): Model {
   return {
-    key: id,
-    provider: vendor,
-    name: typeof name === "string" && name.trim() ? name.trim() : id,
+    key: grokModelKey(id),
+    provider: VENDOR_PREFIXES.find(([prefix]) => id.startsWith(prefix))?.[1] ?? "grok",
+    name: readableName(id),
     version: versionFromId(id),
     runtime: "grok",
     id,
   };
 }
 
+const MODEL_BULLET = /^\s*([-*])\s+(\S+)(\s+\(default\))?\s*$/;
+
 /**
- * The `grok models` listing as Tack models. Its output format is undocumented, so
- * this accepts a JSON array / `{models|data:[…]}` of strings or `{id, name?,
- * provider?|owned_by?}`, or plain text with one model id first on each line. Any
- * line or entry it can't read makes the whole listing null: a partial list would
- * prune real models in `tack models sync`.
+ * The `grok models` listing as Tack models, default first and then in the CLI's
+ * order. The output is plain text: a login banner, `Default model: <id>`, then an
+ * `Available models:` header followed by `  - <id>` bullets, with the default
+ * marked `* <id> (default)`. Only the bullets under the header count. A missing
+ * header, no bullets, or any other line inside the list makes the whole listing
+ * null: a partial list would prune real models in `tack models sync`.
  */
 export function parseGrokModels(stdout: string): Model[] | null {
-  const text = stdout.trim();
-  if (!text) return null;
-  let json: any;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = undefined;
-  }
-  const models: Model[] = [];
-  if (json !== undefined) {
-    const entries = Array.isArray(json) ? json : json?.models ?? json?.data;
-    if (!Array.isArray(entries) || !entries.length) return null;
-    for (const e of entries) {
-      const m =
-        typeof e === "string"
-          ? toModel(e)
-          : typeof e?.id === "string"
-            ? toModel(e.id, e.name ?? e.display_name ?? e.displayName, e.provider ?? e.owned_by ?? e.vendor)
-            : null;
-      if (!m) return null;
-      models.push(m);
+  const lines = stdout.split("\n");
+  const header = lines.findIndex((l) => l.trim() === "Available models:");
+  if (header < 0) return null;
+  const ids: string[] = [];
+  let defaultId: string | null = null;
+  for (const line of lines.slice(header + 1)) {
+    if (!line.trim()) {
+      if (ids.length) break;
+      continue;
     }
-  } else {
-    const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-    for (const line of lines) {
-      // A header (`Available models:`) or a column title row carries no id.
-      if (/:\s*$/.test(line) || /^(id|model|name)\b(\s|$)/i.test(line)) continue;
-      const id = line.replace(/^[-*•]\s*/, "").replace(/\s*\(.*\)\s*$/, "").split(/\s+/)[0] ?? "";
-      const m = toModel(id);
-      if (!m) return null;
-      models.push(m);
-    }
+    const m = line.match(MODEL_BULLET);
+    if (!m) return null;
+    const id = m[2]!;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:\/-]*$/.test(id) || ids.includes(id)) return null;
+    if (m[1] === "*" || m[3]) defaultId ??= id;
+    ids.push(id);
   }
-  const seen = new Set<string>();
-  const unique = models.filter((m) => !seen.has(m.id) && seen.add(m.id));
-  return unique.length ? unique : null;
+  if (!ids.length) return null;
+  const ordered = defaultId ? [defaultId, ...ids.filter((id) => id !== defaultId)] : ids;
+  return ordered.map(grokModel);
 }
 
 // --- Defensive extraction across plausible streaming-json shapes ----------------

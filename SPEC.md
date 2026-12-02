@@ -434,6 +434,12 @@ Adapter specifics, hidden behind the interface:
   - The streaming-json schema is undocumented, so parsing is defensive and
     accepts Claude-style, flat delta and ACP-style events. Cost comes from tokens ×
     pricing, and `recoverUsage` returns null.
+  - `listModels` parses the plain-text `grok models` listing: bullets under
+    `Available models:`, default first. Anything off-shape is null. Grok hosts other
+    vendors' ids, so keys are namespaced (`grok-` ids stay, others get a `grok-`
+    prefix), and sync identifies models by (runtime, id). Stale-pin replacement
+    (`replacementFor`) prefers the same runtime and never picks a runtime that
+    can't serve the role.
 
 A shared streaming helper (`src/runtimes/proc.ts`) spawns the subprocess, tees raw
 stdout/stderr to the log, and yields parsed JSON lines.

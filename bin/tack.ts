@@ -105,7 +105,7 @@ import {
   DEFAULT_VERSION_POLICY,
   MODEL_CATALOG,
   MODELS_DEV_URL,
-  pickReplacement,
+  replacementFor,
   selectRuntime,
   type EnsureResult,
 } from "../src/runtimes";
@@ -799,11 +799,21 @@ async function syncModels(opts: { allPricing: boolean }): Promise<void> {
 
   // Skip candidates whose id is already configured under another key (e.g. a
   // hand-added `gpt-6.1-sol-high`) so sync doesn't duplicate them.
+  // Identity is (runtime, id): grok hosts ids that other runtimes also use, so a
+  // grok `gpt-5.6-luna` is a different model from codex's. Keys must stay unique,
+  // and a key already taken by another model is skipped rather than overwritten.
   const configuredIds = new Set(config.models.map((m) => `${m.runtime}:${m.id}`));
-  const added = await addModelsToConfig(
-    CONFIG_PATH,
-    candidates.filter((c) => !configuredIds.has(`${c.runtime}:${c.id}`)),
-  );
+  const newCandidates = candidates.filter((c) => !configuredIds.has(`${c.runtime}:${c.id}`));
+  for (const c of newCandidates) {
+    const taken = config.models.find((m) => m.key === c.key);
+    if (taken) {
+      console.log(
+        pc.yellow(`! Skipped ${c.runtime}:${c.id}: key ${c.key} is already ${taken.runtime}:${taken.id}.`) +
+          pc.dim(" Add it by hand under another key."),
+      );
+    }
+  }
+  const added = await addModelsToConfig(CONFIG_PATH, newCandidates);
   if (added.length === 0) {
     console.log(pc.dim("\nNo new models to add — every offered model is already configured."));
   } else {
@@ -833,14 +843,11 @@ async function syncModels(opts: { allPricing: boolean }): Promise<void> {
         const i = (offered.get(m.runtime) ?? []).findIndex((o) => o.id === m.id);
         return i < 0 ? Number.MAX_SAFE_INTEGER : i;
       };
-      const pool = current.models
-        .filter((m) => !allStaleKeys.has(m.key) && m.provider === pinned.provider)
-        .sort((a, b) => rank(a) - rank(b));
-      const replacement = pickReplacement(pinned, pool);
+      const replacement = replacementFor(pinned, role, current.models.filter((m) => !allStaleKeys.has(m.key)), rank);
       if (!replacement) {
         staleKeys.delete(pinned.key);
         console.log(
-          pc.red(`\n! roles.${role} includes ${pinned.key}, which ${pinned.runtime} no longer offers, and no other ${pinned.provider} model is configured.`) +
+          pc.red(`\n! roles.${role} includes ${pinned.key}, which ${pinned.runtime} no longer offers, and no other ${pinned.provider} model that can serve ${role} is configured.`) +
             pc.dim(`\n  Kept ${pinned.key}; re-pin with \`tack roles set ${role} <model>\`.`),
         );
         return key;

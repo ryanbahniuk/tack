@@ -10,11 +10,13 @@ import {
   GROK_ENV,
   GrokRuntime,
   grokMcpToml,
+  grokModelKey,
   grokSandboxToml,
   parseGrokModels,
   prepareGrokWorkspace,
   tackHomeDeny,
 } from "./grok";
+import { MODEL_CATALOG } from "./catalog";
 import type { AgentEvent, RunOptions } from "./types";
 
 const dirs: string[] = [];
@@ -302,29 +304,52 @@ describe("grok run", () => {
   });
 });
 
+const REAL_MODELS = readFileSync(join(import.meta.dir, "fixtures/grok-models.txt"), "utf8");
+
 describe("grok models listing", () => {
-  test("JSON arrays of objects keep the vendor and display name", () => {
-    expect(parseGrokModels(JSON.stringify({ models: [{ id: "grok-4.7", name: "Grok 4.7" }, { id: "claude-sonnet-5", owned_by: "Anthropic" }] }))).toEqual([
-      { key: "grok-4.7", provider: "xai", name: "Grok 4.7", version: "4.7", runtime: "grok", id: "grok-4.7" },
-      { key: "claude-sonnet-5", provider: "anthropic", name: "claude-sonnet-5", version: "5", runtime: "grok", id: "claude-sonnet-5" },
-    ]);
+  test("real `grok models` output: the default comes first, then the CLI's order", () => {
+    const ids = parseGrokModels(REAL_MODELS)!.map((m) => m.id);
+    expect(ids.slice(0, 4)).toEqual(["grok-4.7", "auto-smart", "grok-4.6", "composer-2.5"]);
+    expect(ids).toHaveLength(25);
+    expect(ids.at(-1)).toBe("gpt-5-mini");
   });
 
-  test("plain text lists with a header and default markers parse to ids", () => {
-    const models = parseGrokModels("Available models:\n* grok-build (default)\n  grok-4.7\n  gpt-6.1-sol\n");
-    expect(models!.map((m) => [m.id, m.provider])).toEqual([
-      ["grok-build", "xai"],
-      ["grok-4.7", "xai"],
-      ["gpt-6.1-sol", "openai"],
-    ]);
+  test("providers come from the id prefix, and auto/unknown ids are routed by grok", () => {
+    const byId = new Map(parseGrokModels(REAL_MODELS)!.map((m) => [m.id, m]));
+    expect(byId.get("grok-4.7")!.provider).toBe("xai");
+    expect(byId.get("claude-opus-5-5")!.provider).toBe("anthropic");
+    expect(byId.get("gpt-5.6-luna")!.provider).toBe("openai");
+    expect(byId.get("gemini-3.1-pro")!.provider).toBe("google");
+    expect(byId.get("composer-2.5")!.provider).toBe("cursor");
+    expect(byId.get("auto-smart")!.provider).toBe("grok");
   });
 
-  test("anything surprising yields null rather than a partial list", () => {
+  test("keys are namespaced with grok- unless the id already is, so they can't collide with claude/codex keys", () => {
+    const byId = new Map(parseGrokModels(REAL_MODELS)!.map((m) => [m.id, m]));
+    expect(byId.get("grok-4.7")).toEqual({ key: "grok-4.7", provider: "xai", name: "Grok 4.7", version: "4.7", runtime: "grok", id: "grok-4.7" });
+    expect(byId.get("claude-opus-5-5")).toMatchObject({ key: "grok-claude-opus-5-5", name: "Claude Opus 5.5", id: "claude-opus-5-5", runtime: "grok" });
+    expect(byId.get("gpt-5.6-luna")).toMatchObject({ key: "grok-gpt-5.6-luna", name: "GPT 5.6 Luna", version: "5.6" });
+    expect(byId.get("auto-smart")!.key).toBe("grok-auto-smart");
+    expect(grokModelKey("grok-4.6")).toBe("grok-4.6");
+    expect(new Set(parseGrokModels(REAL_MODELS)!.map((m) => m.key)).size).toBe(25);
+  });
+
+  test("the catalog seed follows the same key rule", () => {
+    for (const m of MODEL_CATALOG.grok) expect(m.key).toBe(grokModelKey(m.id));
+  });
+
+  test("a missing header or no bullets yields null", () => {
     expect(parseGrokModels("")).toBeNull();
-    expect(parseGrokModels("[]")).toBeNull();
-    expect(parseGrokModels('{"models": [{"id": "grok-4.7"}, {"slug": "x"}]}')).toBeNull();
-    expect(parseGrokModels("grok-4.7\nsomething-unknown\n")).toBeNull();
-    expect(parseGrokModels("┌──────┐\n│ grok │\n")).toBeNull();
+    expect(parseGrokModels("You are logged in with cursor.com.\n\nDefault model: grok-4.7\n")).toBeNull();
+    expect(parseGrokModels("  - grok-4.7\n  - gpt-5.5\n")).toBeNull();
+    expect(parseGrokModels("Available models:\n\n")).toBeNull();
+  });
+
+  test("garbage inside the list yields null rather than a partial list", () => {
+    expect(parseGrokModels("Available models:\n  - grok-4.7\n  something odd\n  - gpt-5.5\n")).toBeNull();
+    expect(parseGrokModels("Available models:\n  - grok-4.7 extra words\n")).toBeNull();
+    expect(parseGrokModels("Available models:\n  - grok-4.7\n  - grok-4.7\n")).toBeNull();
+    expect(parseGrokModels('[{"id": "grok-4.7"}]')).toBeNull();
   });
 
   test("listModels returns null when the binary fails", () => {

@@ -1,8 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { CONFIG_PATH, expandHome } from "../paths";
-import { ConfigSchema, isHttpMcpServer, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
-
-const HEADLESS_ONLY_FORBIDDEN_ROLES = ["supervisor", "readme"] as const;
+import { ATTENDED_ROLES, ConfigSchema, isHttpMcpServer, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
 
 /**
  * Loads and validates the user's config. The config file is a `.ts` module that
@@ -35,8 +33,8 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
       }
     }
   }
-  for (const role of HEADLESS_ONLY_FORBIDDEN_ROLES) {
-    const grok = roles[role].find((key) => byKey.get(key)!.runtime === "grok");
+  for (const role of ATTENDED_ROLES) {
+    const grok = roles[role].find((key) => !runtimeServesRole(byKey.get(key)!.runtime, role));
     if (grok) {
       throw new Error(
         `roles.${role} = "${grok}" uses the grok runtime, which Tack supports for headless runs only (agent, summary, reviews, PR fixes). ` +
