@@ -55,7 +55,9 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
     lines.push(<Text dimColor>{gutter}{timeAxis(stats.start, stats.end, span, stats.bucket)}</Text>);
     return { title: `${title} · per ${stats.bucket}`, lines };
   };
-  const top = stats.repos.slice(0, rows < 38 ? 3 : full ? 8 : 5);
+  const topByPrs = stats.repos.filter(r => r.prs > 0)
+    .sort((a, b) => b.prs - a.prs || b.merged - a.merged || b.agents - a.agents || a.repo.localeCompare(b.repo))
+    .slice(0, rows < 38 ? 3 : full ? 8 : 5);
   const kpis = ([["Sessions", "sessions"], ["Agents", "agents"], ["Tokens", "tokens"], ["Opened", "prs"], ["Merged", "merged"], ["Linked", "tickets"], ["Done (approx.)", "done"], ["Cost", "cost"]] as const);
   const value = (key: keyof Totals) => key === "cost" ? money(stats.totals[key]) : key === "tokens" ? tokens(stats.totals[key]) : String(stats.totals[key]);
   const valueWidth = Math.max(...kpis.map(([, key]) => value(key).length));
@@ -83,7 +85,7 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
     timeChart("Cost", [["Cost", "cost", "yellow"]]),
   ];
   const secondary: PanelSpec[] = [
-    { title: "Repositories · agent count", lines: horizontalBars(top.map(r => ({ label: r.repo, value: r.agents })), inner).split("\n") },
+    { title: "Repositories · PRs opened", lines: topByPrs.length ? horizontalBars(topByPrs.map(r => ({ label: r.repo, value: r.prs })), inner).split("\n") : [<Text dimColor>no PRs in range</Text>] },
     { title: "Daily contributions", lines: [...heatmap(stats.daily, inner).split("\n"), <Text dimColor>Sessions, agents, PRs, tickets</Text>, <Text dimColor>Done uses last status refresh</Text>] },
     timeChart("Tickets", [["Linked", "tickets", "cyan"], ["Done (approx.)", "done", "green"]]),
   ];

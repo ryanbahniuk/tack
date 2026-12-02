@@ -197,7 +197,7 @@ Working supervisors show a spinner and elapsed turn time, a pending plan shows `
 <details>
 <summary>Insights details</summary>
 
-Insights covers archived sessions regardless of the `z` filter. It shows sessions, agents, PRs opened and merged, tickets linked and done, tokens and cost, each with the change against the previous equal-length period. It also shows top repos, a contribution heatmap and a Models table (sessions, agents including PR-fix agents, tokens and cost per model; missing models appear as "unknown"). Full-screen Insights adds a per-repo table sorted by agent count.
+Insights covers archived sessions regardless of the `z` filter. It shows sessions, agents, PRs opened and merged, tickets linked and done, tokens and cost, each with the change against the previous equal-length period. It also shows the top repos by PRs opened, a contribution heatmap and a Models table (sessions, agents including PR-fix agents, tokens and cost per model; missing models appear as "unknown"). Full-screen Insights adds a per-repo table sorted by agent count.
 
 - Buckets (daily, weekly or monthly) adapt to the range and terminal width, and dates use local time.
 - "PR opened" means the PR was first linked to a session. "Ticket done" is approximated by its last status refresh.
