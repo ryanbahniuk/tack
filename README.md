@@ -22,6 +22,7 @@ brew install oven-sh/bun/bun gh tmux
 | `claude` / `codex` | Installed by Tack (step 4) | The supervisor (Claude) and agents (Codex by default). |
 | [`gh`](https://cli.github.com) | Strongly recommended | Opening PRs, discovering them and PR watch. Without it, PR status never updates. |
 | `tmux` | Recommended | Detaching from a live supervisor and reattaching later. |
+| `grok` (Grok Build, xAI) | Optional | A third runtime for headless runs: worker, PR-fix and review agents, and the `summary` role. Install it yourself, then `grok login` (or set `XAI_API_KEY`). Tack only verifies it. See [Grok runtime](#grok-runtime). |
 
 ### 2. Install Tack
 
@@ -484,6 +485,12 @@ agentSandbox: {
   network access for all hosts (`sandbox_workspace_write.network_access=true`).
   `writePaths` become `--add-dir`s. `readPaths` are a no-op because Codex's sandbox
   already reads the whole disk.
+- **Grok** writes the allowances into a Tack-owned `tack-agent` sandbox profile
+  (see [Grok runtime](#grok-runtime)). `writePaths` become `read_write` and
+  `readPaths` are a no-op, since the profile extends `workspace`, which reads
+  anywhere. Network is all-or-nothing: off with no `allowedDomains`, on for all
+  hosts with any. Grok enforces that only on **Linux**. **On macOS a grok agent
+  always has network access.**
 - **Credentials:** an allowed path like `~/.bundle` exposes the credentials in it (e.g.
   a JFrog token in `~/.bundle/config`) to every agent shell command. List only
   what the toolchain needs.
@@ -497,10 +504,10 @@ agentSandbox: {
 | --- | --- | --- |
 | `key` | yes | Stable handle that roles reference, version-qualified (e.g. `opus-5`). |
 | `provider` / `name` / `version` | yes | Describe the model, e.g. `anthropic` / `Opus` / `5`. |
-| `runtime` | yes | `claude` or `codex`. |
-| `id` | yes | Passed to the CLI (`claude --model <id>` / `codex exec -m <id>`). |
+| `runtime` | yes | `claude`, `codex` or `grok`. grok can't back the `supervisor` or `readme` role; config load rejects that. |
+| `id` | yes | Passed to the CLI (`claude --model <id>` / `codex exec -m <id>` / `grok -m <id>`). |
 | `effort` | no | `low` · `medium` · `high` · `xhigh` · `max`. |
-| `pricing` | no | USD per 1M tokens (`inputPer1M`, `outputPer1M`, `cacheReadPer1M`, `cacheWritePer1M`). **Codex models need this to report a cost**; Claude reports cost directly. |
+| `pricing` | no | USD per 1M tokens (`inputPer1M`, `outputPer1M`, `cacheReadPer1M`, `cacheWritePer1M`). **Codex and grok models need this to report a cost**; Claude reports cost directly. |
 
 ```bash
 tack models                     # list models + role pins (same as `tack models list`)
@@ -537,7 +544,7 @@ tack roles set agent opus-5               # back to a single model
 ```bash
 tack runtimes                    # list status (same as `tack runtimes list`; alias `runtime`)
 tack runtimes doctor             # resolve binaries, check pins + drift, check auth, check role models
-tack runtimes install [runtime]  # install claude + codex (or one), then sync models (--no-models skips)
+tack runtimes install [runtime]  # install claude + codex (or one) and verify grok, then sync models (--no-models skips)
 tack runtimes pin claude 2.1.261 # write a version pin
 tack runtimes sync [runtime]     # re-pin pinned runtimes to what's installed now (adopt drift)
 ```
@@ -554,6 +561,41 @@ runtimes: {
 | `bin` | A specific executable. Defaults to the runtime name on `PATH`. Tack never installs over a `bin` you set; `runtimes install` only verifies it. |
 | `version` | Checked against `<bin> --version` before runs. Without a pin, `tack runtimes install` installs or upgrades the latest release globally (`bun add -g`). With one, it installs that version into `~/.tack/runtimes/` instead, as `tack init` does. |
 | `versionPolicy` | What a mismatch does: `"warn"` (default) logs once and continues, so a self-updating claude never blocks; `"strict"` fails the run; `"off"` skips the check. |
+
+#### Grok runtime
+
+Grok Build (`grok`) is supported for **headless runs only**: worker agents, PR-fix
+agents, persona reviews and the read-only `summary` role (titles, project
+descriptions, Jira checks). The supervisor, ops and README authoring need attended
+hooks that only Claude implements, so config load rejects a grok model on the
+`supervisor` or `readme` role (`readme` falls back to `supervisor`).
+
+- **Install is verify-only.** Grok Build ships only as a piped shell installer,
+  which Tack never runs. `tack runtimes install` and `tack init` just check `grok`
+  on PATH (or your `bin`) against any `version` pin. They never run an installer
+  or `grok update`. Install it yourself, then `grok login`, or set `XAI_API_KEY`
+  for headless use.
+- **Per-run `.grok/` files.** Grok has no inline MCP or sandbox flags, so before each
+  run Tack writes `.grok/config.toml` (only Tack's `[mcp_servers.*]`) and, for write
+  runs, `.grok/sandbox.toml` (only `[profiles.tack-agent]`) into the worktree. It
+  adds `.grok/` to the repo's `info/exclude` so they're never committed. A repo
+  that already **tracks** either file is refused, not overwritten. Run that
+  project's agents on claude or codex instead.
+- **Posture.** Write runs use `--always-approve --sandbox tack-agent`, a
+  `workspace` profile that also writes the worktree's git dir and your
+  `writePaths`. It denies `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.gnupg`, `**/.env`,
+  `**/*.pem` and the rest of Tack's home. Read-only runs use `--sandbox read-only`
+  and deny the `Edit` tool, plus `Bash` when shell is disallowed. Tack never passes
+  `--sandbox off`, which is grok's default.
+- **Network caveat.** Grok enforces `restrict_network` on Linux only. On macOS a
+  grok agent's shell always has network access.
+- **MCP isolation.** Claude/Cursor MCP imports are switched off for runs
+  (`GROK_CLAUDE_MCPS_ENABLED=0`, `GROK_CURSOR_MCPS_ENABLED=0`). Servers in your own
+  `~/.grok/config.toml` still load. Repo rules (`AGENTS.md`, `CLAUDE.md`,
+  `.grok/rules`, …) load as usual.
+- **Cost** is computed from reported tokens × the model's `pricing`. `tack models
+  sync` lists grok's models with `grok models` when that output parses, and
+  otherwise falls back to the catalog (`grok-4.7`).
 
 ### Personas
 
@@ -620,6 +662,8 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | --- | --- |
 | No plan approval prompt appears | Type `/approve` in the supervisor chat, or run `tack session approve <session>`. |
 | Agent fails with `model_not_found`, or doctor warns that a model isn't offered | `tack models sync` (re-pins roles to models your login offers). |
+| Agents fail because `grok` isn't installed or signed in | Install Grok Build yourself, run `grok login` (or set `XAI_API_KEY`), then `tack runtimes doctor`. |
+| A grok agent fails with "This repo tracks .grok/…" | The project checks in its own grok config, which Tack won't overwrite. Pin that work to a claude or codex model. |
 | Agents fail because `codex` isn't installed | `tack runtimes install codex` and `codex login`, or `tack roles set agent opus-5`. |
 | A runtime is outdated or `not found` | `tack runtimes install [runtime]` installs or upgrades it to the latest. A pinned runtime gets its pin. |
 | `tack: command not found` after `bun link` (or `claude`/`codex` not found after `runtimes install`) | Add bun's global bin (`bun pm bin -g`) to PATH as in step 2. |

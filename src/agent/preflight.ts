@@ -1,4 +1,4 @@
-import type { Model, RuntimeKind, TackConfig } from "../config/schema";
+import { RuntimeKind, type Model, type TackConfig } from "../config/schema";
 import { resolveRuntime } from "../runtimes/resolve";
 import { checkModelOffered } from "../runtimes/availability";
 
@@ -14,7 +14,7 @@ export function decodePreflight(value: string | undefined): RunnerPreflight | un
   try {
     if (!value) return undefined;
     const v = JSON.parse(Buffer.from(value, "base64").toString("utf8"));
-    if (typeof v.modelKey !== "string" || !v.modelKey || !["claude", "codex"].includes(v.runtime) || typeof v.bin !== "string" || !v.bin || typeof v.version !== "string" || (v.modelOffered !== true && v.modelOffered !== "unknown")) return undefined;
+    if (typeof v.modelKey !== "string" || !v.modelKey || !RuntimeKind.options.includes(v.runtime) || typeof v.bin !== "string" || !v.bin || typeof v.version !== "string" || (v.modelOffered !== true && v.modelOffered !== "unknown")) return undefined;
     return v;
   } catch { return undefined; }
 }

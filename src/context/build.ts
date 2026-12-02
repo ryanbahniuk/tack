@@ -10,6 +10,8 @@ export interface AgentContextParts {
   projectName: string;
   sandbox?: RunOptions["sandbox"];
   runtime?: RuntimeKind;
+  /** Defaults to `process.platform`; grok's network posture depends on it. */
+  platform?: NodeJS.Platform;
   /** The current shared contract body, if the supervisor has authored one. */
   sharedContext?: string;
   /** Specialized agents have different tools and finishing rules. */
@@ -107,9 +109,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "## Sandbox",
     "",
     "Shell commands run in an OS sandbox.",
-    domains.length === 0 ? "There is no network access." : parts.runtime === "codex"
-      ? "Network access is on for all hosts."
-      : `Network access is limited to these hosts: ${domains.join(", ")}.`,
+    networkLine(parts.runtime, domains, parts.platform ?? process.platform),
     writes.length ? `Writable outside your worktree: ${writes.join(", ")}.` : "Only your worktree is writable.",
     "An unreachable registry or host (DNS failure, connection refused or timeout to JFrog, rubygems, npm, PyPI, etc.)",
     "or a denied write outside the worktree (gem home, ~/.bundle, caches) is the Tack sandbox, not a VPN or outage.",
@@ -165,4 +165,16 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
   if (guidance) sections.push(guidance);
 
   return writeContextFile(parts.sessionId, `${parts.agentId}.context.md`, sections.join("\n\n") + "\n");
+}
+
+/**
+ * What the agent's shell can reach. Codex can't scope network by host, so any
+ * allowed domain opens all of them. Grok's only switch is `restrict_network`, which
+ * it enforces on Linux alone, so on macOS a grok agent always has network.
+ */
+function networkLine(runtime: RuntimeKind | undefined, domains: string[], platform: NodeJS.Platform): string {
+  if (runtime === "grok" && platform !== "linux") return "Network access is on for all hosts.";
+  if (domains.length === 0) return "There is no network access.";
+  if (runtime === "codex" || runtime === "grok") return "Network access is on for all hosts.";
+  return `Network access is limited to these hosts: ${domains.join(", ")}.`;
 }

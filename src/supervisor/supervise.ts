@@ -154,9 +154,9 @@ async function* runSupervisor(opts: {
   const snapshots = sessionSnapshotsRoot(session.id);
   mkdirSync(snapshots, { recursive: true });
   const addDirs = [snapshots, ...config.readAllowlist];
-  // Fresh claude runs pre-assign a session id to adopt; resumed runs pass the
-  // stored one back through. Codex can't pre-assign, so a fresh run has none.
-  const sessionRef = resume ? opts.sessionRef : model.runtime === "claude" ? uuid() : undefined;
+  // Fresh claude (and grok) runs pre-assign a session id to adopt; resumed runs
+  // pass the stored one back through. Codex can't pre-assign, so a fresh run has none.
+  const sessionRef = resume ? opts.sessionRef : model.runtime !== "codex" ? uuid() : undefined;
 
   // No prompt hook runs headless, so PR URLs in the prompt are auto-linked here and
   // the supervisor is told what was linked (see src/session/auto-link-prs.ts).
@@ -292,7 +292,7 @@ export async function superviseInteractive(opts: {
   // Fresh claude runs pre-assign a session id so the resume handle + transcript
   // path are known before launch; resumed runs pass the stored one back. Codex
   // can't pre-assign, so a fresh run has none (its id is recovered afterwards).
-  const sessionRef = resume ? session.resume_ref! : model.runtime === "claude" ? uuid() : undefined;
+  const sessionRef = resume ? session.resume_ref! : model.runtime !== "codex" ? uuid() : undefined;
   // Persist the resume handle up front so a follow-up (or the dashboard) works even
   // if the user closes the TUI abruptly. Codex has no id yet — see below.
   if (sessionRef) setSessionResumeRef(session.id, sessionRef);

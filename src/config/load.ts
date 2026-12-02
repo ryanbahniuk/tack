@@ -2,6 +2,8 @@ import { existsSync, statSync } from "node:fs";
 import { CONFIG_PATH, expandHome } from "../paths";
 import { ConfigSchema, isHttpMcpServer, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
 
+const HEADLESS_ONLY_FORBIDDEN_ROLES = ["supervisor", "readme"] as const;
+
 /**
  * Loads and validates the user's config. The config file is a `.ts` module that
  * `export default`s a config object (Bun imports it natively). The import is keyed
@@ -31,6 +33,16 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
         const known = [...byKey.keys()].join(", ") || "(none)";
         throw new Error(`roles.${role} = "${key}" is not a defined model. Known: ${known}`);
       }
+    }
+  }
+  for (const role of HEADLESS_ONLY_FORBIDDEN_ROLES) {
+    const grok = roles[role].find((key) => byKey.get(key)!.runtime === "grok");
+    if (grok) {
+      throw new Error(
+        `roles.${role} = "${grok}" uses the grok runtime, which Tack supports for headless runs only (agent, summary, reviews, PR fixes). ` +
+          `The ${role} role needs the attended hooks (plan approval, prompt and permission notifications) that only claude implements — pin it to a claude or codex model.` +
+          (role === "readme" && !parsed.roles.readme ? " (roles.readme defaults to roles.supervisor when unset.)" : ""),
+      );
     }
   }
 
@@ -90,6 +102,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     runtimes: {
       claude: expandBin(parsed.runtimes.claude),
       codex: expandBin(parsed.runtimes.codex),
+      grok: expandBin(parsed.runtimes.grok),
     },
     readAllowlist: parsed.readAllowlist.map(expandHome),
     ...(parsed.agentSandbox ? { agentSandbox: expandSandbox(parsed.agentSandbox) } : {}),

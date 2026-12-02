@@ -50,6 +50,20 @@ export const MODEL_CATALOG: Record<RuntimeKind, Model[]> = {
       pricing: { inputPer1M: 4, outputPer1M: 20, cacheReadPer1M: 0.4, cacheWritePer1M: 5 },
     },
   ],
+  grok: [
+    {
+      key: "grok-4.7",
+      provider: "xai",
+      name: "Grok",
+      version: "4.7",
+      runtime: "grok",
+      id: "grok-4.7",
+      effort: "high",
+      // Standard-tier Grok Build overage rates from docs.grok.com (models-and-pricing);
+      // not cross-checked against models.dev. Long-context and Fast tiers cost more.
+      pricing: { inputPer1M: 2, outputPer1M: 6, cacheReadPer1M: 0.5 },
+    },
+  ],
 };
 
 /**

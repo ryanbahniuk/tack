@@ -5,7 +5,7 @@ import { z } from "zod";
  * exactly one runtime. Bedrock (for open-weight models) is intentionally absent
  * until Chime approves it — when it lands it becomes a third runtime here.
  */
-export const RuntimeKind = z.enum(["claude", "codex"]);
+export const RuntimeKind = z.enum(["claude", "codex", "grok"]);
 export type RuntimeKind = z.infer<typeof RuntimeKind>;
 
 /**
@@ -151,6 +151,7 @@ export const RuntimesSchema = z
   .object({
     claude: RuntimeSettingsSchema.optional(),
     codex: RuntimeSettingsSchema.optional(),
+    grok: RuntimeSettingsSchema.optional(),
   })
   .default({});
 export type Runtimes = z.infer<typeof RuntimesSchema>;
