@@ -190,6 +190,7 @@ describe("glob sandbox paths at agent launch", () => {
         writePaths: [`${root}/versions/3.2.2/lib/ruby/gems/3.2.0`, `${root}/versions/3.3.0/lib/ruby/gems/3.3.0`, "/h/.bundle"],
       },
       unmatched: [`${root}/nodenv/*`],
+      tooBroad: [],
     });
   });
 

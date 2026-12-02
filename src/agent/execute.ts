@@ -128,13 +128,14 @@ export async function* runAgent(
   const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
   const persona = agent.kind === "review" ? resolvePersona(config, agent.persona ?? "") : undefined;
   const shared = latestSharedContext(session.id);
-  const { sandbox, unmatched: unmatchedSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
+  const { sandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
   const contextFile = buildAgentContext({
     sessionId: session.id,
     agentId: agent.id,
     projectName: project.name,
     sandbox,
     unmatchedSandboxPatterns,
+    tooBroadSandboxPatterns,
     runtime: model.runtime,
     sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
     kind: agent.kind,

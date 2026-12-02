@@ -152,7 +152,7 @@ export class GrokRuntime implements Runtime {
       sawError = true;
       const why = lastFatal || exit.stderrTail.trim();
       yield { type: "error", message: `grok exited with code ${exit.code}${why ? `: ${why}` : ""}` };
-    } else if (!sawActivity) {
+    } else if (!sawActivity && !sawError) {
       sawError = true;
       yield {
         type: "error",
