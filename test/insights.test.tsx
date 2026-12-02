@@ -297,6 +297,38 @@ describe("Insights Ink smoke render", () => {
     expect(empty).toContain("no repos in range");
     db.close();
   });
+  test("split repositories panel ranks repos by PRs opened, breaking ties by merged, agents then name, and omits repos without PRs", async () => {
+    const stats = aggregateInsights([], "7d", now);
+    stats.repos = [
+      { repo: "busy", agents: 9, prs: 0, merged: 0, cost: 9 },
+      { repo: "zeta", agents: 5, prs: 2, merged: 1, cost: 5 },
+      { repo: "gamma", agents: 4, prs: 2, merged: 1, cost: 4 },
+      { repo: "delta", agents: 3, prs: 2, merged: 2, cost: 3 },
+      { repo: "alpha", agents: 1, prs: 6, merged: 0, cost: 1 },
+      { repo: "beta", agents: 1, prs: 2, merged: 1, cost: 1 },
+    ];
+    const original = structuredClone(stats.repos);
+    const frame = await renderFrame(<Insights stats={stats} width={60} rows={40} />, 60);
+    expect(frame).toContain("Repositories · PRs opened");
+    expect(frame).not.toContain("agent count");
+    const lines = frame.split("\n");
+    const start = lines.findIndex(l => l.includes("Repositories · PRs opened"));
+    const bars = lines.slice(start + 1, start + 6).map(l => l.replace(/[│╰╯─]/g, "").trim());
+    expect(bars.map(l => l.split(" ")[0])).toEqual(["alpha", "delta", "zeta", "gamma", "beta"]);
+    expect(bars.map(l => l.split(" ").at(-1))).toEqual(["6", "2", "2", "2", "2"]);
+    expect(frame).not.toContain("busy");
+    expect(stats.repos).toEqual(original);
+  });
+  test("split repositories panel shows no PRs in range when repos have agents but no PRs", async () => {
+    const stats = aggregateInsights([], "7d", now);
+    stats.repos = [{ repo: "busy", agents: 9, prs: 0, merged: 0, cost: 9 }];
+    const frame = await renderFrame(<Insights stats={stats} width={60} rows={40} />, 60);
+    const lines = frame.split("\n");
+    const start = lines.findIndex(l => l.includes("Repositories · PRs opened"));
+    expect(lines[start + 1]).toContain("no PRs in range");
+    expect(frame).not.toContain("busy");
+    expect(frame).not.toContain("no repos in range");
+  });
 });
 
 test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and resizes", async () => {
