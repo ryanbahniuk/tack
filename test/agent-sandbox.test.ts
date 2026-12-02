@@ -88,6 +88,8 @@ describe("agentSandbox config", () => {
   });
 });
 
+const GIT = { allowedDomains: [], readPaths: ["/repo/.git"], writePaths: ["/repo/.git/worktrees/worker", "/repo/.git/objects", "/repo/.git/refs", "/repo/.git/logs"] };
+
 describe("claude worktree agent sandbox settings", () => {
   const DEFAULT = '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false},"permissions":{"blockReadsOutsideWorkingDirectories":true}}';
 
@@ -112,6 +114,12 @@ describe("claude worktree agent sandbox settings", () => {
       },
       permissions: { blockReadsOutsideWorkingDirectories: true },
     });
+  });
+
+  test("linked worktree Git paths reach settings without weakening hard gates", () => {
+    const settings = settingsArg(argv(new ClaudeRuntime(), { ...base, sandbox: GIT }));
+    expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { allowRead: [...GIT.readPaths, ...GIT.writePaths], allowWrite: GIT.writePaths } });
+    expect(settings.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
   });
 
   test("read paths are granted read-only, never as add-dirs or write paths", () => {
@@ -155,6 +163,12 @@ describe("codex worktree agent sandbox flags", () => {
     const cmd = argv(new CodexRuntime(), { ...opts, sandbox: RUBY });
     expect(cmd.slice(0, 8)).toEqual(["x", "exec", "--json", "--skip-git-repo-check", "-m", "gpt", "--approve-for-me", "--add-dir"]);
     expect(cmd).not.toContain("/h/.bundle");
+  });
+
+  test("linked worktree Git write paths become add-dir arguments", () => {
+    const cmd = argv(new CodexRuntime(), { ...opts, sandbox: GIT });
+    for (const path of GIT.writePaths) expect(cmd.slice(cmd.indexOf(path) - 1, cmd.indexOf(path) + 1)).toEqual(["--add-dir", path]);
+    expect(cmd).not.toContain(GIT.readPaths[0]!);
   });
 
   test("on resume the allowances precede the subcommand", () => {

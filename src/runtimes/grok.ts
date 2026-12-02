@@ -290,17 +290,11 @@ export function tackHomeDeny(cwd: string, home: string = TACK_HOME, keepPaths: s
   return deny;
 }
 
-/**
- * The `tack-agent` profile. `gitDirs` are the worktree's git directories, which
- * live in the main checkout's `.git`, outside the cwd that `workspace` makes
- * writable. Without them the agent couldn't commit.
- */
 export function grokSandboxToml(
   opts: Pick<RunOptions, "cwd" | "sandbox" | "contextFile">,
   home: string = TACK_HOME,
-  gitDirs: string[] = [],
 ): string {
-  const writes = [...new Set([...gitDirs, ...(opts.sandbox?.writePaths ?? [])])];
+  const writes = [...new Set(opts.sandbox?.writePaths ?? [])];
   const deny = [...CREDENTIAL_DENY.map(expandTilde), ...tackHomeDeny(opts.cwd, home, [...writes, ...(opts.contextFile ? [opts.contextFile] : [])])];
   return [
     "# Written by Tack for this run; git-excluded. Do not edit.",
@@ -344,7 +338,6 @@ export function prepareGrokWorkspace(opts: Pick<RunOptions, "cwd" | "readOnly" |
   if (!names.length) return;
 
   const inRepo = git(opts.cwd, ["rev-parse", "--is-inside-work-tree"]).out === "true";
-  let gitDirs: string[] = [];
   if (inRepo) {
     const tracked = git(opts.cwd, ["ls-files", "--", ...names.map((f) => `.grok/${f}`)]).out;
     if (tracked) {
@@ -355,13 +348,11 @@ export function prepareGrokWorkspace(opts: Pick<RunOptions, "cwd" | "readOnly" |
       );
     }
     excludeGrokDir(opts.cwd);
-    const dirs = git(opts.cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
-    if (dirs.ok) gitDirs = [...new Set(dirs.out.split("\n").filter(Boolean))];
   }
   const dir = join(opts.cwd, ".grok");
   mkdirSync(dir, { recursive: true });
   for (const name of names) {
-    const body = name === "config.toml" ? grokMcpToml(opts.mcpServers!) : grokSandboxToml(opts, TACK_HOME, gitDirs);
+    const body = name === "config.toml" ? grokMcpToml(opts.mcpServers!) : grokSandboxToml(opts, TACK_HOME);
     writeFileSync(join(dir, name), body);
   }
 }

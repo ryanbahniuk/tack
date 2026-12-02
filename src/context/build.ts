@@ -9,6 +9,7 @@ export interface AgentContextParts {
   agentId: string;
   projectName: string;
   sandbox?: RunOptions["sandbox"];
+  gitPaths?: { readPaths: string[]; writePaths: string[] };
   /** agentSandbox globs that matched nothing at launch and were dropped. */
   unmatchedSandboxPatterns?: string[];
   /** agentSandbox globs that matched too many paths at launch and were not granted. */
@@ -115,6 +116,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "Shell commands run in an OS sandbox.",
     networkLine(parts.runtime, domains, parts.platform ?? process.platform),
     writes.length ? `Writable outside your worktree: ${writes.join(", ")}.` : "Only your worktree is writable.",
+    ...(parts.gitPaths?.writePaths.length ? ["The worktree’s git metadata is writable so git add and commit work."] : []),
     ...(parts.unmatchedSandboxPatterns?.length
       ? [`These agentSandbox patterns matched nothing on disk: ${parts.unmatchedSandboxPatterns.join(", ")}.`]
       : []),

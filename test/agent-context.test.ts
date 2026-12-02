@@ -63,9 +63,11 @@ test("Claude lists allowed hosts and writable paths without exposing read paths"
   try {
     buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", runtime: "claude", sandbox: {
       allowedDomains: ["registry.example", "gems.example"], readPaths: ["/secret/credentials"], writePaths: ["/gem/cache"],
-    } });
+    }, gitPaths: { readPaths: ["/repo/.git"], writePaths: ["/repo/.git/objects"] } });
     expect(written).toContain("registry.example, gems.example");
-    expect(written).toContain("/gem/cache");
+    expect(written).toContain("Writable outside your worktree: /gem/cache.");
+    expect(written).toContain("git metadata is writable");
+    expect(written).not.toContain("/repo/.git/objects");
     expect(written).not.toContain("/secret/credentials");
     expect(written).toContain("blocked by the Tack agent sandbox");
   } finally { writer.mockRestore(); }

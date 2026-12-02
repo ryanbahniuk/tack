@@ -1114,7 +1114,7 @@ supervisor never uses them to change an existing one.
 - **Agent sandbox allowlist.** Claude worktree agents run with `sandbox.enabled`,
   `failIfUnavailable`, `allowUnsandboxedCommands: false` and
   `permissions.blockReadsOutsideWorkingDirectories`, so Bash has no network and
-  no reads or writes outside the worktree. The human-only `agentSandbox` config
+  no reads or writes outside the worktree except the grants below. The human-only `agentSandbox` config
   (top-level unioned with `projects[].agentSandbox`, paths home-expanded) passes
   through `RunOptions.sandbox`, which only `runAgent` sets. Claude merges it into
   the same `--settings` blob: `sandbox.network.allowedDomains`,
@@ -1124,7 +1124,10 @@ supervisor never uses them to change an existing one.
   any domain to `-c sandbox_workspace_write.network_access=true`, which is
   all-or-nothing because Codex can't filter by host. Its workspace-write sandbox
   already reads the full disk, so `readPaths` are a no-op. These flags precede
-  `resume` like the rest. With nothing configured, the argv is unchanged. Read
+  `resume` like the rest. Linked worktrees also receive read access to the common
+  Git directory and write access to their own Git directory and the common objects,
+  refs, logs and existing reftable directories. The common root, hooks and config
+  are not writable through this grant. Read
   paths expose whatever credentials they hold (e.g. `~/.bundle/config`) to agent
   shell commands. The agent context describes the effective sandbox. Glob entries
   in `readPaths` / `writePaths` are expanded with `Bun.Glob` at each agent launch
@@ -1139,7 +1142,7 @@ supervisor never uses them to change an existing one.
   can't overflow the runtime argv (`E2BIG`). Unmatched and too-broad globs are
   dropped and named in the agent context.
   Grok writes these into the `tack-agent` profile (`extends = "workspace"`). It
-  adds the worktree's git dirs and `writePaths` as `read_write`. Its `deny` covers
+  uses the shared Git write grant and `writePaths` as `read_write`. Its `deny` covers
   credential paths plus Tack's home except the worktree, the context file and the
   coordination server's state. `restrict_network` is set unless any domain is
   allowed. Grok enforces it on Linux only, so on macOS grok agents always have

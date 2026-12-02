@@ -41,7 +41,7 @@ describe("grok command line", () => {
     expect(cmd).toContain("--no-auto-update");
     expect(flagValue(cmd, "--cwd")).toBe("/w");
     expect(flagValue(cmd, "-m")).toBe("grok-4.7");
-    expect(flagValue(cmd, "-s")).toBe(base.sessionRef);
+    expect(flagValue(cmd, "-s")).toBe(base.sessionRef!);
     expect(cmd).not.toContain("-r");
     expect(cmd).toContain("--always-approve");
     expect(flagValue(cmd, "--sandbox")).toBe("tack-agent");
@@ -68,7 +68,7 @@ describe("grok command line", () => {
 
   test("a resume passes -r instead of -s, and forks only when asked", () => {
     const resumed = buildGrokCmd({ ...base, resume: true });
-    expect(flagValue(resumed, "-r")).toBe(base.sessionRef);
+    expect(flagValue(resumed, "-r")).toBe(base.sessionRef!);
     expect(resumed).not.toContain("-s");
     expect(resumed).not.toContain("--fork-session");
     expect(buildGrokCmd({ ...base, resume: true, fork: true })).toContain("--fork-session");
@@ -126,11 +126,10 @@ describe("grok .grok/ files", () => {
 
   test("sandbox writePaths become read_write and any allowed domain lifts the network restriction", () => {
     const out = grokSandboxToml(
-      { cwd: "/w", sandbox: { allowedDomains: ["rubygems.org"], readPaths: ["/r"], writePaths: ["/h/.gem"] } },
+      { cwd: "/w", sandbox: { allowedDomains: ["rubygems.org"], readPaths: ["/r"], writePaths: ["/repo/.git/worktrees/a", "/repo/.git/objects", "/h/.gem"] } },
       tmp(),
-      ["/repo/.git"],
     );
-    expect(out).toContain('read_write = ["/repo/.git", "/h/.gem"]');
+    expect(out).toContain('read_write = ["/repo/.git/worktrees/a", "/repo/.git/objects", "/h/.gem"]');
     expect(out).toContain("restrict_network = false");
     expect(out).not.toContain('"/r"');
   });
@@ -156,7 +155,7 @@ describe("grok .grok/ files", () => {
     prepareGrokWorkspace({ cwd: dir, mcpServers: mcp });
     prepareGrokWorkspace({ cwd: dir, mcpServers: mcp });
     expect(existsSync(join(dir, ".grok/config.toml"))).toBe(true);
-    expect(readFileSync(join(dir, ".grok/sandbox.toml"), "utf8")).toContain(join(dir, ".git"));
+    expect(readFileSync(join(dir, ".grok/sandbox.toml"), "utf8")).not.toContain(join(dir, ".git"));
     const exclude = readFileSync(join(dir, ".git/info/exclude"), "utf8");
     expect(exclude.split("\n").filter((l) => l === ".grok/").length).toBe(1);
     expect(spawnSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).stdout).toBe("");
