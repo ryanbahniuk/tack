@@ -159,6 +159,17 @@ test("supervisor reports sandbox blocks and the human-only configuration remedy"
   }
 });
 
+test("supervisor never suggests nested sandbox paths and attributes Claude Code read denies to policy outside Tack", () => {
+  const reporting = context(true).split("## Reporting to the human")[1]!.split("\n## ")[0]!;
+  for (const phrase of [
+    "grants its whole subtree", "never suggest a path", "redundant",
+    "`effective.agentSandbox.claudeReadDenies`", "outside Tack", "org-managed", "can't override",
+    "which rule blocked which path", "Claude Code / org security policy", "Never suggest ways around such a rule",
+  ]) {
+    expect(reporting).toContain(phrase);
+  }
+});
+
 describe("supervisor context: per-call status line", () => {
   const variants: [string, () => string][] = [
     ["autoOpenPrs on", () => context(true)],

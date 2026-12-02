@@ -205,6 +205,7 @@ describe("glob sandbox paths at agent launch", () => {
       },
       unmatched: [`${root}/nodenv/*`],
       tooBroad: [],
+      redundant: [],
     });
   });
 

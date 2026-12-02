@@ -14,6 +14,13 @@ export interface ResolvedSandbox {
   unmatched: string[];
   /** Glob entries that matched more than `MAX_GLOB_MATCHES` paths and were dropped. */
   tooBroad: string[];
+  /** Entries dropped because an ancestor entry already grants them. */
+  redundant: RedundantEntry[];
+}
+
+export interface RedundantEntry {
+  entry: string;
+  coveredBy: string;
 }
 
 /**
@@ -23,12 +30,13 @@ export interface ResolvedSandbox {
  *
  * A trailing run of `**` / `*` segments (`dir/**`, `dir/**\/*`) resolves to the
  * directories before it without walking them, since a directory grant already
- * covers its subtree. Entries under another entry of the same list are dropped,
- * and a walking glob over `MAX_GLOB_MATCHES` grants nothing, so one broad pattern
+ * covers its subtree. Entries under another entry of the same list are dropped and
+ * reported as redundant, as are `readPaths` under a `writePaths` entry (writable
+ * paths are readable too). A walking glob over `MAX_GLOB_MATCHES` grants nothing, so one broad pattern
  * can never overflow the runtime's argv.
  */
 export function resolveSandboxPaths(sandbox: AgentSandbox | undefined): ResolvedSandbox {
-  if (!sandbox) return { sandbox: undefined, unmatched: [], tooBroad: [] };
+  if (!sandbox) return { sandbox: undefined, unmatched: [], tooBroad: [], redundant: [] };
   const unmatched = new Set<string>();
   const tooBroad = new Set<string>();
   const expand = (entries: string[]) => {
@@ -40,21 +48,44 @@ export function resolveSandboxPaths(sandbox: AgentSandbox | undefined): Resolved
       else if (!matches.length) unmatched.add(entry);
       else out.push(...matches);
     }
-    return pruneDescendants(out);
+    return out;
   };
-  const resolved = { allowedDomains: sandbox.allowedDomains, readPaths: expand(sandbox.readPaths), writePaths: expand(sandbox.writePaths) };
+  const reads = expand(sandbox.readPaths);
+  const writes = prune(expand(sandbox.writePaths));
+  const readsPruned = prune(reads, writes.kept);
+  const resolved = { allowedDomains: sandbox.allowedDomains, readPaths: readsPruned.kept, writePaths: writes.kept };
+  const redundant = [...readsPruned.redundant, ...writes.redundant];
   return {
     sandbox: Object.values(resolved).some((v) => v.length) ? resolved : undefined,
     unmatched: [...unmatched],
     tooBroad: [...tooBroad],
+    redundant,
   };
 }
 
 /** Drops duplicates and entries under another entry, keeping first-seen order. */
 export function pruneDescendants(paths: string[]): string[] {
+  return prune(paths).kept;
+}
+
+/**
+ * Like `pruneDescendants`, also dropping entries at or under one in `coveringList`,
+ * and reporting what was dropped for an ancestor. Plain duplicates aren't reported.
+ */
+function prune(paths: string[], coveringList: string[] = []): { kept: string[]; redundant: RedundantEntry[] } {
   const firstByKey = new Map<string, string>();
   for (const p of paths) if (!firstByKey.has(comparable(p))) firstByKey.set(comparable(p), p);
-  return [...firstByKey].filter(([key]) => !ancestors(key).some((a) => firstByKey.has(a))).map(([, p]) => p);
+  const covering = new Map(coveringList.map((p) => [comparable(p), p]));
+  const kept: string[] = [];
+  const redundant: RedundantEntry[] = [];
+  for (const [key, entry] of firstByKey) {
+    const up = ancestors(key);
+    const inList = up.find((a) => firstByKey.has(a));
+    const coveredBy = inList !== undefined ? firstByKey.get(inList) : [key, ...up].map((a) => covering.get(a)).find((c) => c !== undefined);
+    if (coveredBy === undefined) kept.push(entry);
+    else redundant.push({ entry, coveredBy });
+  }
+  return { kept, redundant };
 }
 
 function comparable(p: string): string {
