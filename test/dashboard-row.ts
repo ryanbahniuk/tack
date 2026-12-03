@@ -9,3 +9,10 @@ export function footerLines(frame: string): string[] {
   const start = lines.findLastIndex((l) => l.startsWith("s layout"));
   return start < 0 ? [] : lines.slice(start);
 }
+
+export async function openSplit(app: { waitUntilRenderFlush(): Promise<void> }, input: { write(key: string): unknown }) {
+  await app.waitUntilRenderFlush();
+  input.write("s");
+  await Bun.sleep(30);
+  await app.waitUntilRenderFlush();
+}

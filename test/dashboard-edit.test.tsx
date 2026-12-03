@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
+import { openSplit } from "./dashboard-row";
 import { agentLabel, Dashboard } from "../src/cli/dashboard";
 import { collapseHome } from "../src/paths";
 import { createAgent, createSession, deleteSession } from "../src/db";
@@ -29,16 +30,14 @@ test("dashboard shows the worktree and requires y/Y to edit a running agent", as
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
-  const layoutReady = app.waitUntilRenderFlush().then(async () => { input.write("s"); await Bun.sleep(30); await app.waitUntilRenderFlush(); });
   const press = async (key: string) => {
-    await layoutReady;
     frame = "";
     input.write(key);
     await new Promise(resolve => setTimeout(resolve, 25));
     await app.waitUntilRenderFlush();
   };
   try {
-    await app.waitUntilRenderFlush();
+    await openSplit(app, input);
     await press("v");
     expect(frame).toContain(collapseHome(path));
     expect(frame).toContain("e edit worktree");
@@ -64,7 +63,8 @@ for (const insights of [false, true]) {
     const list = spyOn(repositories, "listSessions").mockReturnValue([]);
     const output = new PassThrough();
     Object.assign(output, { columns: 100, rows: 30, isTTY: false });
-    output.resume();
+    let frame = "";
+    output.on("data", chunk => { frame = chunk.toString(); });
     const input = new PassThrough();
     Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
     const launches: Parameters<Parameters<typeof Dashboard>[0]["onLaunch"]>[0][] = [];
@@ -75,10 +75,11 @@ for (const insights of [false, true]) {
     try {
       await app.waitUntilRenderFlush();
       if (insights) {
-        const layoutReady = app.waitUntilRenderFlush().then(async () => { input.write("s"); await Bun.sleep(30); await app.waitUntilRenderFlush(); });
+        input.write("s");
         await Bun.sleep(25);
         await app.waitUntilRenderFlush();
       }
+      expect(frame).toContain(insights ? "Insights · 30d · all sessions" : "list-only");
       input.write("C");
       await Bun.sleep(25);
       expect(launches).toEqual([{ kind: "config" }]);
@@ -86,7 +87,7 @@ for (const insights of [false, true]) {
   });
 }
 
-function mountDashboard(config: TackConfig | null) {
+async function mountDashboard(config: TackConfig | null) {
   const output = new PassThrough();
   Object.assign(output, { columns: 240, rows: 60, isTTY: false });
   const input = new PassThrough();
@@ -98,9 +99,8 @@ function mountDashboard(config: TackConfig | null) {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
-  const layoutReady = app.waitUntilRenderFlush().then(async () => { input.write("s"); await Bun.sleep(30); await app.waitUntilRenderFlush(); });
+  await openSplit(app, input);
   const press = async (key: string) => {
-    await layoutReady;
     state.frame = "";
     input.write(key);
     await new Promise(resolve => setTimeout(resolve, 25));
@@ -129,7 +129,7 @@ test("agents picker n opens the shell picker, session projects first, and enter 
     spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [worker, manual]]])),
     ...await quietRefreshes(),
   ];
-  const { app, press, launches, state } = mountDashboard(twoProjects);
+  const { app, press, launches, state } = await mountDashboard(twoProjects);
   try {
     await app.waitUntilRenderFlush();
     await press("v");
@@ -157,7 +157,7 @@ test("top-level T shells straight into an existing workspace, e opens its editor
   const path = mkdtempSync(join(tmpdir(), "tack-dashboard-shell-"));
   const ws = repositories.createManualAgent({ id: "agt_scratchy", sessionId: session.id, projectName: "beta", worktreePath: path, branch: "b", diffBase: "x" });
   const spies = [spyOn(repositories, "listSessions").mockReturnValue([session]), ...await quietRefreshes()];
-  const { app, press, launches, state } = mountDashboard(twoProjects);
+  const { app, press, launches, state } = await mountDashboard(twoProjects);
   try {
     await app.waitUntilRenderFlush();
     await press("T");
@@ -187,7 +187,7 @@ test("a shell picker never survives its session disappearing", async () => {
     spyOn(repositories, "listAgentsBySession").mockImplementation(() => agentsBySession),
     ...await quietRefreshes(),
   ];
-  const { app, press, state } = mountDashboard(twoProjects);
+  const { app, press, state } = await mountDashboard(twoProjects);
   try {
     await app.waitUntilRenderFlush();
     await press("v");
