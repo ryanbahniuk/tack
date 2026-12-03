@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { boardFocusMove, boardTileHeights } from "../src/cli/board";
+import { boardFocusMove, boardTileHeights, orderBoardPrs } from "../src/cli/board";
 
 test("board focus respects edges, width, and the last left tile", () => {
   expect(boardFocusMove("sessions", "up", true, "sessions")).toBe("sessions");
@@ -22,4 +22,10 @@ test("board tile heights fill the pane and retain space for each tile", () => {
 test("board tile heights cap small content and assign remaining rows to sessions", () => {
   expect(boardTileHeights(40, 1, 1)).toEqual([32, 4, 4]);
   expect(boardTileHeights(40, 100, 100)).toEqual([14, 16, 10]);
+});
+
+test("board PRs leave out closed PRs and PRs of on-hold sessions", () => {
+  const row = (id: string, state: string, status: string, created_at = "2026-01-01") => ({ id, pr: { state, created_at }, view: { session: { status } } });
+  const rows = [row("open", "open", "active", "2026-01-01"), row("draft", "draft", "active", "2026-02-01"), row("merged", "merged", "active"), row("held", "open", "on_hold"), row("heldDraft", "draft", "on_hold")];
+  expect(orderBoardPrs(rows, () => false).map(r => r.id)).toEqual(["draft", "open"]);
 });
