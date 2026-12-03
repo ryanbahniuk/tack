@@ -108,6 +108,19 @@ test("board PR shortcuts target the selected PR's session", async () => {
   } finally { ui.cleanup(); }
 });
 
+test("board header stats exclude on-hold sessions while list layouts still count them", async () => {
+  const ui = await mount(200, 50);
+  try {
+    const header = () => ui.text().split("\n").find(line => line.includes("Tack ·"))!;
+    expect(header()).toContain("Tack · board");
+    expect(header()).toContain("· 1 session ·");
+    await ui.press("s");
+    await ui.press("s");
+    expect(header()).toContain("list-only");
+    expect(header()).toContain("· 2 sessions ·");
+  } finally { ui.cleanup(); }
+});
+
 test("board Open PRs follow hold changes on the next refresh", async () => {
   const ui = await mount(200, 50);
   const refreshed = async () => { await Bun.sleep(1100); await ui.press(""); };
