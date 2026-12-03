@@ -320,7 +320,7 @@ describe("Insights Ink smoke render", () => {
     expect(empty).toContain("no repos in range");
     db.close();
   });
-  test("split repositories panel shows the top 3 repos by PRs opened as opened and merged row pairs under a legend, breaking ties by merged, agents then name, and omits repos without PRs", async () => {
+  test("split repositories panel shows repos by PRs opened as opened and merged row pairs under a legend, breaking ties by merged, agents then name, and omits repos without PRs", async () => {
     const stats = aggregateInsights([], "7d", now);
     stats.repos = [
       { repo: "busy", agents: 9, prs: 0, merged: 0, cost: 9 },
@@ -336,16 +336,52 @@ describe("Insights Ink smoke render", () => {
     expect(frame).not.toContain("agent count");
     const lines = frame.split("\n");
     const start = lines.findIndex(l => l.includes("Repositories · PRs opened + merged"));
-    const rows = lines.slice(start + 1, start + 8).map(l => l.replace(/[│╰╯─]/g, "").trim());
+    const rows = lines.slice(start + 1, start + 12).map(l => l.replace(/[│╰╯─]/g, "").trim());
     expect(rows[0]).toBe("█ Opened  █ Merged");
-    const pairs = [rows.slice(1, 3), rows.slice(3, 5), rows.slice(5, 7)];
-    expect(pairs.map(([opened]) => opened!.split(" ")[0])).toEqual(["alpha", "delta", "zeta"]);
-    expect(pairs.map(([opened]) => opened!.split(" ").at(-1))).toEqual(["6", "2", "2"]);
-    expect(pairs.map(([, merged]) => merged!.split(" ").at(-1))).toEqual(["0", "2", "1"]);
+    const pairs = Array.from({ length: 5 }, (_, i) => rows.slice(1 + i * 2, 3 + i * 2));
+    expect(pairs.map(([opened]) => opened!.split(" ")[0])).toEqual(["alpha", "delta", "zeta", "gamma", "beta"]);
+    expect(pairs.map(([opened]) => opened!.split(" ").at(-1))).toEqual(["6", "2", "2", "2", "2"]);
+    expect(pairs.map(([, merged]) => merged!.split(" ").at(-1))).toEqual(["0", "2", "1", "1", "1"]);
     for (const [, merged] of pairs) expect(merged).not.toMatch(/[a-z]/);
-    expect(lines[start + 8]).toContain("╰");
-    expect(frame).not.toContain("gamma");
+    expect(lines[start + 12]).toContain("╰");
     expect(frame).not.toContain("busy");
+    expect(stats.repos).toEqual(original);
+  });
+  test("60-column 40-row split shows six sorted repository pairs", async () => {
+    const stats = aggregateInsights([], "7d", now);
+    stats.repos = Array.from({ length: 8 }, (_, i) => ({ repo: `repo-${i}`, agents: 1, prs: i + 1, merged: i, cost: 0 }));
+    const frame = await renderFrame(<Insights stats={stats} width={60} rows={40} />, 60);
+    const lines = frame.split("\n");
+    const start = lines.findIndex(line => line.includes("Repositories · PRs opened + merged"));
+    const pairs = Array.from({ length: 6 }, (_, i) => lines.slice(start + 2 + i * 2, start + 4 + i * 2));
+    expect(pairs.map(pair => pair[0]!.match(/repo-\d/)?.[0])).toEqual(["repo-7", "repo-6", "repo-5", "repo-4", "repo-3", "repo-2"]);
+    for (const pair of pairs) expect(pair[1]).not.toMatch(/repo-/);
+    expect(lines[start + 14]).toContain("╰");
+  });
+  test("full-screen shows ten repositories when height allows and leaves room for the cost table", async () => {
+    const stats = aggregateInsights([], "7d", now);
+    stats.repos = Array.from({ length: 12 }, (_, i) => ({ repo: `repo-${i}`, agents: 1, prs: i + 1, merged: 0, cost: 0 }));
+    const frame = await renderFrame(<Insights stats={stats} width={160} height={80} full />, 160);
+    const lines = frame.split("\n");
+    const start = lines.findIndex(line => line.includes("Repositories · PRs opened + merged"));
+    expect(Array.from({ length: 10 }, (_, i) => lines[start + 2 + i * 2]!.match(/repo-\d+/)?.[0])).toEqual(Array.from({ length: 10 }, (_, i) => `repo-${11 - i}`));
+    expect(frame).toContain("Repos · agent cost");
+  });
+  test("short height keeps the repositories panel with fewer pairs", async () => {
+    const stats = aggregateInsights([], "7d", now);
+    stats.repos = Array.from({ length: 8 }, (_, i) => ({ repo: `repo-${i}`, agents: 1, prs: i + 1, merged: 0, cost: 0 }));
+    const frame = await renderFrame(<Insights stats={stats} width={160} height={10} full />, 160);
+    expect(frame).toContain("Repositories · PRs opened + merged");
+    expect(frame).toContain("repo-7");
+    expect(frame).toContain("repo-6");
+    expect(frame).not.toContain("repo-5");
+    expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(10);
+  });
+  test("rendering repositories does not mutate stats.repos", async () => {
+    const stats = aggregateInsights([], "7d", now);
+    stats.repos = [{ repo: "low", agents: 0, prs: 1, merged: 0, cost: 0 }, { repo: "high", agents: 0, prs: 2, merged: 0, cost: 0 }];
+    const original = structuredClone(stats.repos);
+    await renderFrame(<Insights stats={stats} width={60} rows={40} />, 60);
     expect(stats.repos).toEqual(original);
   });
   test("split repositories panel shows no PRs in range when repos have agents but no PRs", async () => {

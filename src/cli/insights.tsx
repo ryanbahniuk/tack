@@ -56,8 +56,7 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
     return { title: `${title} · per ${stats.bucket}`, lines };
   };
   const topByPrs = stats.repos.filter(r => r.prs > 0)
-    .sort((a, b) => b.prs - a.prs || b.merged - a.merged || b.agents - a.agents || a.repo.localeCompare(b.repo))
-    .slice(0, rows < 38 ? 2 : full ? 5 : 3);
+    .sort((a, b) => b.prs - a.prs || b.merged - a.merged || b.agents - a.agents || a.repo.localeCompare(b.repo));
   const kpis = ([["Sessions", "sessions"], ["Agents", "agents"], ["Tokens", "tokens"], ["Opened", "prs"], ["Merged", "merged"], ["Linked", "tickets"], ["Done (approx.)", "done"], ["Cost", "cost"]] as const);
   const value = (key: keyof Totals) => key === "cost" ? money(stats.totals[key]) : key === "tokens" ? tokens(stats.totals[key]) : String(stats.totals[key]);
   const valueWidth = Math.max(...kpis.map(([, key]) => value(key).length));
@@ -84,22 +83,27 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
     timeChart("Sessions + agents", [["Sessions", "sessions", "cyan"], ["Agents", "agents", "blue"]]),
     timeChart("Cost", [["Cost", "cost", "yellow"]]),
   ];
-  const secondary: PanelSpec[] = [
-    { title: "Repositories · PRs opened + merged", lines: topByPrs.length ? [
-      <Text dimColor><Text color="green">█ Opened</Text>  <Text color="magenta">█ Merged</Text></Text>,
-      ...groupedBars(topByPrs.map(r => ({ label: r.repo, a: r.prs, b: r.merged })), inner).flatMap(([opened, merged]) => [<Text color="green">{opened}</Text>, <Text color="magenta">{merged}</Text>]),
-    ] : [<Text dimColor>no PRs in range</Text>] },
+  const secondary: (PanelSpec | "repos")[] = [
+    "repos",
     { title: "Daily contributions", lines: [...heatmap(stats.daily, inner).split("\n"), <Text dimColor>Sessions, agents, PRs, tickets</Text>, <Text dimColor>Done uses last status refresh</Text>] },
     timeChart("Tickets", [["Linked", "tickets", "cyan"], ["Done (approx.)", "done", "green"]]),
   ];
   // "table" marks where the repo cost table competes for rows; it sizes itself
   // to what is left and always includes its note, header and at least one
   // repository (or the empty-state row).
-  const renderColumn = (panels: (PanelSpec | "table" | "models")[]) => {
+  const renderColumn = (panels: (PanelSpec | "table" | "models" | "repos")[]) => {
     let remaining = Math.max(0, height - 1);
     const fitted: PanelSpec[] = [];
     for (const item of panels) {
       let panel = item;
+      if (panel === "repos") {
+        const capacity = Math.min(full ? 10 : rows < 38 ? 2 : 6, Math.floor((remaining - 4) / 2));
+        if (topByPrs.length && capacity < 1) continue;
+        panel = { title: "Repositories · PRs opened + merged", lines: topByPrs.length ? [
+          <Text dimColor><Text color="green">█ Opened</Text>  <Text color="magenta">█ Merged</Text></Text>,
+          ...groupedBars(topByPrs.slice(0, capacity).map(r => ({ label: r.repo, a: r.prs, b: r.merged })), inner).flatMap(([opened, merged]) => [<Text color="green">{opened}</Text>, <Text color="magenta">{merged}</Text>]),
+        ] : [<Text dimColor>no PRs in range</Text>] };
+      }
       if (panel === "models") {
         const data = stats.models.map(m => [m.model, String(m.sessions), String(m.agents), tokens(m.tokens), money(m.cost)]);
         const headers = ["Model", "Sessions", "Agents", "Tokens", "Cost"];
@@ -142,7 +146,7 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
   // the headline Totals and PRs rather than being starved at the bottom.
   const [totals, prs, ...restPrimary] = primary;
   const [repos, ...restSecondary] = secondary;
-  const single: (PanelSpec | "table" | "models")[] = [totals!, prs!, repos!, "models", ...(full ? ["table" as const] : []), ...restPrimary, ...restSecondary];
+  const single: (PanelSpec | "table" | "models" | "repos")[] = [totals!, prs!, repos!, "models", ...(full ? ["table" as const] : []), ...restPrimary, ...restSecondary];
   if (height < 1) return null;
   return <Box width={width} flexDirection="column" flexShrink={0}>
     <Text bold wrap="truncate">Insights · {stats.range} · all sessions</Text>
