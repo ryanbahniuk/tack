@@ -27,16 +27,25 @@ export function horizontalBars(rows: readonly { label: string; value: number }[]
   }).join("\n");
 }
 
-export function groupedBars(rows: readonly { label: string; a: number; b: number }[], width: number): [string, string][] {
+export function stackedBars(rows: readonly { label: string; merged: number; opened: number }[], width: number): { label: string; merged: string; open: string; value: string }[] {
   const w = size(width);
   const labelWidth = Math.min(18, Math.floor(w / 3));
-  const max = Math.max(0, ...rows.flatMap(r => [positive(r.a), positive(r.b)]));
-  const line = (label: string, n: number) => {
-    const value = String(positive(n));
+  const max = Math.max(0, ...rows.map(r => Math.max(positive(r.opened), positive(r.merged))));
+  return rows.map(r => {
+    const merged = positive(r.merged), opened = positive(r.opened);
+    const total = Math.max(opened, merged);
+    const value = `${merged}/${opened}`;
     const room = Math.max(0, w - labelWidth - value.length - 2);
-    return `${label.slice(0, labelWidth).padEnd(labelWidth)} ${"█".repeat(max ? Math.round(positive(n) / max * room) : 0)} ${value}`.slice(0, w);
-  };
-  return rows.map(r => [line(r.label, r.a), line("", r.b)]);
+    const totalLen = max ? Math.round(total / max * room) : 0;
+    const mergedLen = Math.min(totalLen, max ? Math.round(merged / max * room) : 0);
+    let remaining = w;
+    const trim = (segment: string) => {
+      const result = segment.slice(0, remaining);
+      remaining -= result.length;
+      return result;
+    };
+    return { label: trim(r.label.slice(0, labelWidth).padEnd(labelWidth) + " "), merged: trim("█".repeat(mergedLen)), open: trim("░".repeat(totalLen - mergedLen)), value: trim(" " + value) };
+  });
 }
 
 /** Labels and color identify paired rows; heights use one shared scale. */
