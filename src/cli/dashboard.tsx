@@ -1,6 +1,7 @@
 import { Inbox, inboxItems, inboxDetail, nextLayout, type Layout } from "./inbox";
 import { answerSession, type SessionAnswer } from "../session/answer";
-import { tmuxCapturePane } from "../session/tmux";
+import { tmuxCapturePane, tmuxPaneNavKeys, installDashboardPaneNav, setDashboardPaneMarker, uninstallDashboardPaneNav } from "../session/tmux";
+import { dashboardFooterHint, paneNavInput, prefixToInk } from "./dashboard-focus";
 import { describeJiraCheckOutcome, jiraWatchFinished, jiraWatchPass, spawnJiraWatcher } from "../jirawatch/watch";
 import { isSessionOpen } from "../db";
 import { spawnSessionReadmer } from "../session/readme";
@@ -283,7 +284,6 @@ type Confirm =
   | { action: "unboot"; id: string }
   | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[] };
 
-const KEY_HINT = "s layout · [/] range · j/k move · enter/o open · v agents/output · T shell · S session actions · p PR actions · t ticket actions · c new · O ops · h hold/unhold · a archive/unarchive · d delete · C config · z archived · q quit";
 
 /** Render the same wrapped rows we count, including wide characters in confirm prompts.
  * Explicit rows avoid a mismatch between footer wrapping and the body budget. */
@@ -540,6 +540,18 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [rows, setRows] = useState<View[]>(() => snapshot(false));
   const [frame, setFrame] = useState(0);
   const [inboxFocus, setInboxFocus] = useState(true);
+  const [navKeys] = useState(() => tmuxPaneNavKeys());
+  const pendingPrefix = useRef(0);
+  const navInstalled = useRef(false);
+  useEffect(() => {
+    navInstalled.current = installDashboardPaneNav(navKeys);
+    const cleanup = () => uninstallDashboardPaneNav();
+    const signal = (name: "SIGINT" | "SIGTERM") => { cleanup(); process.removeListener(name, handlers[name]); process.kill(process.pid, name); };
+    const handlers = { SIGINT: () => signal("SIGINT"), SIGTERM: () => signal("SIGTERM") };
+    process.on("exit", cleanup); process.on("SIGINT", handlers.SIGINT); process.on("SIGTERM", handlers.SIGTERM);
+    return () => { process.off("exit", cleanup); process.off("SIGINT", handlers.SIGINT); process.off("SIGTERM", handlers.SIGTERM); cleanup(); };
+  }, [navKeys]);
+  useEffect(() => { if (navInstalled.current) setDashboardPaneMarker(inboxSplit); if (!inboxSplit) { setInboxFocus(true); pendingPrefix.current = 0; } }, [inboxSplit]);
   const [inboxId, setInboxId] = useState<string | null>(null);
   const [inboxTyping, setInboxTyping] = useState<"feedback" | "reply" | null>(null);
   const [inboxText, setInboxText] = useState("");
@@ -963,7 +975,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   useInput((input, key) => {
     // Quit is the one gesture that works from everywhere.
-    if (key.ctrl && input === "c" && !(layout === "inbox" && inboxTyping)) return exit();
+    if (key.ctrl && input === "c" && !(layout === "inbox" && inboxTyping) && !(inboxSplit && prefixToInk(navKeys.prefix)?.input === "c")) return exit();
 
     if (sessionRefreshing) return;
     if (bootPick) {
@@ -1314,6 +1326,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     }
 
     if (layout === "inbox" && inboxTyping) {
+      pendingPrefix.current = 0;
       if (key.escape) { setInboxTyping(null); setInboxText(""); return; }
       if (key.return) {
         if (inboxSelected?.session.awaiting_input_at) {
@@ -1328,8 +1341,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (!key.ctrl && !key.meta && input) setInboxText(t => t + input.replace(/[\r\n]/g, " "));
       return;
     }
-    if (layout === "inbox" && key.tab) { setInboxFocus(v => !v); return; }
-    if (layout === "inbox" && inboxFocus && input !== "s" && input !== "q") {
+    if (inboxSplit) {
+      const chord = paneNavInput(input, key, navKeys, pendingPrefix.current, Date.now());
+      pendingPrefix.current = chord.pendingAt;
+      if (chord.focus) setInboxFocus(chord.focus === "right");
+      if (chord.consumed) return;
+    }
+    if (layout === "inbox" && key.tab) { if (inboxSplit) setInboxFocus(v => !v); return; }
+    if (layout === "inbox" && (inboxFocus || !inboxSplit) && input !== "s" && input !== "q") {
       const session = inboxSelected?.session;
       if (input === "j" || key.downArrow || input === "k" || key.upArrow) {
         const index = Math.max(0, pendingInbox.findIndex(v => v.session.id === session?.id));
@@ -1525,7 +1544,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const needsCount = rows.filter((v) => v.needsInput).length;
   const unreadCount = rows.filter((v) => v.unread).length;
 
-  const footer = [confirmText ?? (layout === "inbox" ? "s layout · tab focus · j/k move · y/n plan · 1–9 answer · r reply · o/enter open · q quit" : KEY_HINT)];
+  const footer = [confirmText ?? dashboardFooterHint(layout, inboxSplit, inboxFocus, navKeys)];
   const split = effectiveLayout === "split" || inboxSplit;
   const headerParts = [
     `Tack · ${layout === "inbox" ? "inbox · " : split ? "" : `${effectiveLayout === "list" ? "list-only" : effectiveLayout} · `}${range} ${showArchived ? "(all)" : "(active)"} · ${rows.length} session${rows.length === 1 ? "" : "s"} · `,
@@ -1579,7 +1598,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         {split && (
           <Box width={1} height={paneHeight} marginX={1} flexShrink={0} borderStyle="single" borderLeft borderRight={false} borderTop={false} borderBottom={false} borderDimColor />
         )}
-        {effectiveLayout === "inbox" && <Inbox items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} focused={inboxFocus} width={insightWidth} height={paneHeight} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />}
+        {effectiveLayout === "inbox" && <Inbox items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} focused={inboxFocus || !inboxSplit} width={insightWidth} height={paneHeight} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />}
         {(effectiveLayout === "split" || effectiveLayout === "insights") && (
           <Insights stats={stats} width={insightWidth} rows={size.rows} height={paneHeight} full={effectiveLayout === "insights"} />
         )}
