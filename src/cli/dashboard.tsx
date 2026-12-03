@@ -514,7 +514,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const effectiveLayout = layout === "split" && size.columns < 140 ? "list" : layout;
   const inboxSplit = effectiveLayout === "inbox" && size.columns >= 140;
   const listWidth = effectiveLayout === "split" || inboxSplit ? Math.floor(size.columns * 0.55) : size.columns;
-  const insightWidth = effectiveLayout === "split" || inboxSplit ? size.columns - listWidth - DIVIDER_WIDTH : size.columns;
+  const insightWidth = effectiveLayout === "split" || inboxSplit ? size.columns - listWidth - (inboxSplit ? 0 : DIVIDER_WIDTH) : size.columns;
   const [range, setRange] = useState<InsightRange>("30d");
   const [stats, setStats] = useState(() => readInsights(range, new Date(), insightChartWidth(insightWidth)));
   const statsSig = useRef(JSON.stringify(stats));
@@ -1552,11 +1552,12 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     `${needsCount} need input`, " · ", `${unreadCount} unread`, " · ", usd(totalCost), " ", "in flight",
   ];
   // Hard wrapping makes the measured width exact, even when counts/cost grow.
-  const headerRows = split ? Math.ceil(Bun.stringWidth(headerParts.join("")) / listWidth) : 1;
+  const contentWidth = listWidth - (inboxSplit ? 2 : 0);
+  const headerRows = split ? Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) : 1;
   const statusRows = shownGlobal ? 1 : 0;
   const bodyBudget = dashboardBodyHeight(size.rows, size.columns, footer);
-  const budget = Math.max(0, bodyBudget - (headerRows - 1) - statusRows);
-  const paneHeight = split ? Math.min(bodyBudget + 1, budget + headerRows + statusRows) : budget;
+  const budget = Math.max(0, bodyBudget - (headerRows - 1) - statusRows - (inboxSplit ? 2 : 0));
+  const paneHeight = split ? Math.min(bodyBudget + 1, budget + headerRows + statusRows + (inboxSplit ? 2 : 0)) : budget;
   const header = (
     <Text bold wrap={split ? "hard" : "truncate"}>
       {headerParts[0]}<Text color="green">{headerParts[1]}</Text>{headerParts[2]}
@@ -1569,13 +1570,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const globalLine = shownGlobal ? <StatusLine status={shownGlobal} frame={frame} /> : null;
   // Unselected sessions are always exactly one line, so only the cursor's expanded
   // block is built to size the window; every other row is built only if visible.
-  const cursorLines = selected ? sessionRowLines(selected, true, frame, config, listWidth, sessionStatus.get(selected.session.id)) : [];
+  const cursorLines = selected ? sessionRowLines(selected, true, frame, config, contentWidth, sessionStatus.get(selected.session.id)) : [];
   const counts = rows.map((_, i) => (i === cursor ? cursorLines.length : 1));
   const window = windowSessionLines(counts, cursor, budget);
   const visibleLines: React.ReactElement<React.ComponentProps<typeof Text>>[] = [];
   for (let i = 0, offset = 0; i < rows.length && offset < window.end; offset += counts[i]!, i++) {
     if (offset + counts[i]! <= window.start) continue;
-    const lines = i === cursor ? cursorLines : sessionRowLines(rows[i]!, false, frame, config, listWidth, sessionStatus.get(rows[i]!.session.id));
+    const lines = i === cursor ? cursorLines : sessionRowLines(rows[i]!, false, frame, config, contentWidth, sessionStatus.get(rows[i]!.session.id));
     visibleLines.push(...lines.slice(Math.max(0, window.start - offset), window.end - offset));
   }
 
@@ -1585,9 +1586,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       {!split && globalLine}
       <Box flexDirection="row" height={paneHeight} flexShrink={0} overflowY="hidden">
         {effectiveLayout !== "insights" && (effectiveLayout !== "inbox" || inboxSplit) && (
-          <Box width={listWidth} flexShrink={0} flexDirection="column" overflowX="hidden">
+          <Box width={listWidth} flexShrink={0} flexDirection="column" overflowX="hidden" borderStyle={inboxSplit ? "round" : undefined} borderColor={inboxSplit && !inboxFocus ? "cyan" : undefined} borderDimColor={inboxSplit && inboxFocus}>
             {split && header}
-            {layout === "inbox" && <Text>{inboxFocus ? "  " : "▶ "}sessions</Text>}
             {split && globalLine}
             {rows.length === 0 && <Text dimColor wrap="truncate">No sessions. Press c to create one.</Text>}
             {window.above > 0 && <Text dimColor wrap="truncate">↑ {window.above} more</Text>}
@@ -1595,10 +1595,12 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
             {window.below > 0 && <Text dimColor wrap="truncate">↓ {window.below} more</Text>}
           </Box>
         )}
-        {split && (
+        {split && !inboxSplit && (
           <Box width={1} height={paneHeight} marginX={1} flexShrink={0} borderStyle="single" borderLeft borderRight={false} borderTop={false} borderBottom={false} borderDimColor />
         )}
-        {effectiveLayout === "inbox" && <Inbox items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} focused={inboxFocus || !inboxSplit} width={insightWidth} height={paneHeight} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />}
+        {effectiveLayout === "inbox" && <Box width={insightWidth} height={paneHeight} borderStyle={inboxSplit ? "round" : undefined} borderColor={inboxSplit && inboxFocus ? "cyan" : undefined} borderDimColor={inboxSplit && !inboxFocus}>
+          <Inbox items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightWidth - (inboxSplit ? 2 : 0)} height={Math.max(0, paneHeight - (inboxSplit ? 2 : 0))} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />
+        </Box>}
         {(effectiveLayout === "split" || effectiveLayout === "insights") && (
           <Insights stats={stats} width={insightWidth} rows={size.rows} height={paneHeight} full={effectiveLayout === "insights"} />
         )}

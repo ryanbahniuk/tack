@@ -21,7 +21,7 @@ async function frame(items: SessionRow[], { height = 20, scroll = 0, selectedId 
   Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   let text = "";
   output.on("data", chunk => { text = stripVTControlCharacters(chunk.toString()); });
-  const app = render(<Inbox items={items} selectedId={selectedId} focused width={WIDTH} height={height} capture="" scroll={scroll} status="" typing={null} />, {
+  const app = render(<Inbox items={items} selectedId={selectedId} width={WIDTH} height={height} capture="" scroll={scroll} status="" typing={null} />, {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   unmount = () => app.unmount();
@@ -31,13 +31,13 @@ async function frame(items: SessionRow[], { height = 20, scroll = 0, selectedId 
 
 test("a long title is truncated after the reason label and age so both stay visible", async () => {
   const lines = await frame([session("ses_long", "question", { kind: "text", message: "Ok?" }, "A very long session title ".repeat(10))]);
-  expect(lines[1]).toStartWith("› question · 12m · ses_long A very long");
-  expect(lines[1]!.length).toBeLessThanOrEqual(WIDTH);
+  expect(lines[0]).toStartWith("› question · 12m · ses_long A very long");
+  expect(lines[0]!.length).toBeLessThanOrEqual(WIDTH);
 });
 
 test("unknown reasons fall back to the raw reason and plan reads as plan approval", async () => {
   const lines = await frame([session("ses_a", "plan", { kind: "plan", summary: "Do it" }), session("ses_b", "custom", null)]);
-  expect(lines[1]).toStartWith("› plan approval · 12m · ses_a");
+  expect(lines[0]).toStartWith("› plan approval · 12m · ses_a");
   expect(lines.some(line => line.startsWith("  custom · 12m · ses_b"))).toBe(true);
 });
 
@@ -51,7 +51,7 @@ test("a text turn shows the wrapped end of the message so the closing question i
   ].join("\n");
   const lines = await frame([session("ses_text", "question", { kind: "text", message })], { height: 8 });
   expect(lines.length).toBeLessThanOrEqual(8);
-  const body = lines.slice(2, -1).map(line => line.trim()).join(" ");
+  const body = lines.slice(1, -1).map(line => line.trim()).join(" ");
   expect(body).toContain("Should I merge main to clear the remaining conflict and then continue with the PR watch fixes?");
   expect(lines.every(line => line.length <= WIDTH)).toBe(true);
   expect(lines.at(-1)).toBe("  r reply · o open");
@@ -60,7 +60,7 @@ test("a text turn shows the wrapped end of the message so the closing question i
 test("a plan body starts at the scroll offset and wraps instead of truncating", async () => {
   const summary = Array.from({ length: 30 }, (_, i) => `step ${i + 1}`).join("\n");
   const lines = await frame([session("ses_plan", "plan", { kind: "plan", summary })], { height: 8, scroll: 5 });
-  expect(lines[2]).toBe("  step 6");
+  expect(lines[1]).toBe("  step 6");
   expect(lines.at(-1)).toBe("  y approve · n feedback · ctrl-d/u scroll · o open");
   expect(lines.length).toBeLessThanOrEqual(8);
 });

@@ -67,10 +67,9 @@ export function inboxBody(detail: AwaitingDetail | null, capture: string, column
   return lines.slice(0, budget);
 }
 
-export function Inbox({ items, selectedId, focused, width, height, capture, scroll, status, typing }: { items: SessionRow[]; selectedId: string | null; focused: boolean; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null }) {
-  const bodyRows = height - 1 - items.length - 1 - (status ? 1 : 0) - (typing !== null ? 1 : 0);
+export function Inbox({ items, selectedId, width, height, capture, scroll, status, typing }: { items: SessionRow[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null }) {
+  const bodyRows = height - items.length - 1 - (status ? 1 : 0) - (typing !== null ? 1 : 0);
   return <Box width={width} height={height} flexDirection="column" overflowY="hidden">
-    <Text bold>{focused ? "▶ " : "  "}inbox</Text>
     {items.length === 0 && <Text dimColor>No prompts awaiting input.</Text>}
     {items.map(session => {
       const selected = session.id === selectedId;
