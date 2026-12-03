@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import React from "react";
+import chalk from "chalk";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
@@ -54,7 +55,7 @@ for (const columns of [140, 160]) {
     };
     try {
       await app.waitUntilRenderFlush();
-      expect(checkWidth()[0]).toContain("inbox");
+      expect(checkWidth()[1]).toContain("inbox");
       expect(frame).toContain("No prompts awaiting input.");
       input.write("s");
       await new Promise(resolve => setTimeout(resolve, 25));
@@ -118,7 +119,7 @@ test("short dashboard fits split, list and insights frames while navigating over
   });
   const checkFrame = () => {
     const text = stripVTControlCharacters(frame).trimEnd();
-    expect(text.split("\n")[0]).toContain("Tack ·");
+    expect(text.split("\n").slice(0, 2).join(" ")).toContain("Tack ·");
     expect(text.split("\n").length).toBeLessThanOrEqual(output.rows - 1);
     expect(text.includes("q quit") || text.includes("(y/N)")).toBe(true);
     return text;
@@ -133,7 +134,7 @@ test("short dashboard fits split, list and insights frames while navigating over
   try {
     await app.waitUntilRenderFlush();
     const first = checkFrame();
-    expect(first.split("\n")[0]).toContain("│");
+    expect(first.split("\n")[0]).toContain("╭");
     expect(first).toContain(`❯ ● ${sessions[0]!.id}`);
     expect(first).toContain("↓ 44 more");
     expect(first).toContain("No prompts awaiting input.");
@@ -145,7 +146,8 @@ test("short dashboard fits split, list and insights frames while navigating over
     expect(middle).toContain("↓");
     expect(await press("s")).toContain("list-only");
     expect(await press("s")).toContain("Insights");
-    expect((await press("s")).split("\n")[0]).toContain("inbox");
+    expect((await press("s")).split("\n")[1]).toContain("inbox");
+    await press("\t");
     await press("\t");
     expect(await press("d")).toContain("Delete");
     await press("n");
@@ -156,7 +158,7 @@ test("short dashboard fits split, list and insights frames while navigating over
     await app.waitUntilRenderFlush();
     checkFrame();
     for (const rendered of frames) {
-      expect(rendered.text.split("\n")[0]).toContain("Tack ·");
+      expect(rendered.text.split("\n").slice(0, 2).join(" ")).toContain("Tack ·");
       expect(rendered.text.split("\n").length).toBeLessThanOrEqual(rendered.rows - 1);
     }
   } finally {
@@ -220,7 +222,7 @@ test("dashboard distinguishes unread work from pending prompts and sorts prompts
   try {
     await app.waitUntilRenderFlush();
     expect(frame).toContain("1 need input");
-    expect(frame).toContain("1 unread");
+    expect(frame.split("\n").slice(1, 3).map(line => line.slice(1, 87).trimEnd()).join("")).toContain("1 unread");
     const promptLine = frame.split("\n").find(line => line.includes(pending.id) && line.includes("◆ needs input"))!;
     const unreadLine = frame.split("\n").find(line => line.includes(unread.id) && line.includes("✦ unread"))!;
     expect(promptLine).toContain("◆ needs input");
@@ -231,5 +233,42 @@ test("dashboard distinguishes unread work from pending prompts and sorts prompts
     list.mockRestore();
     deleteSession(unread.id);
     deleteSession(pending.id);
+  }
+});
+
+
+test("inbox split moves the cyan rounded border with focus", async () => {
+  const list = spyOn(repositories, "listSessions").mockReturnValue([]);
+  const level = chalk.level;
+  chalk.level = 1;
+  const output = new PassThrough();
+  Object.assign(output, { columns: 160, rows: 30, isTTY: false });
+  const input = new PassThrough();
+  Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  let frame = "";
+  output.on("data", chunk => { frame = chunk.toString(); });
+  const app = render(<Dashboard config={null} onLaunch={() => {}} />, {
+    stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  try {
+    await app.waitUntilRenderFlush();
+    const borders = () => {
+      const top = frame.split("\n")[0]!;
+      const second = top.indexOf("╭", top.indexOf("╭") + 1);
+      const boundary = top.lastIndexOf("\u001b[", second);
+      return [top.slice(0, boundary).includes("\u001b[36m"), top.slice(boundary).includes("\u001b[36m")];
+    };
+    expect(borders()).toEqual([true, false]);
+    expect(frame).not.toContain("▶ sessions");
+    expect(frame).not.toContain("▶ inbox");
+    input.write("\t");
+    await new Promise(resolve => setTimeout(resolve, 25));
+    await app.waitUntilRenderFlush();
+    expect(borders()).toEqual([false, true]);
+  } finally {
+    app.unmount();
+    list.mockRestore();
+    chalk.level = level;
   }
 });

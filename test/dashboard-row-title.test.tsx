@@ -27,7 +27,7 @@ async function mount(ids: string[]) {
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   await app.waitUntilRenderFlush();
-  const listPane = () => frame.trimEnd().split("\n").map(line => line.slice(0, LIST_WIDTH).trimEnd());
+  const listPane = () => frame.trimEnd().split("\n").map(line => line.slice(1, LIST_WIDTH - 1).trimEnd());
   return {
     frame: () => frame.trimEnd(),
     listPane,
