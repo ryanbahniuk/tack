@@ -670,7 +670,7 @@ different from the author's when one is available.
 | `prWatch.autoReady` | `true` | Promote drafts once feedback is addressed and CI is green. |
 | `prWatch.autoPush` | `true` | Push fix commits (never force). |
 | `prWatch.reply` | `true` | Reply on GitHub to each handled comment. |
-| `prWatch.allowAuthors` | `{ bots: ["cursor", "coderabbitai", "copilot-pull-request-reviewer", "copilot"], humans: [] }` | Comments from listed bots are eligible; listed humans must include a `Sent from … AI agent` or `Sent from … bot` tag on one line. Matching is case-insensitive and ignores a trailing `[bot]`; project entries add to each section. Legacy arrays are read as bots. |
+| `prWatch.allowAuthors` | `{ bots: ["cursor", "coderabbitai", "copilot-pull-request-reviewer", "copilot"], humans: [] }` | Comments from listed bots are eligible; listed humans must include an AI signature line: `Sent from … AI agent|bot`, or one starting (after an optional `—`/`–`/`-`/`🤖`) with `<agent>, on behalf of <name>`, `Sent from|Written by|Generated with|Posted via|… <agent>` / `via <agent>` (only a link, `for <name>` or punctuation may follow), or `Co-Authored-By: <agent>`. Agents: Claude (Code), Codex, Copilot, Cursor, ChatGPT, Gemini. Lines in code fences and `>` blockquotes are ignored. Matching is case-insensitive and ignores a trailing `[bot]`; project entries add to each section. Legacy arrays are read as bots. |
 | `prWatch.fixCi` | `true` | Also fix failing CI. Draft readiness still checks CI when this is `false`. |
 | `prWatch.maxFixRunsPerDay` | `5` | Cap on automatic fix runs per PR per rolling 24h. |
 | `agentReuse.enabled` / `maxIdleHours` | `true` / `24` | Reuse the PR's last agent conversation for fixes. |

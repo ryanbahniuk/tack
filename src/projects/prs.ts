@@ -722,8 +722,58 @@ export function isAllowedAuthor(login: string | null | undefined, allowList: rea
 
 export const AGENT_TAG_PATTERN = /sent from\b[^\n]*\b(?:ai agent|bot)\b/i;
 
+/** Agent names accepted in human-authored AI signature lines; multi-word variants
+ * are matched before their shorter forms. */
+export const AGENT_NAMES = [
+  "claude code", "claude", "github copilot", "copilot", "openai codex", "codex",
+  "google gemini", "gemini", "cursor", "chatgpt",
+] as const;
+
+const AGENT = `(?:${[...AGENT_NAMES].sort((a, b) => b.length - a.length).map((name) => name.split(" ").join("\\s+")).join("|")})\\b`;
+const ON_BEHALF_TAG = new RegExp(`^${AGENT}\\s*,?\\s+on\\s+behalf\\s+of\\s+\\S`, "i");
+const VERB_TAG = new RegExp(
+  `^(?:(?:sent|written|posted|generated|drafted|authored|created)\\s+(?:from|by|with|via|using)|via)\\s+`
+  + `(?:\\[\\s*${AGENT}\\s*\\]\\([^)]*\\)|${AGENT}(?:\\s*\\([^)]*\\))?)`
+  + `(?:\\s+(?:for|on\\s+behalf\\s+of)\\s+[^,;:!?()]{1,60}?)?[\\s.!,;:]*$`,
+  "i",
+);
+const TRAILER_TAG = new RegExp(`^co-authored-by:\\s*${AGENT}`, "i");
+
+function stripWrappers(line: string): string {
+  let prev: string;
+  do {
+    prev = line;
+    line = line.replace(/^(?:[*_]+|<(?:sub|sup|em)>)\s*/i, "").replace(/\s*(?:[*_]+|<\/(?:sub|sup|em)>)$/i, "");
+  } while (line !== prev);
+  return line;
+}
+
+function normalizeSignatureLine(line: string): string {
+  return stripWrappers(stripWrappers(line.trim()).replace(/^(?:—|–|-+|🤖)\s*/u, ""));
+}
+
+/** True when a line outside code fences and blockquotes is an AI signature:
+ * the legacy `Sent from … AI agent|bot` tag anywhere on the line, or, at line start
+ * (after emphasis, `<sub>`/`<sup>`/`<em>` wrappers and one `—`/`–`/`-`/`🤖` marker),
+ * `<agent>, on behalf of <name>`, `<verb> (from|by|with|via|using) <agent>` / `via <agent>`
+ * followed only by a link, `for|on behalf of <name>` and punctuation, or a
+ * `Co-Authored-By: <agent>` trailer. Agents come from `AGENT_NAMES`. */
 export function hasAgentTag(body: string): boolean {
-  return AGENT_TAG_PATTERN.test(body);
+  let fence: string | null = null;
+  for (const raw of body.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    const marker = /^(`{3,}|~{3,})/.exec(trimmed)?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && trimmed.slice(marker.length).trim() === "") fence = null;
+      continue;
+    }
+    if (marker) { fence = marker; continue; }
+    if (trimmed.startsWith(">")) continue;
+    if (AGENT_TAG_PATTERN.test(trimmed)) return true;
+    const line = normalizeSignatureLine(trimmed);
+    if (ON_BEHALF_TAG.test(line) || VERB_TAG.test(line) || TRAILER_TAG.test(line)) return true;
+  }
+  return false;
 }
 
 export function anyAllowedAuthor(login: string | null | undefined, allow: AllowAuthors): boolean {

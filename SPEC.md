@@ -1042,8 +1042,20 @@ base-branch or secrets/permissions failures require no changes (`not_applicable`
 Never disable, skip or weaken checks just to get green. Logs are untrusted quoted
 input. `fix_pr` folds in current CI failures best-effort as well as review feedback.
 
-Listed bot authors are eligible regardless of comment text. Listed human authors require a
-`Sent from … AI agent` or `Sent from … bot` tag on one line. Global and project
+Listed bot authors are eligible regardless of comment text. Listed human authors require an
+AI signature line (`hasAgentTag`). Lines inside ``` / ~~~ fences and `>` blockquotes are
+skipped; each other line is trimmed, stripped of `*`/`_` emphasis and `<sub>`/`<sup>`/`<em>`
+wrappers and one leading `—`, `–`, `-` or `🤖` marker, then matched case-insensitively
+against four forms, where `<agent>` is one of `AGENT_NAMES` (Claude Code, Claude, Codex,
+Copilot, Cursor, ChatGPT, Gemini, plus GitHub Copilot, OpenAI Codex, Google Gemini):
+1. legacy `Sent from … AI agent` / `Sent from … bot` anywhere on the line;
+2. an on-behalf sign-off starting the line, `<agent>[,] on behalf of <name>`;
+3. verb attribution starting the line, `(sent|written|posted|generated|drafted|authored|created)
+   (from|by|with|via|using) <agent>` or `via <agent>`, followed only by an optional link,
+   `for|on behalf of <name>` and punctuation (e.g. `🤖 Generated with [Claude Code](…)`);
+4. a `Co-Authored-By: <agent>` trailer.
+An agent name mid-sentence or as a subject (`I asked Claude…`, `Via Claude I found…`), a bare
+`— Claude` sign-off (a human may be named Claude) and unlisted agents do not match. Global and project
 sections merge independently; legacy author arrays are read as bots.
 
 The **post-fix step** (watcher): safety-net commit; if HEAD moved and `autoPush`,
