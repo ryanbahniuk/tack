@@ -80,6 +80,10 @@ for (const columns of [140, 160]) {
       input.write("s");
       await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
+      expect(checkWidth()[0]).toContain("inbox");
+      input.write("s");
+      await new Promise(resolve => setTimeout(resolve, 25));
+      await app.waitUntilRenderFlush();
       expect(checkWidth()[0]).toContain("list-only");
       expect(frame).not.toContain("│");
     } finally {
@@ -137,6 +141,7 @@ test("short dashboard fits split, list and insights frames while navigating over
     expect(middle).toContain(`❯ ○ ${sessions[26]!.id}`);
     expect(middle).toContain("↑");
     expect(middle).toContain("↓");
+    expect(await press("s")).toContain("inbox");
     expect(await press("s")).toContain("list-only");
     expect(await press("s")).toContain("Insights");
     expect((await press("s")).split("\n")[0]).toContain("│");
@@ -156,5 +161,71 @@ test("short dashboard fits split, list and insights frames while navigating over
     app.unmount();
     list.mockRestore();
     for (const session of sessions) deleteSession(session.id);
+  }
+});
+
+test("narrow inbox uses the full width and hides the session list", async () => {
+  const session = createSession({ title: "list-only title" });
+  const list = spyOn(repositories, "listSessions").mockReturnValue([session]);
+  const output = new PassThrough();
+  Object.assign(output, { columns: 80, rows: 30, isTTY: false });
+  const input = new PassThrough();
+  Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  let frame = "";
+  output.on("data", chunk => { frame = stripVTControlCharacters(chunk.toString()); });
+  const app = render(<Dashboard config={null} onLaunch={() => {}} />, {
+    stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  try {
+    await app.waitUntilRenderFlush();
+    expect(frame).toContain("list-only title");
+    for (let i = 0; i < 3; i++) {
+      input.write("s");
+      await new Promise(resolve => setTimeout(resolve, 30));
+      await app.waitUntilRenderFlush();
+    }
+    expect(frame).toContain("inbox");
+    expect(frame).toContain("No prompts awaiting input.");
+    expect(frame).not.toContain("list-only title");
+    expect(frame).not.toContain("│");
+  } finally {
+    app.unmount();
+    list.mockRestore();
+    deleteSession(session.id);
+  }
+});
+
+test("dashboard distinguishes unread work from pending prompts and sorts prompts first", async () => {
+  const unread = createSession({ title: "unread session" });
+  const pending = createSession({ title: "pending session" });
+  const worker = createAgent({ sessionId: unread.id, projectName: "test" });
+  setAgentStatus(worker.id, "done");
+  repositories.setSessionAwaitingInput(pending.id, "question");
+  const list = spyOn(repositories, "listSessions").mockReturnValue([unread, repositories.getSession(pending.id)!]);
+  const output = new PassThrough();
+  Object.assign(output, { columns: 160, rows: 30, isTTY: false });
+  const input = new PassThrough();
+  Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  let frame = "";
+  output.on("data", chunk => { frame = stripVTControlCharacters(chunk.toString()); });
+  const app = render(<Dashboard config={null} onLaunch={() => {}} />, {
+    stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  try {
+    await app.waitUntilRenderFlush();
+    expect(frame).toContain("1 need input");
+    expect(frame).toContain("1 unread");
+    const promptLine = frame.split("\n").find(line => line.includes(pending.id))!;
+    const unreadLine = frame.split("\n").find(line => line.includes(unread.id))!;
+    expect(promptLine).toContain("◆ needs input");
+    expect(unreadLine).toContain("✦ unread");
+    expect(frame.indexOf(pending.id)).toBeLessThan(frame.indexOf(unread.id));
+  } finally {
+    app.unmount();
+    list.mockRestore();
+    deleteSession(unread.id);
+    deleteSession(pending.id);
   }
 });

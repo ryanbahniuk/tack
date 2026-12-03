@@ -25,6 +25,12 @@ export type PrReviewStatus = "approved" | "changes_requested" | "review_required
 export type PrFeedbackKind = "review_thread" | "review" | "issue_comment" | "ci_check" | "dependency_release";
 export type PrFeedbackDecision = "pending" | "fixed" | "declined" | "not_applicable" | "failed";
 
+export type AwaitingDetail =
+  | { kind: "plan"; summary: string }
+  | { kind: "ask"; questions: Array<{ question: string; header?: string; multiSelect?: boolean; options: Array<{ label: string; description?: string }> }> }
+  | { kind: "text"; message: string }
+  | { kind: "permission"; message: string };
+
 export interface SessionRow {
   id: string;
   title: string | null;
@@ -48,6 +54,8 @@ export interface SessionRow {
   awaiting_input_at: string | null;
   /** Why the supervisor is waiting (e.g. "plan"), when `awaiting_input_at` is set. */
   awaiting_reason: string | null;
+  awaiting_detail: string | null;
+  plan_feedback: string | null;
   /** When the human last looked at this session (`tack dashboard` selection, attach,
    * resume). Compared against agents' `finished_at` to find unread completed work. */
   last_seen_at: string | null;
@@ -365,8 +373,8 @@ export function approveSessionPlan(id: string): void {
   getDb()
     .prepare(
       `UPDATE sessions
-         SET plan_approved_at = COALESCE(plan_approved_at, ?),
-             awaiting_input_at = NULL, awaiting_reason = NULL,
+         SET plan_approved_at = COALESCE(plan_approved_at, ?), plan_feedback = NULL,
+             awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL,
              updated_at = ?
        WHERE id = ?`,
     )
@@ -376,13 +384,13 @@ export function approveSessionPlan(id: string): void {
 /** Marks the supervisor as blocked on a human decision (ephemeral — cleared by
  * `clearSessionAwaitingInput`/`approveSessionPlan` when it proceeds). Unlike
  * `plan_approved_at`, this re-arms on every plan iteration. */
-export function setSessionAwaitingInput(id: string, reason: string): void {
+export function setSessionAwaitingInput(id: string, reason: string, detail?: AwaitingDetail | null): void {
   const now = nowIso();
   getDb()
     .prepare(
-      `UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = ?, awaiting_detail = ?, updated_at = ? WHERE id = ?`,
     )
-    .run(now, reason, now, id);
+    .run(now, reason, detail ? JSON.stringify(detail) : null, now, id);
 }
 
 /**
@@ -391,14 +399,14 @@ export function setSessionAwaitingInput(id: string, reason: string): void {
  * question) uses this so it can't clobber a pending "plan" approval, whose
  * lifecycle is owned by the plan-approval path.
  */
-export function setSessionAwaitingInputIfFree(id: string, reason: string): void {
+export function setSessionAwaitingInputIfFree(id: string, reason: string, detail?: AwaitingDetail | null): void {
   const now = nowIso();
   getDb()
     .prepare(
-      `UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = ?, updated_at = ?
+      `UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = ?, awaiting_detail = ?, updated_at = ?
        WHERE id = ? AND (awaiting_input_at IS NULL OR awaiting_reason = ?)`,
     )
-    .run(now, reason, now, id, reason);
+    .run(now, reason, detail ? JSON.stringify(detail) : null, now, id, reason);
 }
 
 /** Clears the awaiting flag only when it was set for `reason`, so e.g. answering a
@@ -406,7 +414,7 @@ export function setSessionAwaitingInputIfFree(id: string, reason: string): void 
 export function clearSessionAwaitingInputFor(id: string, reason: string): void {
   getDb()
     .prepare(
-      `UPDATE sessions SET awaiting_input_at = NULL, awaiting_reason = NULL, updated_at = ?
+      `UPDATE sessions SET awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL, updated_at = ?
        WHERE id = ? AND awaiting_reason = ?`,
     )
     .run(nowIso(), id, reason);
@@ -416,9 +424,21 @@ export function clearSessionAwaitingInputFor(id: string, reason: string): void {
 export function clearSessionAwaitingInput(id: string): void {
   getDb()
     .prepare(
-      `UPDATE sessions SET awaiting_input_at = NULL, awaiting_reason = NULL, updated_at = ? WHERE id = ?`,
+      `UPDATE sessions SET awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL, updated_at = ? WHERE id = ?`,
     )
     .run(nowIso(), id);
+}
+
+export function setSessionPlanFeedback(id: string, feedback: string): void {
+  getDb().prepare(`UPDATE sessions SET plan_feedback = ? WHERE id = ?`).run(feedback, id);
+}
+
+export function getSessionPlanFeedback(id: string): string | null {
+  return getSession(id)?.plan_feedback ?? null;
+}
+
+export function clearSessionPlanFeedback(id: string): void {
+  getDb().prepare(`UPDATE sessions SET plan_feedback = NULL WHERE id = ?`).run(id);
 }
 
 /** Records that the human just looked at this session, clearing "unread completed

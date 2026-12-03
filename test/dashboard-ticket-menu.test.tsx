@@ -86,7 +86,7 @@ test("ticket actions refuse empty tickets, browse and cancel", async () => {
 test("ticket actions work without a session and in insights", async () => {
   const ui = await mount({ prs: 0, empty: true });
   try {
-    await ui.press("s"); await ui.press("s"); await ui.press("t");
+    await ui.press("s"); await ui.press("s"); await ui.press("s"); await ui.press("t");
     expect(ui.frame()).toContain("Ticket actions");
     await ui.press("o"); expect(ui.frame()).toContain("select a session to open its tickets");
     await ui.press("t"); await ui.press("c"); expect(ui.frame()).toContain("polling Jira");

@@ -391,6 +391,8 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
       await app.waitUntilRenderFlush();
     };
     await press("s");
+    expect(frame).toContain("inbox");
+    await press("s");
     expect(frame).toContain("list-only");
     expect(frame).not.toContain("Insights ·");
     await press("s");

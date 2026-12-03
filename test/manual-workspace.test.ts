@@ -17,7 +17,7 @@ import { sessionFileCollisions } from "../src/supervisor/conflicts";
 import { prepareContinuation } from "../src/agent/continue";
 import { runAgent } from "../src/agent/execute";
 import { runAgentToCompletion, spawnAgentRunner } from "../src/agent/detached";
-import { sessionNeedsInput } from "../src/cli/liveness";
+import { sessionUnread } from "../src/cli/liveness";
 import { prContinuationDecision, prLineageHead } from "../src/prwatch/watch";
 import { changedFiles, createWorktree, syncSnapshot } from "../src/worktree/worktree";
 import { formatPruneReport, pruneProject } from "../src/worktree/prune";
@@ -258,7 +258,7 @@ describe("createManualWorkspace", () => {
   test("never reads as unread work and is never marked interrupted", () => {
     const { session, config } = sessionFixture();
     const m = createManualWorkspace(config, session.id, "app");
-    expect(sessionNeedsInput(getSession(session.id)!, [m])).toBe(false);
+    expect(sessionUnread(getSession(session.id)!, [m])).toBe(false);
     markAgentInterrupted(m.id);
     expect(listInterruptedAgents(session.id)).toEqual([]);
   });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentDisplayStatus, sessionActive, sessionAgentsRunning, sessionNeedsInput, sessionWorking } from "../src/cli/liveness";
+import { agentDisplayStatus, sessionActive, sessionAgentsRunning, sessionNeedsInput, sessionUnread, sessionWorking } from "../src/cli/liveness";
 import type { AgentRow, SessionRow } from "../src/db";
 
 const before = "2026-11-14T10:00:00.000Z";
@@ -55,46 +55,53 @@ describe("sessionWorking", () => {
 describe("sessionNeedsInput", () => {
   test("an open question needs input and isn't working, even mid-turn", () => {
     const asking = { ...session, pid: process.pid, supervisor_turn_started_at: after, awaiting_input_at: after, awaiting_reason: "question" };
-    expect(sessionNeedsInput(asking, [])).toBe(true);
+    expect(sessionNeedsInput(asking)).toBe(true);
     expect(sessionWorking(asking)).toBe(false);
   });
 
-  test("a plan awaiting approval needs input even with a live agent", () => {
-    expect(sessionNeedsInput({ ...session, awaiting_input_at: after }, [
-      agent("running", null, process.pid),
-    ])).toBe(true);
+  test("only the awaiting flag determines whether input is needed", () => {
+    expect(sessionNeedsInput({ ...session, awaiting_input_at: after })).toBe(true);
+    expect(sessionNeedsInput(session)).toBe(false);
+  });
+});
+
+describe("sessionUnread", () => {
+  test("unread work remains distinct when a prompt is pending", () => {
+    const pending = { ...session, awaiting_input_at: after };
+    expect(sessionNeedsInput(pending)).toBe(true);
+    expect(sessionUnread(pending, [agent("done", after)])).toBe(true);
   });
 
   test("unread completed work waits while a sibling is pending", () => {
-    expect(sessionNeedsInput(session, [agent("done", after), agent("pending")])).toBe(false);
+    expect(sessionUnread(session, [agent("done", after), agent("pending")])).toBe(false);
   });
 
   test("unread completed work waits while a sibling has a live process", () => {
-    expect(sessionNeedsInput(session, [
+    expect(sessionUnread(session, [
       agent("done", after), agent("running", null, process.pid),
     ])).toBe(false);
   });
 
   test("an orphaned running sibling does not suppress unread completed work", () => {
-    expect(sessionNeedsInput(session, [
+    expect(sessionUnread(session, [
       agent("done", after), agent("running", null, 2147483646),
     ])).toBe(true);
   });
 
-  test("terminal agents need input when one finished after the last visit", () => {
-    expect(sessionNeedsInput(session, [agent("done", before), agent("failed", after)])).toBe(true);
+  test("terminal agents are unread when one finished after the last visit", () => {
+    expect(sessionUnread(session, [agent("done", before), agent("failed", after)])).toBe(true);
   });
 
-  test("terminal agents need no input when all finished before the last visit", () => {
-    expect(sessionNeedsInput(session, [agent("done", before), agent("failed", before)])).toBe(false);
+  test("terminal agents are not unread when all finished before the last visit", () => {
+    expect(sessionUnread(session, [agent("done", before), agent("failed", before)])).toBe(false);
   });
 
-  test("a done agent needs input when the session has never been seen", () => {
-    expect(sessionNeedsInput({ ...session, last_seen_at: null }, [agent("done", after)])).toBe(true);
+  test("a done agent is unread when the session has never been seen", () => {
+    expect(sessionUnread({ ...session, last_seen_at: null }, [agent("done", after)])).toBe(true);
   });
 
-  test("a stopped agent alone does not need input", () => {
-    expect(sessionNeedsInput(session, [agent("stopped", after)])).toBe(false);
+  test("a stopped agent alone is not unread", () => {
+    expect(sessionUnread(session, [agent("stopped", after)])).toBe(false);
   });
 });
 
