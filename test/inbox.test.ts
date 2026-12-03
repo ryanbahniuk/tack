@@ -38,3 +38,13 @@ test("inbox orders pending non-archived sessions and cycles layouts", () => {
     expect([nextLayout("split"), nextLayout("inbox"), nextLayout("list"), nextLayout("insights")]).toEqual(["inbox", "list", "insights", "split"]);
   } finally { deleteSession(a.id); deleteSession(b.id); }
 });
+
+test("inbox skips on-hold sessions until they are unheld while still awaiting input", () => {
+  const a = createSession({}); const b = createSession({});
+  try {
+    const held = [{ session: { ...a, status: "on_hold" as const, awaiting_input_at: "2026-01-01" } }, { session: { ...b, awaiting_input_at: "2026-02-01" } }];
+    expect(inboxItems(held).map(v => v.session.id)).toEqual([b.id]);
+    const unheld = [{ session: { ...held[0]!.session, status: a.status } }, held[1]!];
+    expect(inboxItems(unheld).map(v => v.session.id)).toEqual([a.id, b.id]);
+  } finally { deleteSession(a.id); deleteSession(b.id); }
+});
