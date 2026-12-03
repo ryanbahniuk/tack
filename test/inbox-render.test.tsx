@@ -14,14 +14,14 @@ function session(id: string, reason: string, detail: AwaitingDetail | null, titl
   return { id, title, status: "active", awaiting_reason: reason, awaiting_detail: detail ? JSON.stringify(detail) : null, awaiting_input_at: new Date(Date.now() - minutesAgo * 60000 - 1000).toISOString() } as SessionRow;
 }
 
-async function frame(items: SessionRow[], { height = 20, scroll = 0, selectedId = items[0]?.id ?? null } = {}): Promise<string[]> {
+async function frame(items: SessionRow[], { height = 20, scroll = 0, expanded = false, capture = "", selectedId = items[0]?.id ?? null } = {}): Promise<string[]> {
   const output = new PassThrough();
   Object.assign(output, { columns: WIDTH, rows: height + 5, isTTY: false });
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   let text = "";
   output.on("data", chunk => { text = stripVTControlCharacters(chunk.toString()); });
-  const app = render(<Inbox items={items} selectedId={selectedId} width={WIDTH} height={height} capture="" scroll={scroll} status="" typing={null} />, {
+  const app = render(<Inbox expanded={expanded} items={items} selectedId={selectedId} width={WIDTH} height={height} capture={capture} scroll={scroll} status="" typing={null} />, {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   unmount = () => app.unmount();
@@ -54,27 +54,64 @@ test("a text turn shows the wrapped end of the message so the closing question i
   const body = lines.slice(1, -1).map(line => line.trim()).join(" ");
   expect(body).toContain("Should I merge main to clear the remaining conflict and then continue with the PR watch fixes?");
   expect(lines.every(line => line.length <= WIDTH)).toBe(true);
-  expect(lines.at(-1)).toBe("  r reply · o open");
+  expect(lines.at(-1)).toBe("  r reply · space expand · o open");
 });
 
 test("a plan body starts at the scroll offset and wraps instead of truncating", async () => {
   const summary = Array.from({ length: 30 }, (_, i) => `step ${i + 1}`).join("\n");
-  const lines = await frame([session("ses_plan", "plan", { kind: "plan", summary })], { height: 8, scroll: 5 });
+  const lines = await frame([session("ses_plan", "plan", { kind: "plan", summary })], { height: 8, scroll: 5, expanded: true });
   expect(lines[1]).toBe("  step 6");
-  expect(lines.at(-1)).toBe("  y approve · n feedback · ctrl-d/u scroll · o open");
+  expect(lines.at(-1)).toStartWith("  y approve · n feedback · ctrl-d/u scroll · space collapse");
   expect(lines.length).toBeLessThanOrEqual(8);
 });
 
 test("a single-select ask hints the numbered answers and a multi-question ask hints opening the session", async () => {
   const single = await frame([session("ses_ask", "question", { kind: "ask", questions: [{ question: "Which?", options: [{ label: "one" }, { label: "two" }, { label: "three" }] }] })]);
   expect(single).toContain("  1. one");
-  expect(single.at(-1)).toBe("  1–3 answer · o open");
+  expect(single.at(-1)).toBe("  1–3 answer · space expand · o open");
   unmount?.(); unmount = null;
   const multi = await frame([session("ses_multi", "question", { kind: "ask", questions: [{ question: "Which?", multiSelect: true, options: [{ label: "one" }] }] })]);
-  expect(multi.at(-1)).toBe("  o open to answer");
+  expect(multi.at(-1)).toBe("  space expand · o open to answer");
 });
 
 test("a permission prompt hints the three numbered choices", async () => {
   const lines = await frame([session("ses_perm", "permission", { kind: "permission", message: "Allow Bash?" })]);
-  expect(lines.at(-1)).toBe("  1–3 choose · o open");
+  expect(lines.at(-1)).toBe("  1–3 choose · space expand · o open");
+});
+
+
+test("collapsed previews show plan and ask heads and a non-selected text tail", async () => {
+  const lines = await frame([
+    session("plan", "plan", { kind: "plan", summary: "one\ntwo\nthree\nfour\nfive\nsix" }),
+    session("text", "question", { kind: "text", message: "a\nb\nc\nd\ne\nf" }),
+    session("ask", "question", { kind: "ask", questions: [{ question: "Choose?", options: [{ label: "a" }, { label: "b" }, { label: "c" }, { label: "d" }, { label: "e" }] }] }),
+  ], { height: 25 });
+  expect(lines).toContain("  five"); expect(lines).not.toContain("  six");
+  expect(lines).not.toContain("  a"); expect(lines).toContain("  f");
+  expect(lines).toContain("  Choose?"); expect(lines).toContain("  4. d"); expect(lines).not.toContain("  5. e");
+  expect(lines).toContain("  y approve · n feedback · space expand · o open");
+});
+
+test("expanded selection fills available space and other items show headers only", async () => {
+  const lines = await frame([session("plan", "plan", { kind: "plan", summary: "1\n2\n3\n4\n5\n6\n7" }), session("other", "question", { kind: "text", message: "hidden preview" })], { height: 10, expanded: true });
+  expect(lines).toContain("  7"); expect(lines).not.toContain("  hidden preview");
+  expect(lines.some(line => line.includes("other"))).toBe(true);
+});
+
+test("windowing keeps a selected item visible with markers above and below", async () => {
+  const items = Array.from({ length: 12 }, (_, i) => session(`item${i}`, "question", { kind: "text", message: `body${i}` }));
+  const lines = await frame(items, { height: 7, selectedId: "item10" });
+  expect(lines.some(line => line.includes("↑") && line.includes("more"))).toBe(true);
+  expect(lines.some(line => line.includes("› question") && line.includes("item10"))).toBe(true);
+  expect(lines).toContain("  body10"); expect(lines.some(line => line.includes("↓ 1 more"))).toBe(true);
+});
+
+
+test("a selected permission without parsed detail previews its capture", async () => {
+  const lines = await frame([session("permission", "permission", null), session("other", "permission", null)], { capture: "Allow command?\n1. Yes\n2. Always\n3. No" });
+  expect(lines).toContain("  Allow command?");
+  expect(lines).toContain("  1. Yes");
+  expect(lines).toContain("  2. Always");
+  expect(lines).toContain("  3. No");
+  expect(lines.filter(line => line === "  Allow command?")).toHaveLength(1);
 });

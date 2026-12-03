@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseAwaitingDetail } from "../src/session/inbox";
-import { inboxItems, nextLayout } from "../src/cli/inbox";
+import { inboxItems, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
 import { createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan } from "../src/db";
 
 test("hook details reject malformed input and preserve valid prompt shapes", () => {
@@ -50,4 +50,14 @@ test("inbox skips on-hold sessions until they are unheld while still awaiting in
     const unheld = [{ session: { ...held[0]!.session, status: a.status } }, held[1]!];
     expect(inboxItems(unheld).map(v => v.session.id)).toEqual([a.id, b.id]);
   } finally { deleteSession(a.id); deleteSession(b.id); }
+});
+
+
+test("preview helpers wrap and select the appropriate end", () => {
+  expect(inboxPreview({ kind: "plan", summary: "one two three four five six" }, "", 5)).toEqual(["one", "two", "thr", "ee", "fou"]);
+  expect(inboxPreview({ kind: "text", message: "1\n2\n3\n4\n5\n6" }, "", 20)).toEqual(["2", "3", "4", "5", "6"]);
+  expect(inboxPreview(null, "capture", 20)).toEqual(["capture"]);
+  expect(inboxPreview(null, "", 20)).toEqual([]);
+  expect(inboxItemRows(["a", "b"], true, "sent", "reply")).toBe(6);
+  expect(inboxWindowStart([2, 2, 3, 2], 2, 7)).toBe(1);
 });
