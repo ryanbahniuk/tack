@@ -1384,7 +1384,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     if (effectiveLayout === "board" && boardFocus === "prs" && input !== "s" && input !== "q") {
       if (input === "j" || key.downArrow || input === "k" || key.upArrow) { const next = boardPrs[Math.max(0, Math.min(boardPrs.length - 1, prCursor + (input === "j" || key.downArrow ? 1 : -1)))]; if (next) setBoardPrId(next.pr.id); return; }
       if (!boardPr) return;
-      if (input === "g") { setCursorId(boardPr.view.session.id); const next = boardPr.view.session.status === "on_hold" ? "hold" : "sessions"; lastLeft.current = next; setBoardFocus(next); return; }
+      if (input === "g") { setCursorId(boardPr.view.session.id); lastLeft.current = "sessions"; setBoardFocus("sessions"); return; }
       if (key.return) { setPrPick({ sessionId: boardPr.view.session.id, step: "action", target: boardPr.pr.id, cursor: 0 }); return; }
       if (["o", "c", "p", "R", "f", "S"].includes(input)) runPrAction(boardPr.view, boardPr.pr.id, (input === "S" ? "s" : input) as PrAction);
       return;

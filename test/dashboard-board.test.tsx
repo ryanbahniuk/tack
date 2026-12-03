@@ -18,12 +18,13 @@ async function mount(columns: number, rows: number, secondPr = false) {
   const active = createSession({}), held = createSession({});
   setSessionStatus(held.id, "on_hold");
   const url = "https://github.com/acme/app/pull/42";
-  upsertSessionPr({ sessionId: held.id, url, number: 42, title: "Board change", state: "open", projectName: "app", headBranch: "feature", baseBranch: "main" });
-  const pr = listSessionPrs(held.id)[0]!;
+  upsertSessionPr({ sessionId: active.id, url, number: 42, title: "Board change", state: "open", projectName: "app", headBranch: "feature", baseBranch: "main" });
+  const pr = listSessionPrs(active.id)[0]!;
+  upsertSessionPr({ sessionId: held.id, url: "https://github.com/acme/app/pull/44", number: 44, title: "Held change", state: "open", projectName: "app" });
   if (secondPr) {
     upsertSessionPr({ sessionId: active.id, url: "https://github.com/acme/app/pull/43", number: 43, title: "Other change", state: "open", projectName: "app" });
     getDb().prepare("UPDATE session_prs SET created_at = ? WHERE id = ?").run("2025-01-01", pr.id);
-    getDb().prepare("UPDATE session_prs SET created_at = ? WHERE session_id = ?").run("2026-01-01", active.id);
+    getDb().prepare("UPDATE session_prs SET created_at = ? WHERE number = ?").run("2026-01-01", 43);
   }
   const config = { projects: [{ name: "app", path: process.cwd() }], personas: [], prWatch: { enabled: true, intervalSeconds: 3600 } } as unknown as TackConfig;
   const prs = await import("../src/projects/prs"), jira = await import("../src/projects/jira");
@@ -73,6 +74,7 @@ for (const [columns, rows] of [[80, 24], [140, 40], [200, 50]] as const) {
       expect(lines.slice(prs, hold).join("\n")).toContain("#42 Board change");
       expect(lines.slice(hold).join("\n")).toContain(ui.held.id);
       expect(lines.slice(hold).join("\n")).not.toContain("#42 Board change");
+      expect(frame).not.toContain("#44 Held change");
       expect(ui.colors()[0]![0]).toBe("cyan");
       await ui.press("\x01j");
       expect(ui.colors()[1]![0]).toBe("cyan");
@@ -85,8 +87,8 @@ for (const [columns, rows] of [[80, 24], [140, 40], [200, 50]] as const) {
       }
       await ui.press("\t"); expect(ui.colors()[2]![0]).toBe("cyan");
       await ui.press("\x1b[Z"); expect(ui.colors()[1]![0]).toBe("cyan");
-      await ui.press("g"); expect(ui.colors()[2]![0]).toBe("cyan");
-      expect(ui.text().split("\n").find(line => line.includes(ui.held.id) && line.includes("❯"))).toContain("❯");
+      await ui.press("g"); expect(ui.colors()[0]![0]).toBe("cyan");
+      expect(ui.text().split("\n").find(line => line.includes(ui.active.id) && line.includes("❯"))).toContain("❯");
     } finally { ui.cleanup(); }
   });
 }
@@ -99,8 +101,26 @@ test("board PR shortcuts target the selected PR's session", async () => {
     expect(ui.text()).toContain("› #42 Board change");
     await ui.press("o"); expect(ui.spies.open).toHaveBeenCalledWith(ui.url);
     await ui.press("c"); expect(ui.spies.copy).toHaveBeenCalledWith(ui.url);
-    await ui.press("p"); expect(ui.spies.poll).toHaveBeenCalledWith(ui.held.id, expect.anything(), undefined, { prId: ui.pr.id });
-    await ui.press("f"); expect(ui.spies.fix).toHaveBeenCalledWith(ui.held.id, false, expect.anything(), { prId: ui.pr.id });
+    await ui.press("p"); expect(ui.spies.poll).toHaveBeenCalledWith(ui.active.id, expect.anything(), undefined, { prId: ui.pr.id });
+    await ui.press("f"); expect(ui.spies.fix).toHaveBeenCalledWith(ui.active.id, false, expect.anything(), { prId: ui.pr.id });
     await ui.press("S"); expect(ui.text()).toContain("Squash #42 onto main and force-push?");
+  } finally { ui.cleanup(); }
+});
+
+test("board Open PRs follow hold changes on the next refresh", async () => {
+  const ui = await mount(200, 50);
+  const refreshed = async () => { await Bun.sleep(1100); await ui.press(""); };
+  try {
+    expect(ui.text()).not.toContain("#44 Held change");
+    setSessionStatus(ui.held.id, "active");
+    await refreshed();
+    expect(ui.text()).toContain("#44 Held change");
+    setSessionStatus(ui.active.id, "on_hold");
+    await refreshed();
+    expect(ui.text()).not.toContain("#42 Board change");
+    expect(ui.text()).toContain("#44 Held change");
+    setSessionStatus(ui.held.id, "on_hold");
+    await refreshed();
+    expect(ui.text()).not.toContain("#44 Held change");
   } finally { ui.cleanup(); }
 });
