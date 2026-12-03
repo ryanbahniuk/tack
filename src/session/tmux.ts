@@ -307,7 +307,7 @@ export function tmuxSendKeys(sessionId: string, keys: string[], options: { liter
 }
 
 export interface PaneNavBinding { key: string; repeat: boolean; line: string; command: string }
-export interface PaneNavKeys { prefix: string; left: string; right: string; lines: { left?: PaneNavBinding; right?: PaneNavBinding } }
+export interface PaneNavKeys { prefix: string; left: string; right: string; up: string; down: string; lines: { left?: PaneNavBinding; right?: PaneNavBinding; up?: PaneNavBinding; down?: PaneNavBinding } }
 
 export function parsePaneNavBindings(output: string): PaneNavKeys["lines"] {
   const result: PaneNavKeys["lines"] = {};
@@ -317,25 +317,25 @@ export function parsePaneNavBindings(output: string): PaneNavKeys["lines"] {
     if (!match) continue;
     const args = match[3]!.trim().split(/\s+/);
     if (args.includes(";") || args.some(a => a.includes(";"))) continue;
-    const direction = args.includes("-L") ? "left" : args.includes("-R") ? "right" : null;
+    const direction = args.includes("-L") ? "left" : args.includes("-R") ? "right" : args.includes("-U") ? "up" : args.includes("-D") ? "down" : null;
     if (direction && !result[direction]) result[direction] = { key: match[2]!, repeat: Boolean(match[1]), line: line.trim(), command: match[3]! };
   }
   return result;
 }
 
 export function tmuxPaneNavKeys(spawn: typeof spawnSync = spawnSync): PaneNavKeys {
-  const fallback: PaneNavKeys = { prefix: "C-b", left: "h", right: "l", lines: {} };
+  const fallback: PaneNavKeys = { prefix: "C-b", left: "h", right: "l", up: "k", down: "j", lines: {} };
   try {
     const base = insideTmux() ? [] : tmuxArgs();
     const prefix = spawn("tmux", [...base, "show-options", "-gv", "prefix"], { encoding: "utf8", timeout: 3000 });
     const bindings = spawn("tmux", [...base, "list-keys", "-T", "prefix"], { encoding: "utf8", timeout: 3000 });
     if (prefix.status !== 0 || bindings.status !== 0) return fallback;
     let lines = parsePaneNavBindings(bindings.stdout);
-    if (insideTmux() && (!lines.left || !lines.right)) {
+    if (insideTmux() && (!lines.left || !lines.right || !lines.up || !lines.down)) {
       const saved = spawn("tmux", ["show-options", "-gv", "@tack-dashboard-saved"], { encoding: "utf8", timeout: 3000 });
       if (saved.status === 0 && saved.stdout.trim()) lines = { ...parsePaneNavBindings(JSON.parse(saved.stdout.trim()).join("\n")), ...lines };
     }
-    return { prefix: prefix.stdout.trim() || fallback.prefix, left: lines.left?.key ?? fallback.left, right: lines.right?.key ?? fallback.right, lines };
+    return { prefix: prefix.stdout.trim() || fallback.prefix, left: lines.left?.key ?? fallback.left, right: lines.right?.key ?? fallback.right, up: lines.up?.key ?? fallback.up, down: lines.down?.key ?? fallback.down, lines };
   } catch { return fallback; }
 }
 
@@ -361,26 +361,33 @@ export function installDashboardPaneNav(nav: PaneNavKeys, spawn: typeof spawnSyn
     if (current.status !== 0) return false;
     const existing = saved.status === 0 && saved.stdout.trim();
     const bindings = parsePaneNavBindings(current.stdout);
-    const originals = [bindings.left, bindings.right].filter((v): v is PaneNavBinding => Boolean(v));
+    const originals = [bindings.left, bindings.right, bindings.up, bindings.down].filter((v): v is PaneNavBinding => Boolean(v));
     if (!originals.length) return Boolean(existing);
-    if (!existing && spawn("tmux", ["set-option", "-g", "@tack-dashboard-saved", JSON.stringify(originals.map(v => v.line))], { encoding: "utf8", timeout: 3000 }).status !== 0) return false;
-    const wrapped = originals.map(v => `bind-key ${v.repeat ? "-r " : ""}-T prefix ${tmuxQuote(v.key)} if-shell -F '#{@tack-dashboard}' ${tmuxQuote(`send-keys ${tmuxQuote(nav.prefix)} ${tmuxQuote(v.key)}`)} ${tmuxQuote(v.command)}`);
+    const savedLines: unknown = existing ? JSON.parse(existing) : [];
+    if (!Array.isArray(savedLines) || !savedLines.every(v => typeof v === "string")) return false;
+    const merged = [...new Set([...savedLines, ...originals.map(v => v.line)])];
+    if (spawn("tmux", ["set-option", "-g", "@tack-dashboard-saved", JSON.stringify(merged)], { encoding: "utf8", timeout: 3000 }).status !== 0) return false;
+    const wrapped = originals.map(v => `bind-key ${v.repeat ? "-r " : ""}-T prefix ${tmuxQuote(v.key)} if-shell -F '#{${v === bindings.up || v === bindings.down ? "@tack-dashboard-vertical" : "@tack-dashboard"}}' ${tmuxQuote(`send-keys ${tmuxQuote(nav.prefix)} ${tmuxQuote(v.key)}`)} ${tmuxQuote(v.command)}`);
     if (!tmuxSource(wrapped, spawn)) { uninstallDashboardPaneNav(spawn); return false; }
     return true;
   } catch { return false; }
 }
 
-export function setDashboardPaneMarker(enabled: boolean, spawn: typeof spawnSync = spawnSync): void {
+export function setDashboardPaneMarker(markers: { horizontal: boolean; vertical: boolean }, spawn: typeof spawnSync = spawnSync): void {
   if (!insideTmux() || !process.env.TMUX_PANE) return;
-  try { spawn("tmux", ["set-option", "-p", "-t", process.env.TMUX_PANE, ...(enabled ? ["@tack-dashboard", "1"] : ["-u", "@tack-dashboard"])], { encoding: "utf8", timeout: 3000 }); } catch {}
+  try {
+    for (const [name, enabled] of [["@tack-dashboard", markers.horizontal], ["@tack-dashboard-vertical", markers.vertical]] as const)
+      spawn("tmux", ["set-option", "-p", "-t", process.env.TMUX_PANE, ...(enabled ? [name, "1"] : ["-u", name])], { encoding: "utf8", timeout: 3000 });
+  } catch {}
 }
 
 export function uninstallDashboardPaneNav(spawn: typeof spawnSync = spawnSync): void {
   if (!insideTmux() || !process.env.TMUX_PANE) return;
   try {
     const unset = spawn("tmux", ["set-option", "-p", "-u", "-t", process.env.TMUX_PANE, "@tack-dashboard"], { encoding: "utf8", timeout: 3000 });
-    if (unset.status !== 0) return;
-    const panes = spawn("tmux", ["list-panes", "-a", "-F", "#{@tack-dashboard}"], { encoding: "utf8", timeout: 3000 });
+    const unsetVertical = spawn("tmux", ["set-option", "-p", "-u", "-t", process.env.TMUX_PANE, "@tack-dashboard-vertical"], { encoding: "utf8", timeout: 3000 });
+    if (unset.status !== 0 || unsetVertical.status !== 0) return;
+    const panes = spawn("tmux", ["list-panes", "-a", "-F", "#{@tack-dashboard}#{@tack-dashboard-vertical}"], { encoding: "utf8", timeout: 3000 });
     if (panes.status !== 0 || panes.stdout.split("\n").some(v => v.trim())) return;
     const saved = spawn("tmux", ["show-options", "-gv", "@tack-dashboard-saved"], { encoding: "utf8", timeout: 3000 });
     if (saved.status !== 0 || !saved.stdout.trim()) return;

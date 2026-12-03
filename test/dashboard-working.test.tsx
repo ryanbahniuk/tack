@@ -37,13 +37,15 @@ test("dashboard animates working rows with elapsed time and stops repainting whe
   await app.waitUntilRenderFlush();
   input.write("s");
   await Bun.sleep(30);
+  input.write("s");
+  await Bun.sleep(30);
   await app.waitUntilRenderFlush();
   try {
     await app.waitUntilRenderFlush();
     expect(frame.split("\n")[1]).toContain("5 live · 3 working");
     const row = (id: string) => frame.split("\n").find(line => line.includes(id))!;
     for (const [i, elapsed] of ["12s", "3m", "1h5m"].entries()) {
-      expect(row(sessions[i]!.id)).toMatch(new RegExp(`⠋ working ${elapsed}`));
+      expect(row(sessions[i]!.id)).toMatch(new RegExp(`[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] working ${elapsed}`));
       expect(row(sessions[i]!.id)).not.toContain("ago");
     }
     expect(row(sessions[3]!.id)).not.toContain("working");

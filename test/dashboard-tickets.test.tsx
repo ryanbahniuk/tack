@@ -90,6 +90,8 @@ async function mount(sessionIds: string[], config: TackConfig | null) {
   await app.waitUntilRenderFlush();
   input.write("s");
   await Bun.sleep(30);
+  input.write("s");
+  await Bun.sleep(30);
   await app.waitUntilRenderFlush();
   await app.waitUntilRenderFlush();
   const press = async (key: string) => {
@@ -99,7 +101,7 @@ async function mount(sessionIds: string[], config: TackConfig | null) {
     await app.waitUntilRenderFlush();
     return frame;
   };
-  return { app, press, cleanup: () => { app.unmount(); list.mockRestore(); tickets.mockRestore(); } };
+  return { app, press, frame: () => frame, cleanup: () => { app.unmount(); list.mockRestore(); tickets.mockRestore(); } };
 }
 
 test("dashboard t lists tickets across sessions, open work first, and esc returns", async () => {
@@ -278,10 +280,10 @@ test("tickets view shows archived sessions' tickets with z off, and g turns z on
   upsertSessionJiraTicket({ sessionId: live.id, key: "MISSION-1", status: "To Do", statusCategory: "new" });
   upsertSessionJiraTicket({ sessionId: old.id, key: "MISSION-2", status: "Done", statusCategory: "done" });
   setSessionStatus(old.id, "archived");
-  const { press, cleanup } = await mount([live.id, old.id], null);
+  const { press, frame, cleanup } = await mount([live.id, old.id], null);
   try {
     // The main list hides the archived session…
-    const list = await press("k");
+    const list = frame();
     expect(list).toContain("(active)");
     expect(list).not.toContain(old.id);
     // …but the tickets view still shows its ticket, with a static archived badge.

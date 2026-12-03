@@ -2,9 +2,9 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { AwaitingDetail, SessionRow } from "../db/repositories";
 
-export type Layout = "split" | "inbox" | "list" | "insights";
+export type Layout = "board" | "split" | "inbox" | "list" | "insights";
 export function nextLayout(layout: Layout): Layout {
-  return ({ inbox: "split", split: "list", list: "insights", insights: "inbox" } as const)[layout];
+  return ({ inbox: "board", board: "split", split: "list", list: "insights", insights: "inbox" } as const)[layout];
 }
 export function inboxItems<T extends { session: SessionRow }>(rows: T[]): T[] {
   return rows.filter(v => v.session.status !== "archived" && v.session.status !== "on_hold" && v.session.awaiting_input_at).sort((a, b) => a.session.awaiting_input_at!.localeCompare(b.session.awaiting_input_at!));
