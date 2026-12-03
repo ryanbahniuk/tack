@@ -1,19 +1,29 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { createSession, deleteSession, getSession, setSessionAwaitingInput, stampSessionHeartbeat } from "../src/db";
+import { createSession, deleteSession, getSession, setSessionAwaitingInput } from "../src/db";
 import { answerSession } from "../src/session/answer";
 
-test("answers reject stale and offline sessions and send dialog keys on the private socket", () => {
+test("answers reject stale prompts before checking for a missing tmux session", () => {
+  const { id } = createSession({});
+  const calls: string[][] = [];
+  const spawn = ((_cmd: string, args: string[]) => { calls.push(args); return { status: 1 }; }) as typeof spawnSync;
+  try {
+    setSessionAwaitingInput(id, "question", { kind: "text", message: "what?" });
+    const row = getSession(id)!;
+    expect(answerSession(id, { reason: "question", awaitingAt: "old" }, { kind: "text", text: "x" }, spawn)).toEqual({ ok: false, reason: "prompt changed" });
+    expect(calls).toEqual([]);
+    expect(answerSession(id, { reason: "question", awaitingAt: row.awaiting_input_at! }, { kind: "text", text: "x" }, spawn)).toEqual({ ok: false, reason: "session is not live" });
+  } finally { deleteSession(id); }
+});
+
+test("answers a parked supervisor with no stamped pid through its private tmux session", () => {
   const { id } = createSession({});
   const calls: string[][] = [];
   const spawn = ((_cmd: string, args: string[]) => { calls.push(args); return { status: 0 }; }) as typeof spawnSync;
   try {
     setSessionAwaitingInput(id, "question", { kind: "text", message: "what?" });
     let row = getSession(id)!;
-    expect(answerSession(id, { reason: "question", awaitingAt: "old" }, { kind: "text", text: "x" }, spawn)).toMatchObject({ ok: false, reason: "prompt changed" });
-    expect(answerSession(id, { reason: "question", awaitingAt: row.awaiting_input_at! }, { kind: "text", text: "x" }, spawn)).toMatchObject({ ok: false, reason: "session is not live" });
-    stampSessionHeartbeat(id, process.pid);
-    row = getSession(id)!;
+    expect(row.pid).toBeNull();
     expect(answerSession(id, { reason: "question", awaitingAt: row.awaiting_input_at! }, { kind: "text", text: "hello\nworld" }, spawn)).toEqual({ ok: true });
     expect(calls.slice(-2)).toEqual([["-L", "tack", "send-keys", "-t", `=tack-${id}:`, "-l", "hello world"], ["-L", "tack", "send-keys", "-t", `=tack-${id}:`, "Enter"]]);
     setSessionAwaitingInput(id, "plan", { kind: "plan", summary: "plan" });
