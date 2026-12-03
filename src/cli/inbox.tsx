@@ -4,7 +4,7 @@ import type { AwaitingDetail, SessionRow } from "../db/repositories";
 
 export type Layout = "split" | "inbox" | "list" | "insights";
 export function nextLayout(layout: Layout): Layout {
-  return ({ split: "inbox", inbox: "list", list: "insights", insights: "split" } as const)[layout];
+  return ({ inbox: "split", split: "list", list: "insights", insights: "inbox" } as const)[layout];
 }
 export function inboxItems<T extends { session: SessionRow }>(rows: T[]): T[] {
   return rows.filter(v => v.session.status !== "archived" && v.session.awaiting_input_at).sort((a, b) => a.session.awaiting_input_at!.localeCompare(b.session.awaiting_input_at!));

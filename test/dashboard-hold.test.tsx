@@ -25,6 +25,10 @@ test("hold sorts last and dashboard toggles it while refusing archived sessions"
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
+  await app.waitUntilRenderFlush();
+  input.write("s");
+  await Bun.sleep(30);
+  await app.waitUntilRenderFlush();
   const press = async (key: string) => {
     frame = ""; input.write(key);
     await new Promise(resolve => setTimeout(resolve, 30));
@@ -33,6 +37,7 @@ test("hold sorts last and dashboard toggles it while refusing archived sessions"
   try {
     await app.waitUntilRenderFlush();
     expect(frame.indexOf(active!.id)).toBeLessThan(frame.indexOf(held!.id));
+    await press("k");
     await press("h");
     expect(getSession(active!.id)?.status).toBe("on_hold");
     expect(sessionRow(frame, active!.id)).toContain("✔ on hold · PR auto-fix off");

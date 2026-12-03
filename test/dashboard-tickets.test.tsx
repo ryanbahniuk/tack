@@ -49,6 +49,10 @@ for (const tickets of [0, 2]) {
       stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
       debug: true, patchConsole: false, exitOnCtrlC: false,
     });
+  await app.waitUntilRenderFlush();
+  input.write("s");
+  await Bun.sleep(30);
+  await app.waitUntilRenderFlush();
     try {
       await app.waitUntilRenderFlush();
       frame = "";
@@ -83,6 +87,10 @@ async function mount(sessionIds: string[], config: TackConfig | null) {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
+  await app.waitUntilRenderFlush();
+  input.write("s");
+  await Bun.sleep(30);
+  await app.waitUntilRenderFlush();
   await app.waitUntilRenderFlush();
   const press = async (key: string) => {
     frame = "";

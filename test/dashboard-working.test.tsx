@@ -34,6 +34,10 @@ test("dashboard animates working rows with elapsed time and stops repainting whe
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
+  await app.waitUntilRenderFlush();
+  input.write("s");
+  await Bun.sleep(30);
+  await app.waitUntilRenderFlush();
   try {
     await app.waitUntilRenderFlush();
     expect(frame.split("\n")[0]).toContain("5 live · 3 working");

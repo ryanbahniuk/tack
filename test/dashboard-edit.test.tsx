@@ -29,7 +29,9 @@ test("dashboard shows the worktree and requires y/Y to edit a running agent", as
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
+  const layoutReady = app.waitUntilRenderFlush().then(async () => { input.write("s"); await Bun.sleep(30); await app.waitUntilRenderFlush(); });
   const press = async (key: string) => {
+    await layoutReady;
     frame = "";
     input.write(key);
     await new Promise(resolve => setTimeout(resolve, 25));
@@ -73,7 +75,7 @@ for (const insights of [false, true]) {
     try {
       await app.waitUntilRenderFlush();
       if (insights) {
-        input.write("s");
+        const layoutReady = app.waitUntilRenderFlush().then(async () => { input.write("s"); await Bun.sleep(30); await app.waitUntilRenderFlush(); });
         await Bun.sleep(25);
         await app.waitUntilRenderFlush();
       }
@@ -96,7 +98,9 @@ function mountDashboard(config: TackConfig | null) {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
+  const layoutReady = app.waitUntilRenderFlush().then(async () => { input.write("s"); await Bun.sleep(30); await app.waitUntilRenderFlush(); });
   const press = async (key: string) => {
+    await layoutReady;
     state.frame = "";
     input.write(key);
     await new Promise(resolve => setTimeout(resolve, 25));
