@@ -91,10 +91,8 @@ for (const columns of [140, 160]) {
     };
     try {
       await app.waitUntilRenderFlush();
-      expect(checkWidth()[1]).toContain("inbox");
+      expect(frame).toContain("Open PRs");
       expect(frame).toContain("No prompts awaiting input.");
-      input.write("s");
-      await new Promise(resolve => setTimeout(resolve, 25));
       input.write("s");
       await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
@@ -177,7 +175,6 @@ test("short dashboard fits split, list and insights frames while navigating over
     expect(first).toContain(`❯ ● ${sessions[0]!.id}`);
     expect(first).toContain("↓ 44 more");
     expect(first).toContain("No prompts awaiting input.");
-    await press("s");
     expect(await press("s")).toContain("Insights");
     for (let i = 0; i < 25; i++) await press("j");
     const middle = await press("j");
@@ -208,7 +205,7 @@ test("short dashboard fits split, list and insights frames while navigating over
   }
 });
 
-test("narrow inbox uses the full width and hides the session list", async () => {
+test("narrow dashboard opens on list-only and inbox uses the full width", async () => {
   const session = createSession({ title: "list-only title" });
   const list = spyOn(repositories, "listSessions").mockReturnValue([session]);
   const output = new PassThrough();
@@ -262,6 +259,8 @@ test("dashboard distinguishes unread work from pending prompts and sorts prompts
   });
   try {
     await app.waitUntilRenderFlush();
+    for (let i = 0; i < 4; i++) { input.write("s"); await Bun.sleep(30); }
+    await app.waitUntilRenderFlush();
     expect(frame).toContain("1 need input");
     expect(frame.split("\n").slice(1, 3).map(line => line.slice(1, 87).trimEnd()).join("")).toContain("1 unread");
     const promptLine = frame.split("\n").find(line => line.includes(pending.id) && line.includes("◆ needs input"))!;
@@ -293,6 +292,8 @@ test("inbox split moves the cyan rounded border with focus", async () => {
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   try {
+    await app.waitUntilRenderFlush();
+    for (let i = 0; i < 4; i++) { input.write("s"); await Bun.sleep(30); }
     await app.waitUntilRenderFlush();
     const borders = () => {
       const top = frame.split("\n")[0]!;

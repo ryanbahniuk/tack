@@ -50,8 +50,6 @@ for (const tickets of [0, 2]) {
       debug: true, patchConsole: false, exitOnCtrlC: false,
     });
   await app.waitUntilRenderFlush();
-  input.write("s");
-  await Bun.sleep(30);
   await app.waitUntilRenderFlush();
     try {
       await app.waitUntilRenderFlush();
@@ -88,8 +86,6 @@ async function mount(sessionIds: string[], config: TackConfig | null) {
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   await app.waitUntilRenderFlush();
-  input.write("s");
-  await Bun.sleep(30);
   input.write("s");
   await Bun.sleep(30);
   await app.waitUntilRenderFlush();
