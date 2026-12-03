@@ -1559,17 +1559,19 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     );
   }
 
-  const totalCost = rows.reduce((sum, v) => sum + v.cost, 0);
-  const liveCount = rows.filter((v) => v.live).length;
-  const needsCount = rows.filter((v) => v.needsInput).length;
-  const unreadCount = rows.filter((v) => v.unread).length;
+  const statRows = effectiveLayout === "board" ? rows.filter((v) => v.session.status !== "on_hold") : rows;
+  const totalCost = statRows.reduce((sum, v) => sum + v.cost, 0);
+  const liveCount = statRows.filter((v) => v.live).length;
+  const headerWorkingCount = statRows.filter((v) => v.working).length;
+  const needsCount = statRows.filter((v) => v.needsInput).length;
+  const unreadCount = statRows.filter((v) => v.unread).length;
 
   const footer = [confirmText ?? (effectiveLayout === "board" ? boardFooterHint(boardFocus, boardWide, navKeys, Boolean(boardPr?.pr.pr_fix_enabled)) : dashboardFooterHint(layout, inboxSplit, inboxFocus, navKeys))];
   const split = effectiveLayout === "split" || inboxSplit;
   const sessionsPane = effectiveLayout === "list" || split;
   const headerParts = [
-    `Tack · ${layout === "inbox" ? "inbox · " : split ? "" : `${effectiveLayout === "list" ? "list-only" : effectiveLayout} · `}${range} ${showArchived ? "(all)" : "(active)"} · ${rows.length} session${rows.length === 1 ? "" : "s"} · `,
-    `${liveCount} live`, " · ", `${workingCount} working`, " · ",
+    `Tack · ${layout === "inbox" ? "inbox · " : split ? "" : `${effectiveLayout === "list" ? "list-only" : effectiveLayout} · `}${range} ${showArchived ? "(all)" : "(active)"} · ${statRows.length} session${statRows.length === 1 ? "" : "s"} · `,
+    `${liveCount} live`, " · ", `${headerWorkingCount} working`, " · ",
     `${needsCount} need input`, " · ", `${unreadCount} unread`, " · ", usd(totalCost), " ", "in flight",
   ];
   // Hard wrapping makes the measured width exact, even when counts/cost grow.
@@ -1582,7 +1584,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const header = (
     <Text bold wrap={sessionsPane ? "hard" : "truncate"}>
       {headerParts[0]}<Text color="green">{headerParts[1]}</Text>{headerParts[2]}
-      <Text color={workingCount > 0 ? "cyan" : undefined} dimColor={workingCount === 0}>{headerParts[3]}</Text>{headerParts[4]}
+      <Text color={headerWorkingCount > 0 ? "cyan" : undefined} dimColor={headerWorkingCount === 0}>{headerParts[3]}</Text>{headerParts[4]}
       <Text color={needsCount > 0 ? "yellow" : undefined} dimColor={needsCount === 0}>{headerParts[5]}</Text>{headerParts[6]}
       <Text color={unreadCount > 0 ? "blue" : undefined} dimColor={unreadCount === 0}>{headerParts[7]}</Text>{headerParts[8]}
       <Text color="green">{headerParts[9]}</Text>{headerParts[10]}<Text dimColor>{headerParts[11]}</Text>
