@@ -1604,7 +1604,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   if (effectiveLayout === "board") {
     const sessions = rows.filter(v => v.session.status !== "on_hold");
     const hold = rows.filter(v => v.session.status === "on_hold");
-    const height = Math.max(9, dashboardBodyHeight(size.rows, size.columns, footer));
+    const height = Math.max(9, bodyBudget + 1);
     const heights = boardTileHeights(height, boardPrs.length + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), hold.length);
     const renderSessions = (items: View[], tile: "sessions" | "hold", available: number) => {
       const index = Math.max(0, items.findIndex(v => v.session.id === cursorId));

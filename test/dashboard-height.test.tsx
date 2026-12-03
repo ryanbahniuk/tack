@@ -16,6 +16,42 @@ test("body budget reserves the header, wrapped footer, margin and a spare row", 
   expect(wrapFooter("界界界", 4)).toEqual(["界界", "界"]);
 });
 
+for (const columns of [160, 80]) {
+  test(`footer bottom stays fixed while cycling layouts at ${columns} columns`, async () => {
+    const sessions = Array.from({ length: 8 }, (_, i) => createSession({ title: `Session ${i}` }));
+    upsertSessionPr({ sessionId: sessions[0]!.id, url: "https://example.com/pr/1", state: "open", number: 1 });
+    const list = spyOn(repositories, "listSessions").mockReturnValue(sessions);
+    const output = new PassThrough();
+    Object.assign(output, { columns, rows: 35, isTTY: false });
+    const input = new PassThrough();
+    Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+    let frame = "";
+    output.on("data", chunk => { frame = stripVTControlCharacters(chunk.toString()); });
+    const app = render(<Dashboard config={null} onLaunch={() => {}} />, {
+      stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
+      debug: true, patchConsole: false, exitOnCtrlC: false,
+    });
+    try {
+      const positions: { lastFooterRow: number; frameLines: number }[] = [];
+      for (let i = 0; i < 6; i++) {
+        await app.waitUntilRenderFlush();
+        const lines = frame.trimEnd().split("\n");
+        expect(lines.some(line => line.includes("q quit"))).toBe(true);
+        positions.push({ lastFooterRow: lines.length - 1, frameLines: lines.length });
+        if (i < 5) {
+          input.write("s");
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
+      }
+      expect(positions).toEqual(Array(6).fill(positions[0]));
+    } finally {
+      app.unmount();
+      list.mockRestore();
+      for (const session of sessions) deleteSession(session.id);
+    }
+  });
+}
+
 test("session window keeps every cursor visible with bounded expanded detail and indicators", () => {
   for (const height of [1, 2, 3, 5, 10, 30]) {
     for (let cursor = 0; cursor < 40; cursor++) {
