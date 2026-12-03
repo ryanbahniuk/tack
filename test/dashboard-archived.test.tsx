@@ -57,7 +57,7 @@ test("many archived sessions keep the window, indicators and background polls bo
   try {
     await app.waitUntilRenderFlush();
     let text = await press("z");
-    expect(text.split("\n")[0]).toContain("(all) · 201 sessions");
+    expect(text.split("\n")[1]).toContain("(all) · 201 sessions");
     expect(text).toContain(`❯ ○ ${active.id}`);
     expect(text).toContain("↓ ");
     expect(text).not.toContain("↑ ");

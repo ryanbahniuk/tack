@@ -66,8 +66,6 @@ import { readInsights, RANGES, type InsightRange } from "./stats";
 import { Insights, insightChartWidth } from "./insights";
 import { SPINNER_FRAMES, clearExpired, clearStatus, hasBusyStatus, renderStatus, setStatus, statusExpired, statusLabel, type RowStatus, type StatusKind } from "./dashboard-status";
 
-const DIVIDER_WIDTH = 3;
-
 interface View {
   session: SessionRow;
   agents: AgentRow[];
@@ -514,17 +512,18 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const effectiveLayout = layout === "split" && size.columns < 140 ? "list" : layout;
   const inboxSplit = effectiveLayout === "inbox" && size.columns >= 140;
   const listWidth = effectiveLayout === "split" || inboxSplit ? Math.floor(size.columns * 0.55) : size.columns;
-  const insightWidth = effectiveLayout === "split" || inboxSplit ? size.columns - listWidth - (inboxSplit ? 0 : DIVIDER_WIDTH) : size.columns;
+  const insightWidth = effectiveLayout === "split" || inboxSplit ? size.columns - listWidth : size.columns;
+  const insightInner = Math.max(1, insightWidth - 2);
   const [range, setRange] = useState<InsightRange>("30d");
-  const [stats, setStats] = useState(() => readInsights(range, new Date(), insightChartWidth(insightWidth)));
+  const [stats, setStats] = useState(() => readInsights(range, new Date(), insightChartWidth(insightInner)));
   const statsSig = useRef(JSON.stringify(stats));
   // A slow read also catches archived-only changes that the active list's
   // fingerprint can't see. Equal results never schedule an idle repaint.
   useEffect(() => {
     const tick = () => {
-      const chartWidth = effectiveLayout === "insights" && insightWidth >= 70
-        ? insightChartWidth(Math.floor(insightWidth / 2))
-        : insightChartWidth(insightWidth);
+      const chartWidth = effectiveLayout === "insights" && insightInner >= 70
+        ? insightChartWidth(Math.floor(insightInner / 2))
+        : insightChartWidth(insightInner);
       const next = readInsights(range, new Date(), chartWidth);
       const sig = JSON.stringify(next);
       if (sig !== statsSig.current) {
@@ -535,7 +534,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     tick();
     const timer = setInterval(tick, 5000);
     return () => clearInterval(timer);
-  }, [range, insightWidth, effectiveLayout]);
+  }, [range, insightInner, effectiveLayout]);
   const [showArchived, setShowArchived] = useState(false);
   const [rows, setRows] = useState<View[]>(() => snapshot(false));
   const [frame, setFrame] = useState(0);
@@ -1453,31 +1452,31 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       ? `Unarchive ${confirm.id}${confirm.count ? ` and resume ${confirm.count} interrupted agent(s)` : ""}? (y/N)`
       : `Stop ${confirm.id} and its agents? (y/N)`) : null;
 
-  if (bootPick) return <Box flexDirection="column"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {a.worktree_path}</Text>)}<Text dimColor>j/k move · enter choose · esc/q cancel</Text></Box>;
+  if (bootPick) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {a.worktree_path}</Text>)}</Picker>;
 
-  if (personaPick) return <Box flexDirection="column"><Text bold>Review {personaPick.sessionId}{personaPick.prId ? ` · #${rows.find(r => r.session.id === personaPick.sessionId)?.prs.find(p => p.id === personaPick.prId)?.number ?? "?"}` : ""} · choose a persona</Text>{personaPick.options.map((p, i) => <Text key={p} color={i === personaPick.cursor ? "cyan" : undefined}>{i === personaPick.cursor ? "❯ " : "  "}{p}</Text>)}<Text dimColor>j/k move · enter review · esc/q cancel</Text></Box>;
+  if (personaPick) return <Picker hint="j/k move · enter review · esc/q cancel"><Text bold>Review {personaPick.sessionId}{personaPick.prId ? ` · #${rows.find(r => r.session.id === personaPick.sessionId)?.prs.find(p => p.id === personaPick.prId)?.number ?? "?"}` : ""} · choose a persona</Text>{personaPick.options.map((p, i) => <Text key={p} color={i === personaPick.cursor ? "cyan" : undefined}>{i === personaPick.cursor ? "❯ " : "  "}{p}</Text>)}</Picker>;
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
-  if (sessionPick && sessionPickView) return <Box flexDirection="column"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
+  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/h/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
     const label = a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
     const disabled = (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
-  })}<Text dimColor>j/k move · enter select · c/m/D/r/b/B/h/x/a/d · esc/q cancel</Text></Box>;
-  if (ticketPick) return <Box flexDirection="column"><Text bold>Ticket actions{selected ? ` · ${selected.session.id}` : ""}</Text>{TICKET_ACTIONS.map((a, i) => {
+  })}</Picker>;
+  if (ticketPick) return <Picker hint="j/k move · enter select · o/t/p · esc/q cancel"><Text bold>Ticket actions{selected ? ` · ${selected.session.id}` : ""}</Text>{TICKET_ACTIONS.map((a, i) => {
     const current = i === ticketPick.cursor;
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.key === "o" && !selected?.tickets.length}>{current ? "❯ " : "  "}{a.key}  {a.label}{a.key === "o" ? ` (${selected?.tickets.length ?? 0})` : ""}</Text>;
-  })}<Text dimColor>j/k move · enter select · o/t/p · esc/q cancel</Text></Box>;
+  })}</Picker>;
 
-  if (readmePick?.step === "destination") return <Box flexDirection="column"><Text bold>README actions · {readmePick.sessionId} · publish to</Text>{README_DESTINATIONS.map((d, i) => {
+  if (readmePick?.step === "destination") return <Picker hint="j/k move · enter select · a/c/g/l · esc/q cancel"><Text bold>README actions · {readmePick.sessionId} · publish to</Text>{README_DESTINATIONS.map((d, i) => {
     const current = i === readmePick.cursor;
     return <Text key={d.kind} color={current ? "cyan" : undefined}>{current ? "❯ " : "  "}{d.key}  {d.label}</Text>;
-  })}<Text dimColor>j/k move · enter select · a/c/g/l · esc/q cancel</Text></Box>;
+  })}</Picker>;
 
-  if (readmePick) return <Box flexDirection="column"><Text bold>README actions · {readmePick.sessionId}</Text><Text>{readmePick.url ?? "(not generated yet)"}</Text>{README_ACTIONS.map((a, i) => {
+  if (readmePick) return <Picker hint="j/k move · enter select · r/o/c/p · esc/q cancel"><Text bold>README actions · {readmePick.sessionId}</Text><Text>{readmePick.url ?? "(not generated yet)"}</Text>{README_ACTIONS.map((a, i) => {
     const current = i === readmePick.cursor;
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.needsUrl && !readmePick.url}>{current ? "❯ " : "  "}{a.key}  {a.label}</Text>;
-  })}<Text dimColor>j/k move · enter select · r/o/c/p · esc/q cancel</Text></Box>;
+  })}</Picker>;
 
   const warnings = [ghMissing ? "gh not found — PR status not updating" : "", jiraUnavailable ? "jira unavailable — ticket status not updating" : ""].filter(Boolean);
   const shownGlobal: RowStatus | null = globalStatus ?? (warnings.length ? { kind: "error", text: warnings.join(" · "), at: 0 } : null);
@@ -1493,14 +1492,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   if (prPick && prPickView) {
     if (prPick.step === "target") {
       const labels = [`All PRs (${prPickView.prs.length})`, ...prPickView.prs.map(prTargetLabel)];
-      return <Box flexDirection="column"><Text bold>PR actions · {prPickView.session.id} · choose a target</Text>{labels.map((l, i) => {
+      return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>PR actions · {prPickView.session.id} · choose a target</Text>{labels.map((l, i) => {
         const current = i === prPick.cursor;
         return <Text key={i} color={current ? "cyan" : undefined}>{current ? "❯ " : "  "}{l}</Text>;
-      })}<Text dimColor>j/k move · enter choose · esc/q cancel</Text></Box>;
+      })}</Picker>;
     }
     const pr = prPick.target === "all" ? null : prPickView.prs.find((p) => p.id === prPick.target) ?? null;
     const fixOn = pr ? !!pr.pr_fix_enabled : !!prPickView.session.pr_fix_enabled;
-    return <Box flexDirection="column">
+    return <Picker hint="j/k move · enter select · o/c/p/R/f/s · esc/q cancel">
       <Text bold>{pr ? `PR actions · #${pr.number ?? "?"} · ${pr.title ?? ""}` : `PR actions · ${prPickView.session.id}`}</Text>
       {pr ? <Text>{pr.url}</Text> : null}
       {PR_ACTIONS.map((a, i) => {
@@ -1508,8 +1507,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         const label = a.key === "f" ? `Auto-fix: ${fixOn ? "on → turn off" : "off → turn on"}` : a.label;
         return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.single && !pr}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
       })}
-      <Text dimColor>j/k move · enter select · o/c/p/R/f/s · esc/q cancel</Text>
-    </Box>;
+    </Picker>;
   }
 
   if (mode === "agents" && pickerView) {
@@ -1549,20 +1547,21 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   const footer = [confirmText ?? dashboardFooterHint(layout, inboxSplit, inboxFocus, navKeys)];
   const split = effectiveLayout === "split" || inboxSplit;
+  const sessionsPane = effectiveLayout === "list" || split;
   const headerParts = [
     `Tack · ${layout === "inbox" ? "inbox · " : split ? "" : `${effectiveLayout === "list" ? "list-only" : effectiveLayout} · `}${range} ${showArchived ? "(all)" : "(active)"} · ${rows.length} session${rows.length === 1 ? "" : "s"} · `,
     `${liveCount} live`, " · ", `${workingCount} working`, " · ",
     `${needsCount} need input`, " · ", `${unreadCount} unread`, " · ", usd(totalCost), " ", "in flight",
   ];
   // Hard wrapping makes the measured width exact, even when counts/cost grow.
-  const contentWidth = listWidth - (inboxSplit ? 2 : 0);
-  const headerRows = split ? Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) : 1;
+  const contentWidth = Math.max(1, listWidth - 2);
+  const headerRows = sessionsPane ? Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) : 1;
   const statusRows = shownGlobal ? 1 : 0;
   const bodyBudget = dashboardBodyHeight(size.rows, size.columns, footer);
-  const budget = Math.max(0, bodyBudget - (headerRows - 1) - statusRows - (inboxSplit ? 2 : 0));
-  const paneHeight = split ? Math.min(bodyBudget + 1, budget + headerRows + statusRows + (inboxSplit ? 2 : 0)) : budget;
+  const budget = Math.max(0, bodyBudget - (headerRows - 1) - statusRows - 2);
+  const paneHeight = sessionsPane ? Math.min(bodyBudget + 1, budget + headerRows + statusRows + 2) : Math.max(0, bodyBudget - statusRows);
   const header = (
-    <Text bold wrap={split ? "hard" : "truncate"}>
+    <Text bold wrap={sessionsPane ? "hard" : "truncate"}>
       {headerParts[0]}<Text color="green">{headerParts[1]}</Text>{headerParts[2]}
       <Text color={workingCount > 0 ? "cyan" : undefined} dimColor={workingCount === 0}>{headerParts[3]}</Text>{headerParts[4]}
       <Text color={needsCount > 0 ? "yellow" : undefined} dimColor={needsCount === 0}>{headerParts[5]}</Text>{headerParts[6]}
@@ -1585,27 +1584,26 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   return (
     <Box flexDirection="column" maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
-      {!split && header}
-      {!split && globalLine}
+      {!sessionsPane && header}
+      {!sessionsPane && globalLine}
       <Box flexDirection="row" height={paneHeight} flexShrink={0} overflowY="hidden">
-        {effectiveLayout !== "insights" && (effectiveLayout !== "inbox" || inboxSplit) && (
-          <Box width={listWidth} flexShrink={0} flexDirection="column" overflowX="hidden" borderStyle={inboxSplit ? "round" : undefined} borderColor={inboxSplit && !inboxFocus ? "cyan" : undefined} borderDimColor={inboxSplit && inboxFocus}>
-            {split && header}
-            {split && globalLine}
+        {sessionsPane && (
+          <Pane focused={!inboxSplit || !inboxFocus} width={listWidth} flexShrink={0}>
+            {header}
+            {globalLine}
             {rows.length === 0 && <Text dimColor wrap="truncate">No sessions. Press c to create one.</Text>}
             {window.above > 0 && <Text dimColor wrap="truncate">↑ {window.above} more</Text>}
             {visibleLines.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}
             {window.below > 0 && <Text dimColor wrap="truncate">↓ {window.below} more</Text>}
-          </Box>
+          </Pane>
         )}
-        {split && !inboxSplit && (
-          <Box width={1} height={paneHeight} marginX={1} flexShrink={0} borderStyle="single" borderLeft borderRight={false} borderTop={false} borderBottom={false} borderDimColor />
-        )}
-        {effectiveLayout === "inbox" && <Box width={insightWidth} height={paneHeight} borderStyle={inboxSplit ? "round" : undefined} borderColor={inboxSplit && inboxFocus ? "cyan" : undefined} borderDimColor={inboxSplit && !inboxFocus}>
-          <Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightWidth - (inboxSplit ? 2 : 0)} height={Math.max(0, paneHeight - (inboxSplit ? 2 : 0))} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />
-        </Box>}
+        {effectiveLayout === "inbox" && <Pane focused={!inboxSplit || inboxFocus} width={insightWidth} height={paneHeight}>
+          <Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={Math.max(0, paneHeight - 2)} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />
+        </Pane>}
         {(effectiveLayout === "split" || effectiveLayout === "insights") && (
-          <Insights stats={stats} width={insightWidth} rows={size.rows} height={paneHeight} full={effectiveLayout === "insights"} />
+          <Pane focused={effectiveLayout === "insights"} width={insightWidth} height={paneHeight}>
+            <Insights stats={stats} width={insightInner} rows={size.rows} height={Math.max(0, paneHeight - 2)} full={effectiveLayout === "insights"} />
+          </Pane>
         )}
       </Box>
       <Box marginTop={1} flexDirection="column" flexShrink={0}>
@@ -1613,6 +1611,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       </Box>
     </Box>
   );
+}
+
+function Pane({ focused, ...props }: React.ComponentProps<typeof Box> & { focused: boolean }) {
+  return <Box borderStyle="round" borderColor={focused ? "cyan" : undefined} borderDimColor={!focused} flexDirection="column" overflowX="hidden" overflowY="hidden" {...props} />;
+}
+
+function Picker({ hint, children }: { hint: string; children: React.ReactNode }) {
+  return <Box flexDirection="column"><Pane focused>{children}</Pane><Text dimColor>{hint}</Text></Box>;
 }
 
 function StatusLine({ status, frame }: { status: RowStatus; frame: number }) {
@@ -1625,16 +1631,18 @@ function ShellPickPanel({ pick, status, frame, confirmText }: {
 }) {
   return (
     <Box flexDirection="column">
-      <Text bold>
-        Shell in {pick.sessionId} <Text dimColor>choose a workspace</Text>
-      </Text>
-      {pick.options.map((o, i) => (
-        <Text key={o.kind === "new" ? `new:${o.project}` : o.kind === "pr" ? `pr:${o.pr.id}` : o.workspace.id}>
-          <Text color={i === pick.cursor ? "cyan" : undefined}>{i === pick.cursor ? "❯ " : "  "}</Text>
-          <Text bold={o.kind !== "new"}>{o.label}</Text>
-          {o.kind !== "new" && o.detail ? <Text dimColor> · {o.detail}</Text> : null}
+      <Pane focused>
+        <Text bold>
+          Shell in {pick.sessionId} <Text dimColor>choose a workspace</Text>
         </Text>
-      ))}
+        {pick.options.map((o, i) => (
+          <Text key={o.kind === "new" ? `new:${o.project}` : o.kind === "pr" ? `pr:${o.pr.id}` : o.workspace.id}>
+            <Text color={i === pick.cursor ? "cyan" : undefined}>{i === pick.cursor ? "❯ " : "  "}</Text>
+            <Text bold={o.kind !== "new"}>{o.label}</Text>
+            {o.kind !== "new" && o.detail ? <Text dimColor> · {o.detail}</Text> : null}
+          </Text>
+        ))}
+      </Pane>
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
@@ -1651,32 +1659,34 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
 }) {
   return (
     <Box flexDirection="column">
-      <Text bold>
-        Agents of {view.session.id} <Text dimColor>{view.session.title ?? ""}</Text>
-      </Text>
-      {view.agents.length === 0 && <Text dimColor>No agents. Press n to open a workspace.</Text>}
-      {view.agents.map((a, i) => {
-        const display = agentDisplayStatus(a);
-        const target = agentViewTarget(a, existsSync);
-        return (
-          <Text key={a.id}>
-            <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
-            <Text bold>{a.id}</Text>
-            {a.kind ? <Text color="cyan"> {agentLabel(a, view.prs)}</Text> : null}{" "}
-            <Text color={display.color}>{display.label.padEnd(8)}</Text>
-            {a.runtime ? (
-              <Text dimColor>
-                {" "}
-                {a.runtime}:{a.model}
-              </Text>
-            ) : null}
-            <Text color="green"> {usd(a.cost)}</Text>
-            <Text dimColor> {a.project_name}</Text>
-            {target.kind !== "none" ? null : <Text dimColor> (no output)</Text>}
-            {a.worktree_path ? <Text dimColor> {collapseHome(a.worktree_path)}</Text> : null}
-          </Text>
-        );
-      })}
+      <Pane focused>
+        <Text bold>
+          Agents of {view.session.id} <Text dimColor>{view.session.title ?? ""}</Text>
+        </Text>
+        {view.agents.length === 0 && <Text dimColor>No agents. Press n to open a workspace.</Text>}
+        {view.agents.map((a, i) => {
+          const display = agentDisplayStatus(a);
+          const target = agentViewTarget(a, existsSync);
+          return (
+            <Text key={a.id}>
+              <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
+              <Text bold>{a.id}</Text>
+              {a.kind ? <Text color="cyan"> {agentLabel(a, view.prs)}</Text> : null}{" "}
+              <Text color={display.color}>{display.label.padEnd(8)}</Text>
+              {a.runtime ? (
+                <Text dimColor>
+                  {" "}
+                  {a.runtime}:{a.model}
+                </Text>
+              ) : null}
+              <Text color="green"> {usd(a.cost)}</Text>
+              <Text dimColor> {a.project_name}</Text>
+              {target.kind !== "none" ? null : <Text dimColor> (no output)</Text>}
+              {a.worktree_path ? <Text dimColor> {collapseHome(a.worktree_path)}</Text> : null}
+            </Text>
+          );
+        })}
+      </Pane>
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
@@ -1691,23 +1701,25 @@ function AmendmentsPanel({ view, cursor, status, frame }: { view: View; cursor: 
   const selected = view.amendments[cursor];
   return (
     <Box flexDirection="column">
-      <Text bold>
-        Amendments of {view.session.id} <Text dimColor>{view.session.title ?? ""}</Text>
-      </Text>
-      {view.amendments.length === 0 && <Text dimColor>No pending amendments.</Text>}
-      {view.amendments.map((am, i) => (
-        <Text key={am.id}>
-          <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
-          <Text bold>{am.id}</Text>
-          <Text dimColor> by {am.proposed_by}</Text>
+      <Pane focused>
+        <Text bold>
+          Amendments of {view.session.id} <Text dimColor>{view.session.title ?? ""}</Text>
         </Text>
-      ))}
-      {selected ? (
-        <Box marginTop={1} flexDirection="column">
-          <Text dimColor>Proposal {selected.id}:</Text>
-          <Text>{readArtifact(selected.proposal_ref).trim() || "(empty proposal)"}</Text>
-        </Box>
-      ) : null}
+        {view.amendments.length === 0 && <Text dimColor>No pending amendments.</Text>}
+        {view.amendments.map((am, i) => (
+          <Text key={am.id}>
+            <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
+            <Text bold>{am.id}</Text>
+            <Text dimColor> by {am.proposed_by}</Text>
+          </Text>
+        ))}
+        {selected ? (
+          <Box marginTop={1} flexDirection="column">
+            <Text dimColor>Proposal {selected.id}:</Text>
+            <Text>{readArtifact(selected.proposal_ref).trim() || "(empty proposal)"}</Text>
+          </Box>
+        ) : null}
+      </Pane>
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         <Text dimColor>the supervisor adjudicates these · j/k move · esc/q back</Text>
@@ -1879,37 +1891,39 @@ function TicketsPanel({ entries, total, filter, typing, cursor, status, frame, s
   const done = entries.filter((e) => e.ticket.status_category === "done").length;
   const filters = describeTicketFilters(filter);
   const footer = [typing ? `/${filter.text}▏  ${TICKETS_TYPING_HINT}` : TICKETS_HINT];
-  const budget = Math.max(0, dashboardBodyHeight(size.rows, size.columns, footer) - (status ? 1 : 0));
+  const budget = Math.max(0, dashboardBodyHeight(size.rows, size.columns, footer) - (status ? 1 : 0) - 2);
   const window = windowSessionLines(entries.map(() => 1), cursor, budget);
   return (
     <Box flexDirection="column" maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
-      <Text bold wrap="truncate">
-        Jira tickets · {entries.length} of {total} · {sessions} session{sessions === 1 ? "" : "s"}
-        {" · "}<Text color={done > 0 ? "green" : undefined} dimColor={done === 0}>{done} done</Text>
-        {filters ? <Text color="cyan">{" · "}{filters}</Text> : null}
-      </Text>
-      {status ? <StatusLine status={status} frame={frame} /> : null}
-      <Box flexDirection="column" height={budget} flexShrink={0} overflowY="hidden">
-        {total === 0 && <Text dimColor wrap="truncate">No Jira tickets linked to any session.</Text>}
-        {total > 0 && entries.length === 0 && <Text dimColor wrap="truncate">No tickets match the filters.</Text>}
-        {window.above > 0 && <Text dimColor wrap="truncate">↑ {window.above} more</Text>}
-        {entries.slice(window.start, window.end).map((e, offset) => {
-          const i = window.start + offset;
-          const { glyph, color } = ticketStatusDisplay(e.ticket.status_category);
-          return (
-            <Text key={ticketEntryId(e)} wrap="truncate">
-              <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
-              <Text bold>{e.ticket.key}</Text>{" "}
-              <Text color={color}>{glyph} {e.ticket.status ?? "?"}</Text>
-              {e.ticket.title ? <Text dimColor>{"  "}{oneLine(e.ticket.title, 60)}</Text> : null}
-              {"  "}<Text>{e.session.id}</Text>{" "}
-              {ticketSessionBadge(e)}
-              {e.session.title ? <Text dimColor>{"  "}{oneLine(e.session.title, 40)}</Text> : null}
-            </Text>
-          );
-        })}
-        {window.below > 0 && <Text dimColor wrap="truncate">↓ {window.below} more</Text>}
-      </Box>
+      <Pane focused flexShrink={0}>
+        <Text bold wrap="truncate">
+          Jira tickets · {entries.length} of {total} · {sessions} session{sessions === 1 ? "" : "s"}
+          {" · "}<Text color={done > 0 ? "green" : undefined} dimColor={done === 0}>{done} done</Text>
+          {filters ? <Text color="cyan">{" · "}{filters}</Text> : null}
+        </Text>
+        {status ? <StatusLine status={status} frame={frame} /> : null}
+        <Box flexDirection="column" height={budget} flexShrink={0} overflowY="hidden">
+          {total === 0 && <Text dimColor wrap="truncate">No Jira tickets linked to any session.</Text>}
+          {total > 0 && entries.length === 0 && <Text dimColor wrap="truncate">No tickets match the filters.</Text>}
+          {window.above > 0 && <Text dimColor wrap="truncate">↑ {window.above} more</Text>}
+          {entries.slice(window.start, window.end).map((e, offset) => {
+            const i = window.start + offset;
+            const { glyph, color } = ticketStatusDisplay(e.ticket.status_category);
+            return (
+              <Text key={ticketEntryId(e)} wrap="truncate">
+                <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
+                <Text bold>{e.ticket.key}</Text>{" "}
+                <Text color={color}>{glyph} {e.ticket.status ?? "?"}</Text>
+                {e.ticket.title ? <Text dimColor>{"  "}{oneLine(e.ticket.title, 60)}</Text> : null}
+                {"  "}<Text>{e.session.id}</Text>{" "}
+                {ticketSessionBadge(e)}
+                {e.session.title ? <Text dimColor>{"  "}{oneLine(e.session.title, 40)}</Text> : null}
+              </Text>
+            );
+          })}
+          {window.below > 0 && <Text dimColor wrap="truncate">↓ {window.below} more</Text>}
+        </Box>
+      </Pane>
       <Box marginTop={1} flexDirection="column" flexShrink={0}>
         {footer.flatMap((line) => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" dimColor>{line}</Text>)}
       </Box>

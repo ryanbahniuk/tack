@@ -36,12 +36,13 @@ async function mount(opts: { config?: TackConfig | null; initialNotice?: string;
     await app.waitUntilRenderFlush();
   };
   const lines = () => frame.trimEnd().split("\n");
+  const paneLines = () => lines().map(line => line.replace(/^│/, "").replace(/│$/, "").trimEnd());
   const cleanup = () => {
     app.unmount();
     spies.forEach(s => s.mockRestore());
     sessions.forEach(s => deleteSession(s.id));
   };
-  return { ids: sessions.map(s => s.id), press, frame: () => frame, lines, cleanup };
+  return { ids: sessions.map(s => s.id), press, frame: () => frame, lines, paneLines, cleanup };
 }
 
 test("a session-scoped status renders on that session's row and stays there when the cursor moves away", async () => {
@@ -52,20 +53,21 @@ test("a session-scoped status renders on that session's row and stays there when
     expect(sessionRow(ui.frame(), first!)).toContain("no PRs yet");
     expect(sessionRow(ui.frame(), second!)).not.toContain("no PRs yet");
     await ui.press("j");
-    expect(sessionRow(ui.frame(), first!)).toMatch(/^  [●○] .*no PRs yet/);
+    expect(sessionRow(ui.frame(), first!)).toMatch(/^│  [●○] .*no PRs yet/);
     expect(footerLines(ui.frame()).join("\n")).not.toContain("no PRs yet");
   } finally { ui.cleanup(); }
 });
 
-test("a global status renders directly under the header, never in the footer", async () => {
+test("a global status renders directly under the header inside the sessions border, never in the footer", async () => {
   const ui = await mount({ initialNotice: "config unchanged" });
   try {
-    expect(ui.lines()[0]).toContain("Tack ·");
-    expect(ui.lines()[1]).toBe("config unchanged");
+    expect(ui.lines()[0]).toStartWith("╭");
+    expect(ui.lines()[1]).toContain("Tack ·");
+    expect(ui.paneLines()[2]).toBe("config unchanged");
     expect(footerLines(ui.frame()).join("\n")).not.toContain("config unchanged");
     await ui.press("S");
     await ui.press("q");
-    expect(ui.lines()[1]).toBe("cancelled");
+    expect(ui.paneLines()[2]).toBe("cancelled");
     expect(footerLines(ui.frame())[0]).toStartWith("s layout");
   } finally { ui.cleanup(); }
 });
@@ -74,7 +76,7 @@ test("a missing gh shows as a persistent error under the header instead of in th
   const config = { projects: [], personas: [], prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
   const ui = await mount({ config, ghMissing: true });
   try {
-    expect(ui.lines()[1]).toBe("✖ gh not found — PR status not updating");
+    expect(ui.paneLines()[2]).toBe("✖ gh not found — PR status not updating");
     expect(footerLines(ui.frame()).join("\n")).not.toContain("gh not found");
   } finally { ui.cleanup(); }
 });
