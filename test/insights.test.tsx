@@ -431,14 +431,13 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
   try {
     await app.waitUntilRenderFlush();
     expect(frame.split("\n")[0]).toContain("╭");
-    expect(frame).toContain("inbox");
+    expect(frame).toContain("Tack · board");
     const press = async (key: string) => {
       frame = "";
       input.write(key);
       await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
     };
-    await press("s");
     await press("s");
     expect(frame).toContain("Insights");
     await press("s");

@@ -14,7 +14,5 @@ export async function openSplit(app: { waitUntilRenderFlush(): Promise<void> }, 
   await app.waitUntilRenderFlush();
   input.write("s");
   await Bun.sleep(30);
-  input.write("s");
-  await Bun.sleep(30);
   await app.waitUntilRenderFlush();
 }

@@ -189,7 +189,7 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | `d` | Delete (asks first, naming how many open PRs it will close); also in Session actions |
 | `z` | Show or hide archived sessions |
 | `C` | Edit the Tack config, then reload it and refresh stale sessions |
-| `s` | Cycle layout: inbox (beside the list) → split (list + Insights) → list-only → full-screen Insights; opens on inbox in wide terminals |
+| `s` | Cycle layout: inbox (beside the list) → board → split (list + Insights) → list-only → full-screen Insights; opens on board in wide terminals |
 | `[` / `]` | Insights range: 7d · 30d (default) · 90d · 1y · all |
 | `q` | Quit |
 

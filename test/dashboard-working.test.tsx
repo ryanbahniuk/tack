@@ -37,8 +37,6 @@ test("dashboard animates working rows with elapsed time and stops repainting whe
   await app.waitUntilRenderFlush();
   input.write("s");
   await Bun.sleep(30);
-  input.write("s");
-  await Bun.sleep(30);
   await app.waitUntilRenderFlush();
   try {
     await app.waitUntilRenderFlush();

@@ -47,7 +47,7 @@ async function mount(columns: number, rows: number, secondPr = false) {
   const app = render(<Dashboard config={config} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
   const press = async (key: string) => { input.write(key); await Bun.sleep(40); await app.waitUntilRenderFlush(); };
   await app.waitUntilRenderFlush();
-  for (let i = 0; i < (columns < 140 ? 3 : 1); i++) await press("s");
+  for (let i = 0; i < (columns < 140 ? 3 : 0); i++) await press("s");
   const text = () => stripVTControlCharacters(raw);
   const colors = () => raw.split("\n").filter(line => line.includes("╭")).map(line => {
     const parts = line.split("╭");
@@ -58,13 +58,14 @@ async function mount(columns: number, rows: number, secondPr = false) {
 }
 
 for (const [columns, rows] of [[80, 24], [140, 40], [200, 50]] as const) {
-  test(`board tiles and focus at ${columns}x${rows}`, async () => {
+  test(`${columns >= 140 ? "opens on board with Inbox and" : "board"} tiles and focus at ${columns}x${rows}`, async () => {
     const ui = await mount(columns, rows);
     try {
       const frame = ui.text(), lines = frame.split("\n");
       expect(lines.length).toBeLessThanOrEqual(rows - 1);
       expect(lines.every(line => Bun.stringWidth(line) <= columns)).toBe(true);
       expect(frame).toContain("Tack · board");
+      if (columns >= 140) expect(frame).toContain("No prompts awaiting input.");
       const sessions = lines.findIndex(line => line.includes("Sessions"));
       const prs = lines.findIndex(line => line.includes("Open PRs"));
       const hold = lines.findIndex(line => line.includes("On hold"));

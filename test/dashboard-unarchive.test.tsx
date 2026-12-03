@@ -34,8 +34,6 @@ for (const count of [0, 1]) {
       debug: true, patchConsole: false, exitOnCtrlC: false,
     });
   await app.waitUntilRenderFlush();
-  input.write("s");
-  await Bun.sleep(30);
   await app.waitUntilRenderFlush();
     const press = async (key: string) => {
       frame = "";

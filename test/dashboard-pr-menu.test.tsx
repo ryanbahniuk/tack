@@ -54,8 +54,6 @@ async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[];
   await app.waitUntilRenderFlush();
   input.write("s");
   await Bun.sleep(30);
-  input.write("s");
-  await Bun.sleep(30);
   await app.waitUntilRenderFlush();
   await app.waitUntilRenderFlush();
   const press = async (key: string) => {
