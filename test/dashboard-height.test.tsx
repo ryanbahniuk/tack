@@ -59,6 +59,8 @@ for (const columns of [140, 160]) {
       expect(frame).toContain("No prompts awaiting input.");
       input.write("s");
       await new Promise(resolve => setTimeout(resolve, 25));
+      input.write("s");
+      await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
       const lines = checkWidth();
       const listWidth = Math.floor(columns * 0.55);
@@ -139,6 +141,7 @@ test("short dashboard fits split, list and insights frames while navigating over
     expect(first).toContain(`❯ ● ${sessions[0]!.id}`);
     expect(first).toContain("↓ 44 more");
     expect(first).toContain("No prompts awaiting input.");
+    await press("s");
     expect(await press("s")).toContain("Insights");
     for (let i = 0; i < 25; i++) await press("j");
     const middle = await press("j");

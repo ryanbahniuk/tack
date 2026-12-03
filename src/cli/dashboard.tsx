@@ -497,7 +497,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       stdout.off("resize", resize);
     };
   }, [stdout]);
-  const [layout, setLayout] = useState<Layout>("inbox");
+  const [layout, setLayout] = useState<Layout>(() => (stdout.columns || 80) >= 140 ? "inbox" : "list");
   const effectiveLayout = layout === "split" && size.columns < 140 ? "list" : layout;
   const boardWide = effectiveLayout === "board" && size.columns >= 140;
   const inboxSplit = effectiveLayout === "inbox" && size.columns >= 140;
@@ -544,7 +544,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     process.on("exit", cleanup); process.on("SIGINT", handlers.SIGINT); process.on("SIGTERM", handlers.SIGTERM);
     return () => { process.off("exit", cleanup); process.off("SIGINT", handlers.SIGINT); process.off("SIGTERM", handlers.SIGTERM); cleanup(); };
   }, [navKeys]);
-  useEffect(() => { if (navInstalled.current) setDashboardPaneMarker(inboxSplit || effectiveLayout === "board"); setInboxFocus(false); if (!inboxSplit && effectiveLayout !== "board") pendingPrefix.current = 0; }, [inboxSplit, effectiveLayout]);
+  useEffect(() => { if (navInstalled.current) setDashboardPaneMarker({ horizontal: inboxSplit || boardWide, vertical: effectiveLayout === "board" }); setInboxFocus(false); if (!inboxSplit && effectiveLayout !== "board") pendingPrefix.current = 0; }, [inboxSplit, effectiveLayout, boardWide]);
   const [inboxId, setInboxId] = useState<string | null>(null);
   const [inboxTyping, setInboxTyping] = useState<"feedback" | "reply" | null>(null);
   const [inboxText, setInboxText] = useState("");

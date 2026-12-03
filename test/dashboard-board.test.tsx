@@ -1,41 +1,106 @@
 import { expect, spyOn, test } from "bun:test";
 import React from "react";
+import chalk from "chalk";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
-import { createSession, deleteSession, getSession, setSessionStatus, upsertSessionPr } from "../src/db";
+import type { TackConfig } from "../src/config/schema";
+import { createSession, deleteSession, getDb, getSession, listSessionPrs, setSessionStatus, upsertSessionPr } from "../src/db";
 import * as repositories from "../src/db/repositories";
+import * as opener from "../src/cli/open-url";
+import * as clipboard from "../src/cli/clipboard";
+import * as prwatch from "../src/prwatch/watch";
+import * as tmux from "../src/session/tmux";
+import * as prfix from "../src/session/pr-fix";
 
-for (const [columns, rows] of [[80, 24], [140, 40], [200, 50]]) {
-  test(`board renders its tiles within ${columns}x${rows}`, async () => {
-    const active = createSession({}), held = createSession({});
-    setSessionStatus(held.id, "on_hold");
-    upsertSessionPr({ sessionId: held.id, url: "https://github.com/acme/app/pull/42", number: 42, title: "Board change", state: "open", projectName: "app" });
-    const list = spyOn(repositories, "listSessions").mockImplementation(() => [getSession(active.id)!, getSession(held.id)!]);
-    const output = new PassThrough();
-    Object.assign(output, { columns, rows, isTTY: false });
-    const input = new PassThrough();
-    Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-    let frame = "";
-    output.on("data", chunk => { frame = stripVTControlCharacters(chunk.toString()); });
-    const app = render(<Dashboard config={null} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
+async function mount(columns: number, rows: number, secondPr = false) {
+  const active = createSession({}), held = createSession({});
+  setSessionStatus(held.id, "on_hold");
+  const url = "https://github.com/acme/app/pull/42";
+  upsertSessionPr({ sessionId: held.id, url, number: 42, title: "Board change", state: "open", projectName: "app", headBranch: "feature", baseBranch: "main" });
+  const pr = listSessionPrs(held.id)[0]!;
+  if (secondPr) {
+    upsertSessionPr({ sessionId: active.id, url: "https://github.com/acme/app/pull/43", number: 43, title: "Other change", state: "open", projectName: "app" });
+    getDb().prepare("UPDATE session_prs SET created_at = ? WHERE id = ?").run("2025-01-01", pr.id);
+    getDb().prepare("UPDATE session_prs SET created_at = ? WHERE session_id = ?").run("2026-01-01", active.id);
+  }
+  const config = { projects: [{ name: "app", path: process.cwd() }], personas: [], prWatch: { enabled: true, intervalSeconds: 3600 } } as unknown as TackConfig;
+  const prs = await import("../src/projects/prs"), jira = await import("../src/projects/jira");
+  const spies = {
+    nav: spyOn(tmux, "tmuxPaneNavKeys").mockReturnValue({ prefix: "C-a", left: "h", right: "l", up: "k", down: "j", lines: {} }),
+    install: spyOn(tmux, "installDashboardPaneNav").mockReturnValue(false),
+    list: spyOn(repositories, "listSessions").mockImplementation(() => [getSession(active.id)!, getSession(held.id)!]),
+    refresh: spyOn(prs, "refreshSessionPrs").mockResolvedValue({ ghMissing: false } as never),
+    jira: spyOn(jira, "refreshSessionJiraTickets").mockResolvedValue({ unavailable: false } as never),
+    open: spyOn(opener, "openUrl").mockImplementation(() => {}),
+    copy: spyOn(clipboard, "copyToClipboard").mockResolvedValue(true),
+    poll: spyOn(prwatch, "triggerPrWatch").mockResolvedValue({ kind: "signalled", pid: 42 }),
+    fix: spyOn(prfix, "setPrFix").mockResolvedValue(undefined as never),
+  };
+  const level = chalk.level; chalk.level = 1;
+  const output = new PassThrough(); Object.assign(output, { columns, rows, isTTY: false });
+  const input = new PassThrough(); Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  let raw = "";
+  output.on("data", chunk => { raw = chunk.toString(); });
+  const app = render(<Dashboard config={config} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
+  const press = async (key: string) => { input.write(key); await Bun.sleep(40); await app.waitUntilRenderFlush(); };
+  await app.waitUntilRenderFlush();
+  for (let i = 0; i < (columns < 140 ? 3 : 1); i++) await press("s");
+  const text = () => stripVTControlCharacters(raw);
+  const colors = () => raw.split("\n").filter(line => line.includes("╭")).map(line => {
+    const parts = line.split("╭");
+    return parts.slice(0, -1).map(part => part.includes("\x1b[36m") ? "cyan" : "dim");
+  });
+  const cleanup = () => { app.unmount(); Object.values(spies).forEach(spy => spy.mockRestore()); chalk.level = level; deleteSession(active.id); deleteSession(held.id); };
+  return { active, held, pr, url, spies, text, colors, press, cleanup };
+}
+
+for (const [columns, rows] of [[80, 24], [140, 40], [200, 50]] as const) {
+  test(`board tiles and focus at ${columns}x${rows}`, async () => {
+    const ui = await mount(columns, rows);
     try {
-      await app.waitUntilRenderFlush();
-      input.write("s");
-      await Bun.sleep(40);
-      await app.waitUntilRenderFlush();
+      const frame = ui.text(), lines = frame.split("\n");
+      expect(lines.length).toBeLessThanOrEqual(rows - 1);
+      expect(lines.every(line => Bun.stringWidth(line) <= columns)).toBe(true);
       expect(frame).toContain("Tack · board");
-      expect(frame).toContain("Sessions");
-      expect(frame).toContain("Open PRs");
-      expect(frame).toContain("On hold");
-      expect(frame).toContain("#42 Board change");
-      expect(frame).toContain(held.id);
-      expect(frame.split("\n").length).toBeLessThanOrEqual(rows - 1);
-      input.write("\t");
-      await Bun.sleep(40);
-      await app.waitUntilRenderFlush();
-      expect(frame).toContain("auto-fix: on→off");
-    } finally { app.unmount(); list.mockRestore(); deleteSession(active.id); deleteSession(held.id); }
+      const sessions = lines.findIndex(line => line.includes("Sessions"));
+      const prs = lines.findIndex(line => line.includes("Open PRs"));
+      const hold = lines.findIndex(line => line.includes("On hold"));
+      expect(sessions).toBeLessThan(prs); expect(prs).toBeLessThan(hold);
+      expect(lines.slice(sessions, prs).join("\n")).toContain(ui.active.id);
+      expect(lines.slice(sessions, prs).join("\n")).not.toContain(ui.held.id);
+      expect(lines.slice(prs, hold).join("\n")).toContain("#42 Board change");
+      expect(lines.slice(hold).join("\n")).toContain(ui.held.id);
+      expect(lines.slice(hold).join("\n")).not.toContain("#42 Board change");
+      expect(ui.colors()[0]![0]).toBe("cyan");
+      await ui.press("\x01j");
+      expect(ui.colors()[1]![0]).toBe("cyan");
+      expect(ui.text()).toContain("auto-fix: on→off");
+      await ui.press("\x01j"); expect(ui.colors()[2]![0]).toBe("cyan");
+      await ui.press("\x01k"); expect(ui.colors()[1]![0]).toBe("cyan");
+      if (columns >= 140) {
+        await ui.press("\x01l"); expect(ui.colors()[0]![1]).toBe("cyan");
+        await ui.press("\x01h"); expect(ui.colors()[1]![0]).toBe("cyan");
+      }
+      await ui.press("\t"); expect(ui.colors()[2]![0]).toBe("cyan");
+      await ui.press("\x1b[Z"); expect(ui.colors()[1]![0]).toBe("cyan");
+      await ui.press("g"); expect(ui.colors()[2]![0]).toBe("cyan");
+      expect(ui.text().split("\n").find(line => line.includes(ui.held.id) && line.includes("❯"))).toContain("❯");
+    } finally { ui.cleanup(); }
   });
 }
+
+test("board PR shortcuts target the selected PR's session", async () => {
+  const ui = await mount(200, 50, true);
+  try {
+    await ui.press("\t");
+    await ui.press("j");
+    expect(ui.text()).toContain("› #42 Board change");
+    await ui.press("o"); expect(ui.spies.open).toHaveBeenCalledWith(ui.url);
+    await ui.press("c"); expect(ui.spies.copy).toHaveBeenCalledWith(ui.url);
+    await ui.press("p"); expect(ui.spies.poll).toHaveBeenCalledWith(ui.held.id, expect.anything(), undefined, { prId: ui.pr.id });
+    await ui.press("f"); expect(ui.spies.fix).toHaveBeenCalledWith(ui.held.id, false, expect.anything(), { prId: ui.pr.id });
+    await ui.press("S"); expect(ui.text()).toContain("Squash #42 onto main and force-push?");
+  } finally { ui.cleanup(); }
+});

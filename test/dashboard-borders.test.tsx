@@ -85,10 +85,10 @@ for (const [columns, rows] of [[80, 24], [140, 40], [200, 50]] as const) {
     const ui = await mount(columns, rows);
     try {
       let layout: Layout = columns >= 140 ? "inbox" : "list";
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 5; i++) {
         const { text, colors, below, top } = ui.frame();
-        expect(colors).toEqual(expectedColors(layout, columns));
-        expect(below.replace(/\n/g, " ")).toContain("q quit");
+        expect(colors).toEqual(layout === "board" && columns >= 140 ? ["cyan", "dim"] : expectedColors(layout, columns));
+        expect(below.replace(/\s+/g, " ")).toContain("q quit");
         expect(below).not.toMatch(/[│╭╮╰╯]/);
         const header = text.findIndex(line => line.includes("Tack ·"));
         const shownLayout = layout === "split" && columns < 140 ? "list" : layout;
@@ -107,6 +107,7 @@ test("split shows the sessions pane cyan and the insights pane dim, with the ins
   const ui = await mount(160, 40);
   try {
     await ui.press("s");
+    await ui.press("s");
     const { text, colors } = ui.frame();
     expect(colors).toEqual(["cyan", "dim"]);
     expect(text[1]).toContain("Insights · 30d · all sessions");
@@ -120,7 +121,7 @@ test("split shows the sessions pane cyan and the insights pane dim, with the ins
 test("full-screen insights wraps the charts in one cyan border with the grid inside it", async () => {
   const ui = await mount(160, 50);
   try {
-    for (let i = 0; i < 3; i++) await ui.press("s");
+    for (let i = 0; i < 4; i++) await ui.press("s");
     const { text, colors, top } = ui.frame();
     expect(colors).toEqual(["cyan"]);
     expect(text[top]).toBe(`╭${"─".repeat(158)}╮`);
@@ -161,7 +162,7 @@ for (const [columns, rows] of [[80, 24], [200, 50]] as const) {
         expect(colors).toEqual(["cyan"]);
         expect(top).toBe(0);
         expect(text[0]).toBe(`╭${"─".repeat(columns - 2)}╮`);
-        expect(below.replace(/\n/g, " ")).toContain(hint);
+        expect(below.replace(/\s+/g, " ")).toContain(hint);
         expect(below).not.toMatch(/[│╭╮╰╯]/);
         for (const line of text.slice(1, text.findLastIndex(line => line.includes("╰")))) {
           expect(line[0]).toBe("│");

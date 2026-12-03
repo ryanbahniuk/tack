@@ -18,3 +18,8 @@ test("board tile heights fill the pane and retain space for each tile", () => {
     expect(heights.every(value => value >= 3)).toBe(true);
   }
 });
+
+test("board tile heights cap small content and assign remaining rows to sessions", () => {
+  expect(boardTileHeights(40, 1, 1)).toEqual([32, 4, 4]);
+  expect(boardTileHeights(40, 100, 100)).toEqual([14, 16, 10]);
+});

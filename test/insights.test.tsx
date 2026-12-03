@@ -439,6 +439,7 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
       await app.waitUntilRenderFlush();
     };
     await press("s");
+    await press("s");
     expect(frame).toContain("Insights");
     await press("s");
     expect(frame).toContain("list-only");
@@ -456,6 +457,7 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
     expect(frame).toContain("Insights");
     await press("s");
     expect(frame).toContain("inbox");
+    await press("s");
     await press("s");
     expect(frame).toContain("list-only");
     // Cross both the 1s list poll and 5s Insights poll: unchanged data must
