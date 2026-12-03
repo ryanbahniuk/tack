@@ -539,7 +539,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [showArchived, setShowArchived] = useState(false);
   const [rows, setRows] = useState<View[]>(() => snapshot(false));
   const [frame, setFrame] = useState(0);
-  const [inboxFocus, setInboxFocus] = useState(true);
+  const [inboxFocus, setInboxFocus] = useState(false);
   const [navKeys] = useState(() => tmuxPaneNavKeys());
   const pendingPrefix = useRef(0);
   const navInstalled = useRef(false);
@@ -551,7 +551,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     process.on("exit", cleanup); process.on("SIGINT", handlers.SIGINT); process.on("SIGTERM", handlers.SIGTERM);
     return () => { process.off("exit", cleanup); process.off("SIGINT", handlers.SIGINT); process.off("SIGTERM", handlers.SIGTERM); cleanup(); };
   }, [navKeys]);
-  useEffect(() => { if (navInstalled.current) setDashboardPaneMarker(inboxSplit); if (!inboxSplit) { setInboxFocus(true); pendingPrefix.current = 0; } }, [inboxSplit]);
+  useEffect(() => { if (navInstalled.current) setDashboardPaneMarker(inboxSplit); setInboxFocus(false); if (!inboxSplit) pendingPrefix.current = 0; }, [inboxSplit]);
   const [inboxId, setInboxId] = useState<string | null>(null);
   const [inboxTyping, setInboxTyping] = useState<"feedback" | "reply" | null>(null);
   const [inboxText, setInboxText] = useState("");
@@ -563,7 +563,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   useEffect(() => { if (layout !== "inbox") return; const timer = setInterval(() => setInboxClock(v => v + 1), 60000); return () => clearInterval(timer); }, [layout]);
   const pendingInbox = inboxItems(rows);
   const inboxSelected = pendingInbox.find(v => v.session.id === inboxId) ?? pendingInbox[0];
-  useEffect(() => { if (layout === "inbox" && inboxFocus && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSelected?.session.id]);
+  useEffect(() => { if (layout === "inbox" && (inboxFocus || !inboxSplit) && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSplit, inboxSelected?.session.id]);
   useEffect(() => {
     const session = inboxSelected?.session;
     if (layout !== "inbox" || !session || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
@@ -1370,7 +1370,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     }
     // Layout/range navigation is independent of the selected session.
     if (input === "s") {
-      setInboxFocus(true); return setLayout(nextLayout(layout));
+      setInboxFocus(false); return setLayout(nextLayout(layout));
     }
     if (input === "[" || input === "]") {
       return setRange(current => {

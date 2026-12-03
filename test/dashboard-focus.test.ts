@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dashboardFooterHint, paneNavInput, prefixToInk } from "../src/cli/dashboard-focus";
+import { dashboardFooterHint, KEY_HINT, paneNavInput, prefixToInk } from "../src/cli/dashboard-focus";
 import { parsePaneNavBindings, tmuxPaneNavKeys, installDashboardPaneNav, uninstallDashboardPaneNav } from "../src/session/tmux";
 import { readFileSync } from "node:fs";
 import type { spawnSync } from "node:child_process";
@@ -32,6 +32,9 @@ describe("dashboard focus", () => {
     expect(dashboardFooterHint("inbox", true, false, nav)).toContain("C-a h/l focus");
     expect(dashboardFooterHint("inbox", false, false, nav)).toContain("y/n plan");
     expect(dashboardFooterHint("inbox", false, false, nav)).not.toContain("focus");
+  });
+  test("sessions focus in the split inbox shows the session key hint", () => {
+    expect(dashboardFooterHint("inbox", true, false, nav)).toStartWith(KEY_HINT);
   });
   test("wraps and restores bindings only after the last marked pane exits", () => {
     const oldTmux = process.env.TMUX, oldPane = process.env.TMUX_PANE;
