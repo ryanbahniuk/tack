@@ -1,7 +1,8 @@
+import { boardFocusMove, boardTileHeights, orderBoardPrs, type BoardFocus } from "./board";
 import { Inbox, inboxItems, inboxDetail, nextLayout, type Layout } from "./inbox";
 import { answerSession, type SessionAnswer } from "../session/answer";
 import { tmuxCapturePane, tmuxPaneNavKeys, installDashboardPaneNav, setDashboardPaneMarker, uninstallDashboardPaneNav } from "../session/tmux";
-import { dashboardFooterHint, paneNavInput, prefixToInk } from "./dashboard-focus";
+import { dashboardFooterHint, boardFooterHint, PR_ACTIONS, paneNavInput, prefixToInk } from "./dashboard-focus";
 import { describeJiraCheckOutcome, jiraWatchFinished, jiraWatchPass, spawnJiraWatcher } from "../jirawatch/watch";
 import { isSessionOpen } from "../db";
 import { spawnSessionReadmer } from "../session/readme";
@@ -217,16 +218,6 @@ const README_DESTINATIONS: { kind: PublisherKind; key: string; label: string }[]
   ...({ "claude-artifact": { key: "a", label: "Claude Artifact" }, confluence: { key: "c", label: "Confluence (private page)" }, "google-doc": { key: "g", label: "Google Doc (unshared)" }, local: { key: "l", label: "Local file" } } as const)[kind],
 }));
 
-/** The `p` PR actions menu: hotkey, label, and whether it needs a single-PR target.
- * The auto-fix label is rendered from the target's current state instead. */
-const PR_ACTIONS = [
-  { key: "o", label: "Open in browser", single: false },
-  { key: "c", label: "Copy link", single: true },
-  { key: "p", label: "Poll now", single: false },
-  { key: "R", label: "Review with persona…", single: false },
-  { key: "f", label: "Toggle auto-fix", single: false },
-  { key: "s", label: "Squash & rebase onto base", single: true },
-] as const;
 type PrAction = (typeof PR_ACTIONS)[number]["key"];
 
 /** The `p` menu's state. `target` is "all" or a session PR id; the PR rows
@@ -506,13 +497,12 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       stdout.off("resize", resize);
     };
   }, [stdout]);
-  const [layout, setLayout] = useState<Layout>(() =>
-    (stdout.columns || 80) >= 140 ? "inbox" : "list",
-  );
+  const [layout, setLayout] = useState<Layout>("inbox");
   const effectiveLayout = layout === "split" && size.columns < 140 ? "list" : layout;
+  const boardWide = effectiveLayout === "board" && size.columns >= 140;
   const inboxSplit = effectiveLayout === "inbox" && size.columns >= 140;
-  const listWidth = effectiveLayout === "split" || inboxSplit ? Math.floor(size.columns * 0.55) : size.columns;
-  const insightWidth = effectiveLayout === "split" || inboxSplit ? size.columns - listWidth : size.columns;
+  const listWidth = effectiveLayout === "split" || inboxSplit || boardWide ? Math.floor(size.columns * 0.55) : size.columns;
+  const insightWidth = effectiveLayout === "split" || inboxSplit || boardWide ? size.columns - listWidth : size.columns;
   const insightInner = Math.max(1, insightWidth - 2);
   const [range, setRange] = useState<InsightRange>("30d");
   const [stats, setStats] = useState(() => readInsights(range, new Date(), insightChartWidth(insightInner)));
@@ -539,6 +529,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [rows, setRows] = useState<View[]>(() => snapshot(false));
   const [frame, setFrame] = useState(0);
   const [inboxFocus, setInboxFocus] = useState(false);
+  const [boardFocus, setBoardFocus] = useState<BoardFocus>("sessions");
+  const lastLeft = useRef<Exclude<BoardFocus, "inbox">>("sessions");
+  const [boardPrId, setBoardPrId] = useState<string | null>(null);
+  const boardPrIndex = useRef(0);
   const [navKeys] = useState(() => tmuxPaneNavKeys());
   const pendingPrefix = useRef(0);
   const navInstalled = useRef(false);
@@ -550,7 +544,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     process.on("exit", cleanup); process.on("SIGINT", handlers.SIGINT); process.on("SIGTERM", handlers.SIGTERM);
     return () => { process.off("exit", cleanup); process.off("SIGINT", handlers.SIGINT); process.off("SIGTERM", handlers.SIGTERM); cleanup(); };
   }, [navKeys]);
-  useEffect(() => { if (navInstalled.current) setDashboardPaneMarker(inboxSplit); setInboxFocus(false); if (!inboxSplit) pendingPrefix.current = 0; }, [inboxSplit]);
+  useEffect(() => { if (navInstalled.current) setDashboardPaneMarker(inboxSplit || effectiveLayout === "board"); setInboxFocus(false); if (!inboxSplit && effectiveLayout !== "board") pendingPrefix.current = 0; }, [inboxSplit, effectiveLayout]);
   const [inboxId, setInboxId] = useState<string | null>(null);
   const [inboxTyping, setInboxTyping] = useState<"feedback" | "reply" | null>(null);
   const [inboxText, setInboxText] = useState("");
@@ -560,14 +554,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [inboxExpandedId, setInboxExpandedId] = useState<string | null>(null);
   const [inboxCapture, setInboxCapture] = useState("");
   const [, setInboxClock] = useState(0);
-  useEffect(() => { if (layout !== "inbox") return; const timer = setInterval(() => setInboxClock(v => v + 1), 60000); return () => clearInterval(timer); }, [layout]);
+  useEffect(() => { if (layout !== "inbox" && layout !== "board") return; const timer = setInterval(() => setInboxClock(v => v + 1), 60000); return () => clearInterval(timer); }, [layout]);
   const pendingInbox = inboxItems(rows);
   const inboxSelected = pendingInbox.find(v => v.session.id === inboxId) ?? pendingInbox[0];
-  useEffect(() => { if (layout !== "inbox" || (inboxExpandedId && !pendingInbox.some(v => v.session.id === inboxExpandedId))) { setInboxExpandedId(null); setInboxScroll(0); } }, [layout, inboxExpandedId, rows]);
+  useEffect(() => { if ((layout !== "inbox" && layout !== "board") || (inboxExpandedId && !pendingInbox.some(v => v.session.id === inboxExpandedId))) { setInboxExpandedId(null); setInboxScroll(0); } }, [layout, inboxExpandedId, rows]);
   useEffect(() => { if (layout === "inbox" && (inboxFocus || !inboxSplit) && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSplit, inboxSelected?.session.id]);
   useEffect(() => {
     const session = inboxSelected?.session;
-    if (layout !== "inbox" || !session || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
+    if ((layout !== "inbox" && layout !== "board") || !session || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
     const capture = () => setInboxCapture(tmuxCapturePane(session.id, 15).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").slice(-15).join("\n"));
     capture(); const timer = setInterval(capture, 5000); return () => clearInterval(timer);
   }, [layout, inboxSelected?.session.id, inboxSelected?.session.awaiting_detail]);
@@ -623,8 +617,15 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     return () => clearInterval(timer);
   }, [animating]);
 
-  const cursor = Math.max(0, rows.findIndex((r) => r.session.id === cursorId));
-  const selected = rows[cursor] as View | undefined;
+  const tileRows = effectiveLayout === "board" && (boardFocus === "sessions" || boardFocus === "hold") ? rows.filter(v => (v.session.status === "on_hold") === (boardFocus === "hold")) : rows;
+  const cursor = Math.max(0, tileRows.findIndex((r) => r.session.id === cursorId));
+  const selected = tileRows[cursor] as View | undefined;
+  const boardPrs = orderBoardPrs(rows.flatMap(view => view.prs.map(pr => ({ view, pr }))), x => prHasConflicts(x.pr) || x.pr.ci_status === "failing" || (x.view.prWatch[x.pr.id]?.openFeedback ?? 0) > 0);
+  const foundPr = boardPrs.findIndex(x => x.pr.id === boardPrId);
+  const prCursor = foundPr >= 0 ? foundPr : Math.min(boardPrIndex.current, Math.max(0, boardPrs.length - 1));
+  boardPrIndex.current = prCursor;
+  const boardPr = boardPrs[prCursor];
+  useEffect(() => { if (effectiveLayout === "board" && (boardFocus === "sessions" || boardFocus === "hold") && selected && selected.session.id !== cursorId) setCursorId(selected.session.id); }, [effectiveLayout, boardFocus, selected?.session.id, cursorId]);
   const pickerView = rows.find((r) => r.session.id === pickerId);
 
   // Entries the tickets view shows: the full ticket history joined with live views
@@ -1342,14 +1343,24 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (!key.ctrl && !key.meta && input) setInboxText(t => t + input.replace(/[\r\n]/g, " "));
       return;
     }
-    if (inboxSplit) {
+    if (inboxSplit || effectiveLayout === "board") {
       const chord = paneNavInput(input, key, navKeys, pendingPrefix.current, Date.now());
       pendingPrefix.current = chord.pendingAt;
-      if (chord.focus) setInboxFocus(chord.focus === "right");
-      if (chord.consumed) return;
+      if (effectiveLayout === "board" && chord.focus) {
+        const next = boardFocusMove(boardFocus, chord.focus, boardWide, lastLeft.current);
+        if (next !== "inbox") lastLeft.current = next;
+        setBoardFocus(next);
+      } else if (chord.focus === "left" || chord.focus === "right") setInboxFocus(chord.focus === "right");
+      if (chord.consumed && (effectiveLayout === "board" || !chord.focus || chord.focus === "left" || chord.focus === "right")) return;
+    }
+    if (effectiveLayout === "board" && key.tab) {
+      const tiles: BoardFocus[] = boardWide ? ["sessions", "prs", "hold", "inbox"] : ["sessions", "prs", "hold"];
+      const next = tiles[(tiles.indexOf(boardFocus) + (key.shift ? tiles.length - 1 : 1)) % tiles.length]!;
+      if (next !== "inbox") lastLeft.current = next;
+      setBoardFocus(next); return;
     }
     if (layout === "inbox" && key.tab) { if (inboxSplit) setInboxFocus(v => !v); return; }
-    if (layout === "inbox" && (inboxFocus || !inboxSplit) && input !== "s" && input !== "q") {
+    if ((layout === "inbox" && (inboxFocus || !inboxSplit) || effectiveLayout === "board" && boardFocus === "inbox") && input !== "s" && input !== "q") {
       const session = inboxSelected?.session;
       if (input === "j" || key.downArrow || input === "k" || key.upArrow) {
         const index = Math.max(0, pendingInbox.findIndex(v => v.session.id === session?.id));
@@ -1368,6 +1379,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (/^[1-9]$/.test(input) && session.awaiting_reason === "permission") answer = { kind: "permission", option: Number(input) };
       if (/^[1-9]$/.test(input) && detail?.kind === "ask") answer = { kind: "ask", option: Number(input) };
       if (answer) { const result = answerSession(session.id, { reason: session.awaiting_reason!, awaitingAt: session.awaiting_input_at }, answer); setInboxStatus({ id: session.id, text: result.ok ? "sent" : result.reason, at: Date.now() }); }
+      return;
+    }
+    if (effectiveLayout === "board" && boardFocus === "prs" && input !== "s" && input !== "q") {
+      if (input === "j" || key.downArrow || input === "k" || key.upArrow) { const next = boardPrs[Math.max(0, Math.min(boardPrs.length - 1, prCursor + (input === "j" || key.downArrow ? 1 : -1)))]; if (next) setBoardPrId(next.pr.id); return; }
+      if (!boardPr) return;
+      if (input === "g") { setCursorId(boardPr.view.session.id); const next = boardPr.view.session.status === "on_hold" ? "hold" : "sessions"; lastLeft.current = next; setBoardFocus(next); return; }
+      if (key.return) { setPrPick({ sessionId: boardPr.view.session.id, step: "action", target: boardPr.pr.id, cursor: 0 }); return; }
+      if (["o", "c", "p", "R", "f", "S"].includes(input)) runPrAction(boardPr.view, boardPr.pr.id, (input === "S" ? "s" : input) as PrAction);
       return;
     }
     // Layout/range navigation is independent of the selected session.
@@ -1390,10 +1409,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     if (effectiveLayout === "insights") return;
     // List mode.
     if (key.downArrow || input === "j") {
-      const next = rows[Math.min(cursor + 1, rows.length - 1)];
+      const next = tileRows[Math.min(cursor + 1, tileRows.length - 1)];
       if (next) setCursorId(next.session.id);
     } else if (key.upArrow || input === "k") {
-      const prev = rows[Math.max(cursor - 1, 0)];
+      const prev = tileRows[Math.max(cursor - 1, 0)];
       if (prev) setCursorId(prev.session.id);
     } else if (input === "z") {
       setShowArchived((v) => !v);
@@ -1545,7 +1564,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const needsCount = rows.filter((v) => v.needsInput).length;
   const unreadCount = rows.filter((v) => v.unread).length;
 
-  const footer = [confirmText ?? dashboardFooterHint(layout, inboxSplit, inboxFocus, navKeys)];
+  const footer = [confirmText ?? (effectiveLayout === "board" ? boardFooterHint(boardFocus, boardWide, navKeys, Boolean(boardPr?.pr.pr_fix_enabled)) : dashboardFooterHint(layout, inboxSplit, inboxFocus, navKeys))];
   const split = effectiveLayout === "split" || inboxSplit;
   const sessionsPane = effectiveLayout === "list" || split;
   const headerParts = [
@@ -1580,6 +1599,50 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     if (offset + counts[i]! <= window.start) continue;
     const lines = i === cursor ? cursorLines : sessionRowLines(rows[i]!, false, frame, config, contentWidth, sessionStatus.get(rows[i]!.session.id));
     visibleLines.push(...lines.slice(Math.max(0, window.start - offset), window.end - offset));
+  }
+
+  if (effectiveLayout === "board") {
+    const sessions = rows.filter(v => v.session.status !== "on_hold");
+    const hold = rows.filter(v => v.session.status === "on_hold");
+    const height = Math.max(9, dashboardBodyHeight(size.rows, size.columns, footer));
+    const heights = boardTileHeights(height, boardPrs.length + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), hold.length);
+    const renderSessions = (items: View[], tile: "sessions" | "hold", available: number) => {
+      const index = Math.max(0, items.findIndex(v => v.session.id === cursorId));
+      const active = boardFocus === tile ? items[index] : undefined;
+      const expanded = active ? sessionRowLines(active, true, frame, config, contentWidth, sessionStatus.get(active.session.id)) : [];
+      const counts = items.map((_, i) => active && i === index ? expanded.length : 1);
+      const window = windowSessionLines(counts, index, Math.max(0, available));
+      const lines: React.ReactElement<React.ComponentProps<typeof Text>>[] = [];
+      for (let i = 0, offset = 0; i < items.length && offset < window.end; offset += counts[i]!, i++) {
+        if (offset + counts[i]! <= window.start) continue;
+        const row = active && i === index ? expanded : sessionRowLines(items[i]!, false, frame, config, contentWidth, sessionStatus.get(items[i]!.session.id));
+        lines.push(...row.slice(Math.max(0, window.start - offset), window.end - offset));
+      }
+      return <>{window.above > 0 && <Text dimColor>↑ {window.above} more</Text>}{lines.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}{window.below > 0 && <Text dimColor>↓ {window.below} more</Text>}</>;
+    };
+    const prCounts = boardPrs.map((x, i) => i === prCursor && sessionStatus.has(x.view.session.id) ? 2 : 1);
+    const prWindow = windowSessionLines(prCounts, prCursor, heights[1] - 3);
+    let prOffset = 0;
+    const prLines = boardPrs.flatMap((entry, i) => {
+      const offset = prOffset; prOffset += prCounts[i]!;
+      if (offset >= prWindow.end || prOffset <= prWindow.start) return [];
+      const { pr, view } = entry, state = prStateDisplay(pr.state), ci = prCiDisplay(pr.ci_status), review = prReviewDisplay(pr.review_status), watch = view.prWatch[pr.id];
+      const status = sessionStatus.get(view.session.id);
+      const lines = [<Text key={pr.id} wrap="truncate" color={i === prCursor ? "cyan" : undefined}>{i === prCursor ? "› " : "  "}#{pr.number ?? "?"} {pr.title ?? ""} · {pr.project_name ?? "?"} · {view.session.id} <Text color={state.color}>{state.glyph} {state.label}</Text>{ci && <Text color={ci.color}> CI {ci.glyph} {ci.label}</Text>}{review && <Text color={review.color}> {review.glyph} {review.label}</Text>}{prHasConflicts(pr) && <Text color="red"> ⚠ conflicts</Text>}{watch && watch.openFeedback > 0 && <Text color="yellow"> {watch.openFeedback} comments</Text>}{watch?.fixing && <Text color="cyan"> fixing…</Text>}{!pr.pr_fix_enabled && <Text color="yellow"> pr-fix off</Text>}{watch?.dependency && <Text color="yellow"> ⏳ {watch.dependency} release</Text>}</Text>];
+      if (i === prCursor && status) lines.push(<StatusLine key={`${pr.id}-status`} status={status} frame={frame} />);
+      return lines.slice(Math.max(0, prWindow.start - offset), prWindow.end - offset);
+    });
+    return <Box flexDirection="column" maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
+      <Box flexDirection="row" height={height} flexShrink={0}>
+        <Box flexDirection="column" width={listWidth}>
+          <Pane focused={boardFocus === "sessions"} height={heights[0]}>{header}{globalLine}<Text bold>Sessions</Text>{sessions.length ? renderSessions(sessions, "sessions", heights[0] - 3 - Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) - statusRows) : <Text dimColor>No sessions.</Text>}</Pane>
+          <Pane focused={boardFocus === "prs"} height={heights[1]}><Text bold>Open PRs</Text>{boardPrs.length === 0 && <Text dimColor>No open PRs.</Text>}{prWindow.above > 0 && <Text dimColor>↑ {prWindow.above} more</Text>}{prLines}{prWindow.below > 0 && <Text dimColor>↓ {prWindow.below} more</Text>}</Pane>
+          <Pane focused={boardFocus === "hold"} height={heights[2]}><Text bold>On hold</Text>{hold.length ? renderSessions(hold, "hold", heights[2] - 3) : <Text dimColor>No sessions on hold.</Text>}</Pane>
+        </Box>
+        {boardWide && <Pane focused={boardFocus === "inbox"} width={insightWidth} height={height}><Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={height - 2} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} /></Pane>}
+      </Box>
+      <Box marginTop={1} flexDirection="column" flexShrink={0}>{footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirmText ? "yellow" : undefined} dimColor={!confirmText}>{line}</Text>)}</Box>
+    </Box>;
   }
 
   return (

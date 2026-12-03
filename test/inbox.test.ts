@@ -39,7 +39,7 @@ test("inbox orders pending non-archived sessions", () => {
 });
 
 test("layouts cycle from inbox through split, list and insights back to inbox", () => {
-  expect([nextLayout("inbox"), nextLayout("split"), nextLayout("list"), nextLayout("insights")]).toEqual(["split", "list", "insights", "inbox"]);
+  expect([nextLayout("inbox"), nextLayout("board"), nextLayout("split"), nextLayout("list"), nextLayout("insights")]).toEqual(["board", "split", "list", "insights", "inbox"]);
 });
 
 test("inbox skips on-hold sessions until they are unheld while still awaiting input", () => {
