@@ -2,7 +2,7 @@ import type { Layout } from "./inbox";
 import type { PaneNavKeys } from "../session/tmux";
 
 export const KEY_HINT = "s layout · [/] range · j/k move · enter/o open · v agents/output · T shell · S session actions · p PR actions · t ticket actions · c new · O ops · h hold/unhold · a archive/unarchive · d delete · C config · z archived · q quit";
-const INBOX_HINT = "s layout · j/k move · y/n plan · 1–9 answer · r reply · o/enter open · q quit";
+const INBOX_HINT = "s layout · j/k move · y/n plan · 1–9 answer · r reply · space expand/collapse · o/enter open · q quit";
 
 export function prefixToInk(prefix: string): { input: string; ctrl: boolean; byte: string } | null {
   const match = /^C-([a-z])$/i.exec(prefix);

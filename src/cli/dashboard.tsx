@@ -558,11 +558,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [inboxStatus, setInboxStatus] = useState<{ id: string; text: string; at: number } | null>(null);
   useEffect(() => { if (!inboxStatus || inboxStatus.text !== "sent") return; const timer = setTimeout(() => setInboxStatus(v => v ? { ...v } : v), 3000); return () => clearTimeout(timer); }, [inboxStatus?.at]);
   const [inboxScroll, setInboxScroll] = useState(0);
+  const [inboxExpandedId, setInboxExpandedId] = useState<string | null>(null);
   const [inboxCapture, setInboxCapture] = useState("");
   const [, setInboxClock] = useState(0);
   useEffect(() => { if (layout !== "inbox") return; const timer = setInterval(() => setInboxClock(v => v + 1), 60000); return () => clearInterval(timer); }, [layout]);
   const pendingInbox = inboxItems(rows);
   const inboxSelected = pendingInbox.find(v => v.session.id === inboxId) ?? pendingInbox[0];
+  useEffect(() => { if (layout !== "inbox" || (inboxExpandedId && !pendingInbox.some(v => v.session.id === inboxExpandedId))) { setInboxExpandedId(null); setInboxScroll(0); } }, [layout, inboxExpandedId, rows]);
   useEffect(() => { if (layout === "inbox" && (inboxFocus || !inboxSplit) && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSplit, inboxSelected?.session.id]);
   useEffect(() => {
     const session = inboxSelected?.session;
@@ -1353,11 +1355,12 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (input === "j" || key.downArrow || input === "k" || key.upArrow) {
         const index = Math.max(0, pendingInbox.findIndex(v => v.session.id === session?.id));
         const next = pendingInbox[Math.max(0, Math.min(pendingInbox.length - 1, index + (input === "j" || key.downArrow ? 1 : -1)))];
-        if (next) { setInboxId(next.session.id); setCursorId(next.session.id); setInboxScroll(0); } return;
+        if (next) { setInboxId(next.session.id); setCursorId(next.session.id); setInboxScroll(0); setInboxExpandedId(null); } return;
       }
       if (!session?.awaiting_input_at) return;
       if (input === "o" || key.return) { onLaunch({ kind: "resume", id: session.id }); exit(); return; }
-      if (key.ctrl && (input === "d" || input === "u")) { setInboxScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
+      if (input === " ") { setInboxExpandedId(v => v === session.id ? null : session.id); setInboxScroll(0); return; }
+      if (key.ctrl && (input === "d" || input === "u")) { if (inboxExpandedId === session.id) setInboxScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
       const detail = inboxDetail(session);
       if (input === "n" && session.awaiting_reason === "plan") { setInboxTyping("feedback"); return; }
       if (input === "r" && detail?.kind === "text") { setInboxTyping("reply"); return; }
@@ -1599,7 +1602,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           <Box width={1} height={paneHeight} marginX={1} flexShrink={0} borderStyle="single" borderLeft borderRight={false} borderTop={false} borderBottom={false} borderDimColor />
         )}
         {effectiveLayout === "inbox" && <Box width={insightWidth} height={paneHeight} borderStyle={inboxSplit ? "round" : undefined} borderColor={inboxSplit && inboxFocus ? "cyan" : undefined} borderDimColor={inboxSplit && !inboxFocus}>
-          <Inbox items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightWidth - (inboxSplit ? 2 : 0)} height={Math.max(0, paneHeight - (inboxSplit ? 2 : 0))} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />
+          <Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightWidth - (inboxSplit ? 2 : 0)} height={Math.max(0, paneHeight - (inboxSplit ? 2 : 0))} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />
         </Box>}
         {(effectiveLayout === "split" || effectiveLayout === "insights") && (
           <Insights stats={stats} width={insightWidth} rows={size.rows} height={paneHeight} full={effectiveLayout === "insights"} />

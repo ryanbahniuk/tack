@@ -18,15 +18,16 @@ export function inboxReasonLabel(reason: string | null): string {
   return reason ? REASON_LABELS[reason] ?? reason : "input";
 }
 
-export function inboxHint(reason: string | null, detail: AwaitingDetail | null): string {
-  if (reason === "plan" || detail?.kind === "plan") return "y approve · n feedback · ctrl-d/u scroll · o open";
-  if (detail?.kind === "text") return "r reply · o open";
+export function inboxHint(reason: string | null, detail: AwaitingDetail | null, expanded = false): string {
+  const toggle = `space ${expanded ? "collapse" : "expand"}`;
+  if (reason === "plan" || detail?.kind === "plan") return `y approve · n feedback · ${expanded ? "ctrl-d/u scroll · " : ""}${toggle} · o open`;
+  if (detail?.kind === "text") return `r reply · ${toggle} · o open`;
   if (detail?.kind === "ask") {
     const only = detail.questions.length === 1 ? detail.questions[0]! : null;
-    return only && !only.multiSelect && only.options.length > 0 ? `1–${Math.min(9, only.options.length)} answer · o open` : "o open to answer";
+    return only && !only.multiSelect && only.options.length > 0 ? `1–${Math.min(9, only.options.length)} answer · ${toggle} · o open` : `${toggle} · o open to answer`;
   }
-  if (reason === "permission" || detail?.kind === "permission") return "1–3 choose · o open";
-  return "o open";
+  if (reason === "permission" || detail?.kind === "permission") return `1–3 choose · ${toggle} · o open`;
+  return `${toggle} · o open`;
 }
 
 export function wrapText(text: string, columns: number): string[] {
@@ -67,24 +68,62 @@ export function inboxBody(detail: AwaitingDetail | null, capture: string, column
   return lines.slice(0, budget);
 }
 
-export function Inbox({ items, selectedId, width, height, capture, scroll, status, typing }: { items: SessionRow[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null }) {
-  const bodyRows = height - items.length - 1 - (status ? 1 : 0) - (typing !== null ? 1 : 0);
+export function inboxPreview(detail: AwaitingDetail | null, capture: string, columns: number): string[] {
+  if (!detail && !capture) return [];
+  return inboxBody(detail, capture, columns, 5, 0);
+}
+
+export function inboxItemRows(preview: string[], selected: boolean, status: string, typing: string | null): number {
+  return 1 + preview.length + (selected ? 1 + (status ? 1 : 0) + (typing !== null ? 1 : 0) : 0);
+}
+
+export function inboxWindowStart(rowCounts: number[], selectedIndex: number, height: number): number {
+  if (selectedIndex < 0) return 0;
+  for (let start = 0; start <= selectedIndex; start++) {
+    const rows = rowCounts.slice(start, selectedIndex + 1).reduce((a, b) => a + b, 0);
+    if (rows + (start > 0 ? 1 : 0) + (selectedIndex < rowCounts.length - 1 ? 1 : 0) <= height) return start;
+  }
+  return selectedIndex;
+}
+
+export function Inbox({ items, selectedId, width, height, capture, scroll, status, typing, expanded = false }: { items: SessionRow[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null; expanded?: boolean }) {
+  const selectedIndex = items.findIndex(session => session.id === selectedId);
+  const details = items.map(inboxDetail);
+  const previews = items.map((_, i) => expanded && i !== selectedIndex ? [] : inboxPreview(details[i]!, i === selectedIndex ? capture : "", width));
+  const counts = previews.map((preview, i) => inboxItemRows(preview, i === selectedIndex, status, typing));
+  if (expanded && selectedIndex >= 0) counts[selectedIndex] = inboxItemRows([], true, status, typing) + 1;
+  const start = inboxWindowStart(counts, selectedIndex, height);
+  let end = start;
+  let used = start > 0 ? 1 : 0;
+  while (end < items.length) {
+    const reserve = end < items.length - 1 ? 1 : 0;
+    if (used + counts[end]! + reserve > height && end > selectedIndex) break;
+    if (used + counts[end]! + reserve > height && end < selectedIndex) break;
+    used += counts[end]!;
+    end++;
+  }
+  const markers = (start > 0 ? 1 : 0) + (end < items.length ? 1 : 0);
+  const bodyRows = Math.max(1, height - markers - (end - start) - 1 - (status ? 1 : 0) - (typing !== null ? 1 : 0));
   return <Box width={width} height={height} flexDirection="column" overflowY="hidden">
     {items.length === 0 && <Text dimColor>No prompts awaiting input.</Text>}
-    {items.map(session => {
-      const selected = session.id === selectedId;
-      const detail = selected ? inboxDetail(session) : null;
+    {start > 0 && <Text dimColor>↑ {start} more</Text>}
+    {items.slice(start, end).map((session, offset) => {
+      const i = start + offset;
+      const selected = i === selectedIndex;
+      const detail = details[i]!;
       const age = Math.max(0, Math.floor((Date.now() - Date.parse(session.awaiting_input_at!)) / 60000));
       const header = `${selected ? "›" : " "} ${inboxReasonLabel(session.awaiting_reason)} · ${age}m · ${session.id}${session.title ? ` ${session.title}` : ""}`;
+      const lines = selected && expanded ? inboxBody(detail, capture, width, bodyRows, scroll) : previews[i]!;
       return <Box key={session.id} flexDirection="column">
         <Text color={selected ? "cyan" : undefined} wrap="truncate">{header}</Text>
+        {lines.map((line, j) => <Text key={j} wrap="truncate">{BODY_INDENT}{line}</Text>)}
         {selected && <>
-          {inboxBody(detail, capture, width, bodyRows, scroll).map((line, i) => <Text key={i} wrap="truncate">{BODY_INDENT}{line}</Text>)}
-          <Text dimColor wrap="truncate">{BODY_INDENT}{inboxHint(session.awaiting_reason, detail)}</Text>
+          <Text dimColor wrap="truncate">{BODY_INDENT}{inboxHint(session.awaiting_reason, detail, expanded)}</Text>
           {status && <Text color="yellow" wrap="truncate">{status}</Text>}
           {typing !== null && <Text wrap="truncate-start">{typing}▏</Text>}
         </>}
       </Box>;
     })}
+    {end < items.length && <Text dimColor>↓ {items.length - end} more</Text>}
   </Box>;
 }
