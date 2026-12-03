@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { parseAwaitingDetail } from "../src/session/inbox";
 import { launchOps } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
 import { bootSession, unbootSession, bootStatus } from "../src/boot";
@@ -49,7 +50,7 @@ import {
 } from "../src/db";
 import { endsWithQuestion, finalAssistantText } from "../src/cli/question";
 import { readArtifact } from "../src/artifacts/store";
-import { sessionAgentsRunning, sessionLive, sessionNeedsInput } from "../src/cli/liveness";
+import { sessionAgentsRunning, sessionLive, sessionNeedsInput, sessionUnread } from "../src/cli/liveness";
 import { executeAgent } from "../src/agent/execute";
 import { runAgentToCompletion, spawnSupervisorRunner } from "../src/agent/detached";
 import { checkModelOffered } from "../src/runtimes/availability";
@@ -1020,11 +1021,8 @@ const sessionsList = defineCommand({
     const rows = listSessions(Boolean(args.all));
     if (rows.length === 0) return console.log(pc.dim("No sessions yet."));
     for (const s of rows) {
-      // Flag sessions waiting on the human — a plan to approve, or unread completed
-      // agent work. Any session can be rejoined (`tack session resume`), so we no
-      // longer surface an "attachable" tag; this is the state that actually needs you.
-      const needsInput = sessionNeedsInput(s, listAgents(s.id));
-      const tag = needsInput ? `  ${pc.yellow("◆ needs input")}` : "";
+      const needsInput = sessionNeedsInput(s);
+      const tag = needsInput ? `  ${pc.yellow("◆ needs input")}` : sessionUnread(s, listAgents(s.id)) ? `  ${pc.blue("✦ unread")}` : "";
       console.log(`${pc.bold(s.id)}  ${pc.dim(s.status)}  ${usd(sessionTotalCost(s.id).total)}${tag}  ${s.title ? pc.dim(s.title) : ""}`);
     }
   },
@@ -1388,7 +1386,7 @@ const sessionShow = defineCommand({
     const cost = sessionTotalCost(id);
 
     const live = sessionLive(s) ? pc.green("● live") : sessionAgentsRunning(agents) ? pc.green("● agents running") : pc.gray("○ idle");
-    const needs = sessionNeedsInput(s, agents) ? `  ${pc.yellow("◆ needs input")}` : "";
+    const needs = sessionNeedsInput(s) ? `  ${pc.yellow("◆ needs input")}` : sessionUnread(s, agents) ? `  ${pc.blue("✦ unread")}` : "";
     console.log(`${pc.bold(s.id)}  ${live}  ${pc.dim(s.status)}${needs}`);
     if (s.title) console.log(`  ${s.title}`);
     if (s.readme_url) console.log(`  README: ${s.readme_url}`);
@@ -2034,7 +2032,7 @@ if (hidden === "__mcp") {
     if (sessionId && input?.hook_event_name === "Stop") {
       clearPermissionPrompt(sessionId);
       const text = finalAssistantText(input);
-      if (text && endsWithQuestion(text)) setSessionAwaitingInputIfFree(sessionId, "question");
+      if (text && endsWithQuestion(text)) setSessionAwaitingInputIfFree(sessionId, "question", { kind: "text", message: text.slice(0, 20000) });
     }
   } catch { /* best-effort hook */ }
   process.exit(0);
@@ -2046,12 +2044,13 @@ if (hidden === "__mcp") {
   // Prints nothing so it can't affect the tool's permission decision.
   try {
     const [, , , sessionId, reason, flag] = process.argv;
+    const raw = flag === "--clear" ? "" : await Bun.stdin.text().catch(() => "");
     if (sessionId && reason === PERMISSION_REASON) {
       if (flag === "--clear") clearPermissionPrompt(sessionId);
-      else markPermissionPrompt(sessionId);
+      else markPermissionPrompt(sessionId, parseAwaitingDetail(raw, "permission"));
     } else if (sessionId && reason) {
       if (flag === "--clear") clearSessionAwaitingInputFor(sessionId, reason);
-      else setSessionAwaitingInputIfFree(sessionId, reason);
+      else setSessionAwaitingInputIfFree(sessionId, reason, parseAwaitingDetail(raw, "ask"));
     }
   } catch { /* best-effort hook; never block the question */ }
   process.exit(0);
@@ -2067,7 +2066,12 @@ if (hidden === "__mcp") {
 } else if (hidden === "__await-plan") {
   // Mark the session awaiting the human's elicitation decision, without a prompt.
   const [, , , sessionId] = process.argv;
-  setSessionAwaitingInput(sessionId!, "plan");
+  try {
+    const raw = await Bun.stdin.text();
+    if (sessionId) setSessionAwaitingInput(sessionId, "plan", parseAwaitingDetail(raw, "plan"));
+  } catch {
+    try { if (sessionId) setSessionAwaitingInput(sessionId, "plan"); } catch {}
+  }
 } else {
   if (process.argv.length === 2 && process.env.TACK_RETURN_TO === "dashboard") {
     let detail = "";

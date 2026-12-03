@@ -1,0 +1,40 @@
+import { expect, test } from "bun:test";
+import { parseAwaitingDetail } from "../src/session/inbox";
+import { inboxItems, nextLayout } from "../src/cli/inbox";
+import { createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan } from "../src/db";
+
+test("hook details reject malformed input and preserve valid prompt shapes", () => {
+  expect(parseAwaitingDetail("{", "ask")).toBeNull();
+  expect(parseAwaitingDetail('{}', "plan")).toBeNull();
+  expect(parseAwaitingDetail(JSON.stringify({ tool_input: { summary: "a".repeat(21000) } }), "plan")).toEqual({ kind: "plan", summary: "a".repeat(20000) });
+  expect(parseAwaitingDetail(JSON.stringify({ message: "allow?" }), "permission")).toEqual({ kind: "permission", message: "allow?" });
+  expect(parseAwaitingDetail(JSON.stringify({ tool_input: { questions: [{ question: "Which?", options: [{ label: "one" }] }] } }), "ask")).toMatchObject({ kind: "ask", questions: [{ question: "Which?" }] });
+});
+
+test("awaiting detail follows the flag and cannot overwrite a different reason", () => {
+  const { id } = createSession({});
+  try {
+    setSessionAwaitingInput(id, "plan", { kind: "plan", summary: "plan" });
+    setSessionAwaitingInputIfFree(id, "question", { kind: "text", message: "question" });
+    expect(JSON.parse(getSession(id)!.awaiting_detail!)).toEqual({ kind: "plan", summary: "plan" });
+    clearSessionAwaitingInputFor(id, "question");
+    expect(getSession(id)!.awaiting_detail).not.toBeNull();
+    clearSessionAwaitingInput(id);
+    expect(getSession(id)!.awaiting_detail).toBeNull();
+    setSessionAwaitingInputIfFree(id, "question", { kind: "text", message: "question" });
+    clearSessionAwaitingInputFor(id, "question");
+    expect(getSession(id)!.awaiting_detail).toBeNull();
+    setSessionAwaitingInput(id, "plan", { kind: "plan", summary: "plan" });
+    approveSessionPlan(id);
+    expect(getSession(id)!.awaiting_detail).toBeNull();
+  } finally { deleteSession(id); }
+});
+
+test("inbox orders pending non-archived sessions and cycles layouts", () => {
+  const a = createSession({}); const b = createSession({});
+  try {
+    const rows = [{ session: { ...a, awaiting_input_at: "2026-02-01" } }, { session: { ...b, awaiting_input_at: "2026-01-01" } }, { session: { ...a, status: "archived" as const, awaiting_input_at: "2025-01-01" } }, { session: a }];
+    expect(inboxItems(rows).map(v => v.session.id)).toEqual([b.id, a.id]);
+    expect([nextLayout("split"), nextLayout("inbox"), nextLayout("list"), nextLayout("insights")]).toEqual(["inbox", "list", "insights", "split"]);
+  } finally { deleteSession(a.id); deleteSession(b.id); }
+});

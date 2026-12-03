@@ -8,7 +8,7 @@ import { ConfigChangeSchema } from '../config/mutate';
 import { join } from 'node:path';
 import { loadConfig, modelForRole } from '../config/load';
 import { agentCostBySession, countOpenPrFeedbackByPr, getAgent, getSession, latestSharedContext, listAgentsBySession, listPendingAmendmentsBySession, listPrDependencies, listSessionJiraTicketsBySession, listSessionPrsBySession, listSessions } from '../db';
-import { sessionLive, sessionWorking, sessionNeedsInput } from '../cli/liveness';
+import { sessionLive, sessionWorking, sessionNeedsInput, sessionUnread } from '../cli/liveness';
 import { agentArtifactPath, readArtifact } from '../artifacts/store';
 import { claudeReportTranscriptPath, extractReportTranscript, readReportFile, reportExcerpt } from '../session/bug-report';
 import { tmuxCapturePane } from '../session/tmux';
@@ -34,7 +34,7 @@ function views(includeArchived = false) {
   return sessions.map(s => {
     const aa = agents.get(s.id) ?? [], pp = prs.get(s.id) ?? [];
     const counts = (values: string[]) => values.reduce<Record<string, number>>((a, v) => { a[v] = (a[v] ?? 0) + 1; return a; }, {});
-    const base = { id: s.id, title: s.title, status: s.status, created_at: s.created_at, updated_at: s.updated_at, live: sessionLive(s), working: sessionWorking(s), needsInput: sessionNeedsInput(s, aa), awaiting_reason: s.awaiting_reason, cost: (s.cost ?? 0) + (costs.get(s.id) ?? 0), agentCounts: counts(aa.map(a => a.status)), prCounts: counts(pp.map(p => p.state ?? 'unknown')), jiraKeys: (tickets.get(s.id) ?? []).map(t => t.key) };
+    const base = { id: s.id, title: s.title, status: s.status, created_at: s.created_at, updated_at: s.updated_at, live: sessionLive(s), working: sessionWorking(s), needsInput: sessionNeedsInput(s), unread: sessionUnread(s, aa), awaiting_reason: s.awaiting_reason, cost: (s.cost ?? 0) + (costs.get(s.id) ?? 0), agentCounts: counts(aa.map(a => a.status)), prCounts: counts(pp.map(p => p.state ?? 'unknown')), jiraKeys: (tickets.get(s.id) ?? []).map(t => t.key) };
     return { session: s, base, agents: aa, prs: pp.map(p => ({ ...p, watch: { openFeedback: feedback.get(p.id) ?? 0, fixing: aa.some(a => a.kind === 'pr_fix' && a.session_pr_id === p.id && (a.status === 'pending' || a.status === 'running' || (a.status === 'done' && !a.post_fixed_at))), dependency: listPrDependencies(s.id).find(d => d.downstream_pr_id === p.id && ['waiting_merge', 'waiting_release', 'bump_queued'].includes(d.status))?.package } })), tickets: tickets.get(s.id) ?? [], amendments: amendments.get(s.id) ?? [] };
   });
 }

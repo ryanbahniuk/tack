@@ -434,6 +434,10 @@ const migrations: Migration[] = [
     { table: "session_jira_tickets", column: "check_ref", type: "TEXT" },
     { table: "session_jira_tickets", column: "check_marker", type: "TEXT" },
   ] },
+  { version: 28, name: "session_awaiting_detail", sql: ``, addColumns: [
+    { table: "sessions", column: "awaiting_detail", type: "TEXT" },
+    { table: "sessions", column: "plan_feedback", type: "TEXT" },
+  ] },
 ];
 
 /** Applies any pending migrations in a single transaction. */

@@ -200,7 +200,7 @@ describe("permission dialogs", () => {
   test("a permission_prompt notification makes the session need input", () => {
     const session = createSession({});
     pending(session.id);
-    expect(sessionNeedsInput(getSession(session.id)!, [])).toBe(true);
+    expect(sessionNeedsInput(getSession(session.id)!)).toBe(true);
   });
 
   test("a permission prompt never overwrites a pending plan, and its clear leaves the plan", () => {
@@ -217,7 +217,7 @@ describe("permission dialogs", () => {
     pending(session.id);
     hook(permissionResolvedHookArgs(session.id));
     cleared(session.id);
-    expect(sessionNeedsInput(getSession(session.id)!, [])).toBe(false);
+    expect(sessionNeedsInput(getSession(session.id)!)).toBe(false);
   });
 
   test("answering No then typing a prompt clears it", () => {

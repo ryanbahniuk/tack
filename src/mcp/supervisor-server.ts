@@ -19,6 +19,7 @@ import {
   agentTouches,
   approveSessionPlan,
   clearSessionAwaitingInput,
+  clearSessionPlanFeedback,
   getAgent,
   latestSharedContext,
   listAgents,
@@ -197,13 +198,32 @@ export async function requestPlanApproval(
     if (clearAwaiting) clearSessionAwaitingInput(sessionId);
     return result;
   };
+  const revise = (feedback: string) => ({ approved: false, keepPlanning: true, feedback, note: "Human wants to keep planning. Revise the plan (and shared contract if needed) per the feedback, then call request_plan_approval again." });
+  const elicit = async (params: Parameters<typeof client.elicitInput>[0]) => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const external = new Promise<{ external: "approved" | "feedback"; feedback?: string }>((resolve) => {
+      const check = () => {
+        const row = getSession(sessionId);
+        if (row?.plan_approved_at) { resolve({ external: "approved" }); controller.abort(); }
+        else if (row?.plan_feedback != null) { clearSessionPlanFeedback(sessionId); resolve({ external: "feedback", feedback: row.plan_feedback }); controller.abort(); }
+      };
+      timer = setInterval(check, 1000);
+      check();
+    });
+    try {
+      return await Promise.race([external, client.elicitInput(params, { timeout: PLAN_ELICITATION_TIMEOUT_MS, signal: controller.signal })]);
+    } finally { clearInterval(timer); }
+  };
   let decision: Awaited<ReturnType<typeof client.elicitInput>>;
   try {
     if (!client.getClientCapabilities()?.elicitation) return nonApproval(unavailable, false);
-    decision = await client.elicitInput({
+    const first = await elicit({
       message: planApprovalMessage(summary),
       requestedSchema: { type: "object", properties: {} },
-    }, { timeout: PLAN_ELICITATION_TIMEOUT_MS });
+    });
+    if ("external" in first) return first.external === "approved" ? approved : nonApproval(revise(typeof first.feedback === "string" ? first.feedback : ""), true);
+    decision = first;
   } catch {
     return nonApproval(unavailable, false);
   }
@@ -222,7 +242,7 @@ export async function requestPlanApproval(
   if (getSession(sessionId)?.plan_approved_at) return approved;
   let feedback = "";
   try {
-    const result = await client.elicitInput({
+    const result = await elicit({
       message: "What would you change in the plan?",
       requestedSchema: {
         type: "object",
@@ -231,7 +251,8 @@ export async function requestPlanApproval(
         },
         required: ["feedback"],
       },
-    }, { timeout: PLAN_ELICITATION_TIMEOUT_MS });
+    });
+    if ("external" in result) return result.external === "approved" ? approved : nonApproval(revise(typeof result.feedback === "string" ? result.feedback : ""), true);
     if (result.action === "accept" && typeof result.content?.feedback === "string") {
       feedback = result.content.feedback.trim();
     }

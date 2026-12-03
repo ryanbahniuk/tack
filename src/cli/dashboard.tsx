@@ -1,3 +1,6 @@
+import { Inbox, inboxItems, inboxDetail, nextLayout, type Layout } from "./inbox";
+import { answerSession, type SessionAnswer } from "../session/answer";
+import { tmuxCapturePane } from "../session/tmux";
 import { describeJiraCheckOutcome, jiraWatchFinished, jiraWatchPass, spawnJiraWatcher } from "../jirawatch/watch";
 import { isSessionOpen } from "../db";
 import { spawnSessionReadmer } from "../session/readme";
@@ -37,7 +40,7 @@ import {
   type SessionPrRow,
   type SessionRow,
 } from "../db";
-import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionWorking } from "./liveness";
+import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking } from "./liveness";
 import { refreshAllStaleSessions, staleSessionIds } from "../session/refresh";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../session/restart";
 import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
@@ -77,6 +80,7 @@ interface View {
   working: boolean;
   stale: boolean;
   needsInput: boolean;
+  unread: boolean;
   /** Pending amendment proposals awaiting the human's adjudication. */
   amendments: AmendmentRow[];
   /** PR-watch state per session PR id: comments Tack hasn't finished with yet, and
@@ -88,7 +92,7 @@ interface View {
  * the state that actually needs you is never scrolled off. Equal weights keep the
  * `listSessions` order (created_at DESC), which `Array.prototype.sort` preserves. */
 function rank(v: View): number {
-  return (v.needsInput ? 2 : 0) + (v.active ? 1 : 0);
+  return (v.needsInput ? 4 : 0) + (v.unread ? 2 : 0) + (v.active ? 1 : 0);
 }
 
 /** One read per table for every listed session (not N+1 per session), and one
@@ -122,9 +126,8 @@ function snapshot(showArchived: boolean): View[] {
         active: sessionActive(session, agents),
         working: sessionWorking(session),
         stale: stale.has(session.id),
-        // Waiting on the human: a plan to approve, or unread completed agent work
-        // once nothing is still in flight.
-        needsInput: sessionNeedsInput(session, agents),
+        needsInput: sessionNeedsInput(session),
+        unread: sessionUnread(session, agents),
         amendments: amendmentsBy.get(session.id) ?? [],
         prWatch: Object.fromEntries(
           prs.map((pr) => [
@@ -158,7 +161,7 @@ function signature(views: View[]): string {
   return views
     .map(
       (v) =>
-        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.boots.join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.needsInput ? 1 : 0}:${v.amendments.length}:` +
+        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.boots.join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
           .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.activity ?? ""}/${a.error ?? ""}`)
           .join(",") +
@@ -370,11 +373,11 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
       <Text>
         <Text color={selected ? "cyan" : undefined}>{selected ? "❯ " : "  "}</Text>
         <Text dimColor={v.session.status === "on_hold"}>
-        <Text color={v.needsInput ? "yellow" : v.active ? "green" : "gray"}>{v.needsInput || v.active ? "●" : "○"} </Text>
+        <Text color={v.needsInput ? "yellow" : v.unread ? "blue" : v.active ? "green" : "gray"}>{v.needsInput || v.unread || v.active ? "●" : "○"} </Text>
         <Text bold>{v.session.id}</Text>
         <Text dimColor> {v.session.status === "on_hold" ? "on hold" : v.session.status} </Text>
         <Text color="green">{usd(v.cost)}</Text>
-        {v.needsInput ? <Text color="yellow"> ◆ needs input</Text> : null}
+        {v.needsInput ? <Text color="yellow"> ◆ needs input</Text> : v.unread ? <Text color="blue"> ✦ unread</Text> : null}
         {v.working ? <Text color="cyan"> {SPINNER_FRAMES[frame]} working {turnElapsed(v.session.supervisor_turn_started_at!)}</Text> : null}
         {status ? <Text color={renderStatus(status, frame).color}> {statusLabel(status, frame)}</Text> : null}
         {v.prs.some(prHasConflicts) ? <Text color="red"> ⚠ conflicts</Text> : null}
@@ -505,12 +508,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       stdout.off("resize", resize);
     };
   }, [stdout]);
-  const [layout, setLayout] = useState<"split" | "list" | "insights">(() =>
+  const [layout, setLayout] = useState<Layout>(() =>
     (stdout.columns || 80) >= 140 ? "split" : "list",
   );
   const effectiveLayout = layout === "split" && size.columns < 140 ? "list" : layout;
-  const listWidth = effectiveLayout === "split" ? Math.floor(size.columns * 0.55) : size.columns;
-  const insightWidth = effectiveLayout === "split" ? size.columns - listWidth - DIVIDER_WIDTH : size.columns;
+  const inboxSplit = effectiveLayout === "inbox" && size.columns >= 140;
+  const listWidth = effectiveLayout === "split" || inboxSplit ? Math.floor(size.columns * 0.55) : size.columns;
+  const insightWidth = effectiveLayout === "split" || inboxSplit ? size.columns - listWidth - DIVIDER_WIDTH : size.columns;
   const [range, setRange] = useState<InsightRange>("30d");
   const [stats, setStats] = useState(() => readInsights(range, new Date(), insightChartWidth(insightWidth)));
   const statsSig = useRef(JSON.stringify(stats));
@@ -535,6 +539,26 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [showArchived, setShowArchived] = useState(false);
   const [rows, setRows] = useState<View[]>(() => snapshot(false));
   const [frame, setFrame] = useState(0);
+  const [inboxFocus, setInboxFocus] = useState(true);
+  const [inboxId, setInboxId] = useState<string | null>(null);
+  const [inboxTyping, setInboxTyping] = useState<"feedback" | "reply" | null>(null);
+  const [inboxText, setInboxText] = useState("");
+  const [inboxStatus, setInboxStatus] = useState<{ id: string; text: string; at: number } | null>(null);
+  useEffect(() => { if (!inboxStatus || inboxStatus.text !== "sent") return; const timer = setTimeout(() => setInboxStatus(v => v ? { ...v } : v), 3000); return () => clearTimeout(timer); }, [inboxStatus?.at]);
+  const [inboxScroll, setInboxScroll] = useState(0);
+  const [inboxCapture, setInboxCapture] = useState("");
+  const [, setInboxClock] = useState(0);
+  useEffect(() => { if (layout !== "inbox") return; const timer = setInterval(() => setInboxClock(v => v + 1), 60000); return () => clearInterval(timer); }, [layout]);
+  const pendingInbox = inboxItems(rows);
+  const inboxSelected = pendingInbox.find(v => v.session.id === inboxId) ?? pendingInbox[0];
+  useEffect(() => { if (layout === "inbox" && inboxFocus && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSelected?.session.id]);
+  useEffect(() => {
+    const session = inboxSelected?.session;
+    if (layout !== "inbox" || !session || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
+    const capture = () => setInboxCapture(tmuxCapturePane(session.id, 15).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").slice(-15).join("\n"));
+    capture(); const timer = setInterval(capture, 5000); return () => clearInterval(timer);
+  }, [layout, inboxSelected?.session.id, inboxSelected?.session.awaiting_detail]);
+
   const workingCount = rows.filter((v) => v.working).length;
   // Selection is pinned to a session *id*, not a row index, so re-sorting (sessions
   // float as they start needing input) and deletions never move the highlight onto
@@ -939,7 +963,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   useInput((input, key) => {
     // Quit is the one gesture that works from everywhere.
-    if (key.ctrl && input === "c") return exit();
+    if (key.ctrl && input === "c" && !(layout === "inbox" && inboxTyping)) return exit();
 
     if (sessionRefreshing) return;
     if (bootPick) {
@@ -1289,9 +1313,45 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       return;
     }
 
+    if (layout === "inbox" && inboxTyping) {
+      if (key.escape) { setInboxTyping(null); setInboxText(""); return; }
+      if (key.return) {
+        if (inboxSelected?.session.awaiting_input_at) {
+          const session = inboxSelected.session;
+          const answer: SessionAnswer = inboxTyping === "feedback" ? { kind: "plan", accept: false, feedback: inboxText } : { kind: "text", text: inboxText };
+          const result = answerSession(session.id, { reason: session.awaiting_reason!, awaitingAt: session.awaiting_input_at! }, answer);
+          setInboxStatus({ id: session.id, text: result.ok ? "sent" : result.reason, at: Date.now() });
+        }
+        setInboxTyping(null); setInboxText(""); return;
+      }
+      if (key.backspace || key.delete) { setInboxText(t => t.slice(0, -1)); return; }
+      if (!key.ctrl && !key.meta && input) setInboxText(t => t + input.replace(/[\r\n]/g, " "));
+      return;
+    }
+    if (layout === "inbox" && key.tab) { setInboxFocus(v => !v); return; }
+    if (layout === "inbox" && inboxFocus && input !== "s" && input !== "q") {
+      const session = inboxSelected?.session;
+      if (input === "j" || key.downArrow || input === "k" || key.upArrow) {
+        const index = Math.max(0, pendingInbox.findIndex(v => v.session.id === session?.id));
+        const next = pendingInbox[Math.max(0, Math.min(pendingInbox.length - 1, index + (input === "j" || key.downArrow ? 1 : -1)))];
+        if (next) { setInboxId(next.session.id); setCursorId(next.session.id); setInboxScroll(0); } return;
+      }
+      if (!session?.awaiting_input_at) return;
+      if (input === "o" || key.return) { onLaunch({ kind: "resume", id: session.id }); exit(); return; }
+      if (key.ctrl && (input === "d" || input === "u")) { setInboxScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
+      const detail = inboxDetail(session);
+      if (input === "n" && session.awaiting_reason === "plan") { setInboxTyping("feedback"); return; }
+      if (input === "r" && detail?.kind === "text") { setInboxTyping("reply"); return; }
+      let answer: SessionAnswer | null = null;
+      if (input === "y" && session.awaiting_reason === "plan") answer = { kind: "plan", accept: true };
+      if (/^[1-9]$/.test(input) && session.awaiting_reason === "permission") answer = { kind: "permission", option: Number(input) };
+      if (/^[1-9]$/.test(input) && detail?.kind === "ask") answer = { kind: "ask", option: Number(input) };
+      if (answer) { const result = answerSession(session.id, { reason: session.awaiting_reason!, awaitingAt: session.awaiting_input_at }, answer); setInboxStatus({ id: session.id, text: result.ok ? "sent" : result.reason, at: Date.now() }); }
+      return;
+    }
     // Layout/range navigation is independent of the selected session.
     if (input === "s") {
-      return setLayout(effectiveLayout === "split" ? "list" : effectiveLayout === "list" ? "insights" : "split");
+      setInboxFocus(true); return setLayout(nextLayout(layout));
     }
     if (input === "[" || input === "]") {
       return setRange(current => {
@@ -1463,13 +1523,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const totalCost = rows.reduce((sum, v) => sum + v.cost, 0);
   const liveCount = rows.filter((v) => v.live).length;
   const needsCount = rows.filter((v) => v.needsInput).length;
+  const unreadCount = rows.filter((v) => v.unread).length;
 
-  const footer = [confirmText ?? KEY_HINT];
-  const split = effectiveLayout === "split";
+  const footer = [confirmText ?? (layout === "inbox" ? "s layout · tab focus · j/k move · y/n plan · 1–9 answer · r reply · o/enter open · q quit" : KEY_HINT)];
+  const split = effectiveLayout === "split" || inboxSplit;
   const headerParts = [
-    `Tack · ${split ? "" : `${effectiveLayout === "list" ? "list-only" : effectiveLayout} · `}${range} ${showArchived ? "(all)" : "(active)"} · ${rows.length} session${rows.length === 1 ? "" : "s"} · `,
+    `Tack · ${layout === "inbox" ? "inbox · " : split ? "" : `${effectiveLayout === "list" ? "list-only" : effectiveLayout} · `}${range} ${showArchived ? "(all)" : "(active)"} · ${rows.length} session${rows.length === 1 ? "" : "s"} · `,
     `${liveCount} live`, " · ", `${workingCount} working`, " · ",
-    `${needsCount} need input`, " · ", usd(totalCost), " ", "in flight",
+    `${needsCount} need input`, " · ", `${unreadCount} unread`, " · ", usd(totalCost), " ", "in flight",
   ];
   // Hard wrapping makes the measured width exact, even when counts/cost grow.
   const headerRows = split ? Math.ceil(Bun.stringWidth(headerParts.join("")) / listWidth) : 1;
@@ -1482,7 +1543,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       {headerParts[0]}<Text color="green">{headerParts[1]}</Text>{headerParts[2]}
       <Text color={workingCount > 0 ? "cyan" : undefined} dimColor={workingCount === 0}>{headerParts[3]}</Text>{headerParts[4]}
       <Text color={needsCount > 0 ? "yellow" : undefined} dimColor={needsCount === 0}>{headerParts[5]}</Text>{headerParts[6]}
-      <Text color="green">{headerParts[7]}</Text>{headerParts[8]}<Text dimColor>{headerParts[9]}</Text>
+      <Text color={unreadCount > 0 ? "blue" : undefined} dimColor={unreadCount === 0}>{headerParts[7]}</Text>{headerParts[8]}
+      <Text color="green">{headerParts[9]}</Text>{headerParts[10]}<Text dimColor>{headerParts[11]}</Text>
     </Text>
   );
   const globalLine = shownGlobal ? <StatusLine status={shownGlobal} frame={frame} /> : null;
@@ -1503,9 +1565,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       {!split && header}
       {!split && globalLine}
       <Box flexDirection="row" height={paneHeight} flexShrink={0} overflowY="hidden">
-        {effectiveLayout !== "insights" && (
+        {effectiveLayout !== "insights" && (effectiveLayout !== "inbox" || inboxSplit) && (
           <Box width={listWidth} flexShrink={0} flexDirection="column" overflowX="hidden">
             {split && header}
+            {layout === "inbox" && <Text>{inboxFocus ? "  " : "▶ "}sessions</Text>}
             {split && globalLine}
             {rows.length === 0 && <Text dimColor wrap="truncate">No sessions. Press c to create one.</Text>}
             {window.above > 0 && <Text dimColor wrap="truncate">↑ {window.above} more</Text>}
@@ -1513,10 +1576,11 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
             {window.below > 0 && <Text dimColor wrap="truncate">↓ {window.below} more</Text>}
           </Box>
         )}
-        {effectiveLayout === "split" && (
+        {split && (
           <Box width={1} height={paneHeight} marginX={1} flexShrink={0} borderStyle="single" borderLeft borderRight={false} borderTop={false} borderBottom={false} borderDimColor />
         )}
-        {effectiveLayout !== "list" && (
+        {effectiveLayout === "inbox" && <Inbox items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} focused={inboxFocus} width={insightWidth} height={paneHeight} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />}
+        {(effectiveLayout === "split" || effectiveLayout === "insights") && (
           <Insights stats={stats} width={insightWidth} rows={size.rows} height={paneHeight} full={effectiveLayout === "insights"} />
         )}
       </Box>
@@ -1758,6 +1822,7 @@ export function describeJiraPoll(config: TackConfig, res: JiraRefreshResult): st
 /** Compact session state for a tickets-view row, in the main list's colors. */
 function sessionBadge(v: View): React.ReactElement {
   if (v.needsInput) return <Text color="yellow">◆ needs input</Text>;
+  if (v.unread) return <Text color="blue">✦ unread</Text>;
   if (v.working) return <Text color="cyan">working</Text>;
   if (v.live) return <Text color="green">● live</Text>;
   if (v.active) return <Text color="green">● agents running</Text>;
@@ -1769,7 +1834,7 @@ function sessionBadge(v: View): React.ReactElement {
  * still live (or waiting on you) keeps a dim `archived` marker beside its badge. */
 function ticketSessionBadge(e: TicketEntry): React.ReactElement {
   const marker = e.session.status === "archived" ? "archived" : e.session.status === "on_hold" ? "on hold" : null;
-  if (e.view && (e.view.needsInput || e.view.working || e.view.active)) {
+  if (e.view && (e.view.needsInput || e.view.unread || e.view.working || e.view.active)) {
     return <Text>{sessionBadge(e.view)}{marker ? <Text dimColor> {marker}</Text> : null}</Text>;
   }
   return <Text color="gray">○ <Text dimColor>{e.session.status === "on_hold" ? "on hold" : e.session.status}</Text></Text>;
@@ -1984,7 +2049,7 @@ function pagerInvocation(ref: string): { command: string; args: string[] } {
  * user quits. Leaving the dashboard hands the terminal to a child on the normal
  * screen (so it keeps real scrollback), then re-enters the dashboard when the child
  * exits. Hand-offs: enter/o resumes the selected session's supervisor (and
- * stamps `last_seen_at` so its "needs input" badge clears), c creates a fresh one,
+ * stamps `last_seen_at` so its unread badge clears), c creates a fresh one,
  * v follows live agents or pages their output, e edits a worktree, T opens a shell in a
  * workspace (creating one first when asked), and C edits config then refreshes
  * sessions onto the validated config.

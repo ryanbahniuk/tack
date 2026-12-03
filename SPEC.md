@@ -379,6 +379,7 @@ Adapter specifics, hidden behind the interface:
   Both escape hatches preserve the first approval timestamp and clear the
   awaiting-input flag; neither adds a supervisor-callable approval path. A plain
   chat "yes" is never approval.
+  Awaiting prompts store ephemeral `awaiting_detail` JSON (plan summary, native questions, final text, or permission message); clearing the flag clears the detail. Dashboard plan declines use `plan_feedback` to deliver feedback to the pending approval form.
   Follow-up questions also show "◆ needs input" (`awaiting_reason` `"question"`).
   A PreToolUse hook on Claude's native `AskUserQuestion` runs the silent
   `tack __await-input <id> question`, and a PostToolUse hook clears it with `--clear`
@@ -665,10 +666,11 @@ refresh tick.
 - **`tack dashboard`** — an Ink dashboard: live Session → Agent → PR tree, pid-based
   liveness and a change-driven refresh loop. Live supervisors mid-turn show a cyan
   spinner and `working <elapsed>` badge, with a working count beside live in the
-  header. Pending plan prompts show needs-input instead. The spinner ticks only
+  header. Pending prompts show needs-input; finished agent work not yet viewed is shown separately as unread once no agent is pending or live. The spinner ticks only
   while a session is working. Session keys: `j/k enter/o v m O p J c b B x a d z q`.
   At ≥140 columns it defaults to a 55% session list / 45% **Insights** split.
-  `s` cycles split → list-only → full-screen Insights; narrow terminals start with
+  `s` cycles split → inbox → list-only → full-screen Insights. Inbox lists pending prompts oldest first; wide terminals show it beside the session list, and narrow terminals show it full-width. Tab changes focus, and the inbox can approve plans, send plan feedback, select permission or single-question options, and reply to text through the live session. Stale or offline prompts are refused. Permission prompts and missing details show a captured pane tail.
+  Narrow terminals start with
   the list and retain access to full-screen Insights. `[` / `]` select
   7d / 30d / 90d / 1y / all (default 30d). Resizes update the layout.
   Insights aggregates **all** sessions, including archived ones, into local calendar

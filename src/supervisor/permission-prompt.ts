@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import { clearSessionAwaitingInputFor, setSessionAwaitingInputIfFree } from "../db";
+import type { AwaitingDetail } from "../db/repositories";
 
 /** Awaiting reason for a native runtime permission dialog ("Do you want to proceed?"). */
 export const PERMISSION_REASON = "permission";
@@ -17,11 +18,11 @@ export function permissionMarkerPath(sessionId: string): string {
 }
 
 /** Flags the session awaiting a permission decision, never overwriting a plan or question. */
-export function markPermissionPrompt(sessionId: string): void {
+export function markPermissionPrompt(sessionId: string, detail?: AwaitingDetail | null): void {
   const marker = permissionMarkerPath(sessionId);
   mkdirSync(dirname(marker), { recursive: true });
   writeFileSync(marker, "");
-  setSessionAwaitingInputIfFree(sessionId, PERMISSION_REASON);
+  setSessionAwaitingInputIfFree(sessionId, PERMISSION_REASON, detail);
 }
 
 export function clearPermissionPrompt(sessionId: string): void {

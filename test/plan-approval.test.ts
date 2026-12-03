@@ -1,6 +1,6 @@
 import { afterEach, expect, test, mock } from "bun:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { approveSessionPlan, createSession, deleteSession, getSession, setSessionAwaitingInput } from "../src/db";
+import { approveSessionPlan, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionPlanFeedback } from "../src/db";
 import { planApprovalMessage, requestPlanApproval } from "../src/mcp/supervisor-server";
 import { answeredQuestionHookArgs, awaitPlanHookArgs, awaitQuestionHookArgs } from "../src/supervisor/supervise";
 
@@ -33,7 +33,7 @@ function incapableClient() {
   } as unknown as Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">;
 }
 const PROMPT = "Review the plan below. Accept to approve it, or Decline to say what to change.";
-const TIMEOUT = { timeout: 24 * 60 * 60 * 1000 };
+const TIMEOUT = { timeout: 24 * 60 * 60 * 1000, signal: expect.any(AbortSignal) };
 const FEEDBACK_FORM = {
   message: "What would you change in the plan?",
   requestedSchema: {
@@ -173,4 +173,45 @@ test("supervisor plan hook has no reason argument", () => {
 test("supervisor question hooks set and clear only the question reason", () => {
   expect(awaitQuestionHookArgs("ses_x")).toEqual(["__await-input", "ses_x", "question"]);
   expect(answeredQuestionHookArgs("ses_x")).toEqual(["__await-input", "ses_x", "question", "--clear"]);
+});
+
+for (const decision of ["approval", "feedback"] as const) {
+  test(`out-of-band ${decision} aborts the pending elicitation`, async () => {
+    const id = fixture();
+    let signal: AbortSignal | undefined;
+    const c = {
+      getClientCapabilities: () => ({ elicitation: {} }),
+      elicitInput: (_params: unknown, options: { signal: AbortSignal }) => {
+        signal = options.signal;
+        return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+      },
+    } as unknown as Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">;
+    const pending = requestPlanApproval(c, id, "Plan");
+    if (decision === "approval") approveSessionPlan(id);
+    else setSessionPlanFeedback(id, "change scope");
+    const result = await pending;
+    expect(signal?.aborted).toBe(true);
+    if (decision === "approval") expect(result).toMatchObject({ approved: true });
+    else {
+      expect(result).toMatchObject({ approved: false, keepPlanning: true, feedback: "change scope" });
+      expect(getSession(id)?.plan_feedback).toBeNull();
+    }
+  });
+}
+
+test("out-of-band feedback aborts the follow-up feedback form", async () => {
+  const id = fixture();
+  let signal: AbortSignal | undefined;
+  let count = 0;
+  const c = {
+    getClientCapabilities: () => ({ elicitation: {} }),
+    elicitInput: (_params: unknown, options: { signal: AbortSignal }) => {
+      if (++count === 1) return Promise.resolve({ action: "decline" });
+      signal = options.signal;
+      setSessionPlanFeedback(id, "revise it");
+      return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+    },
+  } as unknown as Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">;
+  expect(await requestPlanApproval(c, id, "Plan")).toMatchObject({ keepPlanning: true, feedback: "revise it" });
+  expect(signal?.aborted).toBe(true);
 });

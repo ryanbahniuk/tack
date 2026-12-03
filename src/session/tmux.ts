@@ -132,9 +132,9 @@ export function tmuxAvailable(): boolean {
 /** Whether a tmux session with exactly this name currently exists. The `=` prefix
  * forces an exact-name match — tmux target lookups are prefix-based otherwise, so
  * `tack-ses_ab` would spuriously match `tack-ses_abcd`. */
-export function tmuxHasSession(name: string): boolean {
+export function tmuxHasSession(name: string, spawn: typeof spawnSync = spawnSync): boolean {
   try {
-    return spawnSync("tmux", tmuxArgs("has-session", "-t", `=${name}`), { stdio: "ignore" }).status === 0;
+    return spawn("tmux", tmuxArgs("has-session", "-t", `=${name}`), { stdio: "ignore" }).status === 0;
   } catch {
     return false;
   }
@@ -293,4 +293,12 @@ export function tmuxRequestExit(sessionId: string): void {
     spawnSync("tmux", tmuxArgs("send-keys", "-t", `=${tmuxSessionName(sessionId)}:`, "-l", "/exit"), { stdio: "ignore", timeout: 1000 });
     spawnSync("tmux", tmuxArgs("send-keys", "-t", `=${tmuxSessionName(sessionId)}:`, "Enter"), { stdio: "ignore", timeout: 1000 });
   } catch { /* kill-session remains the fallback */ }
+}
+
+export function tmuxSendKeys(sessionId: string, keys: string[], options: { literal?: boolean; spawn?: typeof spawnSync } = {}): boolean {
+  try {
+    return (options.spawn ?? spawnSync)("tmux", tmuxArgs("send-keys", "-t", `=${tmuxSessionName(sessionId)}:`, ...(options.literal ? ["-l"] : []), ...keys), { stdio: "ignore", timeout: 1000 }).status === 0;
+  } catch {
+    return false;
+  }
 }
