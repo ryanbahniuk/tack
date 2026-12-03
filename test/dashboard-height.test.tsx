@@ -35,7 +35,7 @@ test("session window keeps every cursor visible with bounded expanded detail and
 });
 
 for (const columns of [140, 160]) {
-  test(`split dashboard has a full-height guttered divider within ${columns} columns`, async () => {
+  test(`split dashboard draws two full-height rounded panes with no divider within ${columns} columns`, async () => {
     const list = spyOn(repositories, "listSessions").mockReturnValue([]);
     const output = new PassThrough();
     Object.assign(output, { columns, rows: 40, isTTY: false });
@@ -61,12 +61,12 @@ for (const columns of [140, 160]) {
       await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
       const lines = checkWidth();
-      expect(lines[0]).toContain("Tack · 30d");
-      expect(lines[0]).toContain("│");
-      expect(lines[0]).toContain("Insights · 30d · all sessions");
-      expect(lines.length).toBeLessThanOrEqual(40);
       const listWidth = Math.floor(columns * 0.55);
-      const header = lines.slice(0, 2).map(line => line.slice(0, listWidth)).join("");
+      expect(lines[0]).toBe(`╭${"─".repeat(listWidth - 2)}╮╭${"─".repeat(columns - listWidth - 2)}╮`);
+      expect(lines[1]).toContain("Tack · 30d");
+      expect(lines[1]).toContain("Insights · 30d · all sessions");
+      expect(lines.length).toBeLessThanOrEqual(39);
+      const header = lines.slice(1, 3).map(line => line.slice(1, listWidth - 1)).join("");
       expect(header).toContain("0 live");
       expect(header).toContain("0 working");
       expect(header).toContain("0 need input");
@@ -79,15 +79,16 @@ for (const columns of [140, 160]) {
       const budget = dashboardBodyHeight(40, columns, lines.slice(footerStart));
       const paneRows = lines.slice(0, footerStart - 1);
       expect(paneRows).toHaveLength(budget + 1);
-      // Ink trims trailing spaces on rows below the last Insights panel.
-      for (const row of paneRows) expect(row.padEnd(columns).slice(listWidth, listWidth + 3)).toBe(" │ ");
+      for (const row of paneRows.slice(1, -1)) expect([row[0], row[listWidth - 1], row[listWidth], row[columns - 1]]).toEqual(["│", "│", "│", "│"]);
+      expect(paneRows.at(-1)).toBe(`╰${"─".repeat(listWidth - 2)}╯╰${"─".repeat(columns - listWidth - 2)}╯`);
       expect(lines[footerStart - 1]).toBe("");
 
       input.write("s");
       await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
-      expect(checkWidth()[0]).toContain("list-only");
-      expect(frame).not.toContain("│");
+      const listOnly = checkWidth();
+      expect(listOnly[0]).toBe(`╭${"─".repeat(columns - 2)}╮`);
+      expect(listOnly[1]).toContain("list-only");
     } finally {
       app.unmount();
       list.mockRestore();
@@ -194,7 +195,8 @@ test("narrow inbox uses the full width and hides the session list", async () => 
     expect(frame).toContain("inbox");
     expect(frame).toContain("No prompts awaiting input.");
     expect(frame).not.toContain("list-only title");
-    expect(frame).not.toContain("│");
+    const top = frame.split("\n").find(line => line.includes("╭"))!;
+    expect(top).toBe(`╭${"─".repeat(78)}╮`);
   } finally {
     app.unmount();
     list.mockRestore();
