@@ -1,3 +1,4 @@
+import { openSplit } from "./dashboard-row";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import React from "react";
 import { PassThrough } from "node:stream";
@@ -28,6 +29,7 @@ function mount(sessionId: string, config: TackConfig | null) {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
+
   cleanup.push(() => { app.unmount(); list.mockRestore(); kill.mockRestore(); refreshPrs.mockRestore(); });
   const press = async (key: string) => {
     frame = ""; input.write(key);
@@ -35,7 +37,7 @@ function mount(sessionId: string, config: TackConfig | null) {
     await app.waitUntilRenderFlush();
     return frame;
   };
-  return { press, ready: () => app.waitUntilRenderFlush() };
+  return { press, ready: () => openSplit(app, input) };
 }
 
 function session(prStates: Array<"open" | "merged" | "linked">) {

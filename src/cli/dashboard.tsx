@@ -509,7 +509,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     };
   }, [stdout]);
   const [layout, setLayout] = useState<Layout>(() =>
-    (stdout.columns || 80) >= 140 ? "split" : "list",
+    (stdout.columns || 80) >= 140 ? "inbox" : "list",
   );
   const effectiveLayout = layout === "split" && size.columns < 140 ? "list" : layout;
   const inboxSplit = effectiveLayout === "inbox" && size.columns >= 140;

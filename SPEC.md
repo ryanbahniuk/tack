@@ -669,7 +669,7 @@ refresh tick.
   header. Pending prompts show needs-input; finished agent work not yet viewed is shown separately as unread once no agent is pending or live. The spinner ticks only
   while a session is working. Session keys: `j/k enter/o v m O p J c b B x a d z q`.
   At ≥140 columns it defaults to a 55% session list / 45% **Insights** split.
-  `s` cycles split → inbox → list-only → full-screen Insights. Inbox lists pending prompts oldest first; wide terminals show it beside the session list, and narrow terminals show it full-width. Tab changes focus, and the inbox can approve plans, send plan feedback, select permission or single-question options, and reply to text through the live session. Stale or offline prompts are refused. Permission prompts and missing details show a captured pane tail.
+  `s` cycles inbox (beside the list) → split (list + Insights) → list-only → full-screen Insights. The dashboard opens on inbox in wide terminals. Inbox lists pending prompts oldest first; wide terminals show it beside the session list, and narrow terminals show it full-width. Tab changes focus, and the inbox can approve plans, send plan feedback, select permission or single-question options, and reply to text through the live session. Stale or offline prompts are refused. Permission prompts and missing details show a captured pane tail.
   Narrow terminals start with
   the list and retain access to full-screen Insights. `[` / `]` select
   7d / 30d / 90d / 1y / all (default 30d). Resizes update the layout.

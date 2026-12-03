@@ -431,7 +431,7 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
   try {
     await app.waitUntilRenderFlush();
     expect(frame.split("\n")[0]).toContain("│");
-    expect(frame).toContain("Insights");
+    expect(frame).toContain("inbox");
     const press = async (key: string) => {
       frame = "";
       input.write(key);
@@ -439,7 +439,7 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
       await app.waitUntilRenderFlush();
     };
     await press("s");
-    expect(frame).toContain("inbox");
+    expect(frame).toContain("Insights");
     await press("s");
     expect(frame).toContain("list-only");
     expect(frame).not.toContain("Insights ·");
@@ -454,6 +454,8 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
     await new Promise(resolve => setTimeout(resolve, 25));
     await app.waitUntilRenderFlush();
     expect(frame).toContain("Insights");
+    await press("s");
+    expect(frame).toContain("inbox");
     await press("s");
     expect(frame).toContain("list-only");
     // Cross both the 1s list poll and 5s Insights poll: unchanged data must

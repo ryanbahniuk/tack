@@ -28,6 +28,10 @@ async function mount(config: TackConfig) {
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   await app.waitUntilRenderFlush();
+  input.write("s");
+  await Bun.sleep(30);
+  await app.waitUntilRenderFlush();
+  await app.waitUntilRenderFlush();
   const press = async (key: string) => {
     frame = "";
     input.write(key);

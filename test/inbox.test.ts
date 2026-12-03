@@ -30,13 +30,16 @@ test("awaiting detail follows the flag and cannot overwrite a different reason",
   } finally { deleteSession(id); }
 });
 
-test("inbox orders pending non-archived sessions and cycles layouts", () => {
+test("inbox orders pending non-archived sessions", () => {
   const a = createSession({}); const b = createSession({});
   try {
     const rows = [{ session: { ...a, awaiting_input_at: "2026-02-01" } }, { session: { ...b, awaiting_input_at: "2026-01-01" } }, { session: { ...a, status: "archived" as const, awaiting_input_at: "2025-01-01" } }, { session: a }];
     expect(inboxItems(rows).map(v => v.session.id)).toEqual([b.id, a.id]);
-    expect([nextLayout("split"), nextLayout("inbox"), nextLayout("list"), nextLayout("insights")]).toEqual(["inbox", "list", "insights", "split"]);
   } finally { deleteSession(a.id); deleteSession(b.id); }
+});
+
+test("layouts cycle from inbox through split, list and insights back to inbox", () => {
+  expect([nextLayout("inbox"), nextLayout("split"), nextLayout("list"), nextLayout("insights")]).toEqual(["split", "list", "insights", "inbox"]);
 });
 
 test("inbox skips on-hold sessions until they are unheld while still awaiting input", () => {

@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
-import { sessionRow } from "./dashboard-row";
+import { openSplit, sessionRow } from "./dashboard-row";
 import { createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionStatus } from "../src/db";
 import * as repositories from "../src/db/repositories";
 
@@ -25,6 +25,7 @@ test("hold sorts last and dashboard toggles it while refusing archived sessions"
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
+  await openSplit(app, input);
   const press = async (key: string) => {
     frame = ""; input.write(key);
     await new Promise(resolve => setTimeout(resolve, 30));
@@ -33,6 +34,7 @@ test("hold sorts last and dashboard toggles it while refusing archived sessions"
   try {
     await app.waitUntilRenderFlush();
     expect(frame.indexOf(active!.id)).toBeLessThan(frame.indexOf(held!.id));
+    await press("k");
     await press("h");
     expect(getSession(active!.id)?.status).toBe("on_hold");
     expect(sessionRow(frame, active!.id)).toContain("✔ on hold · PR auto-fix off");

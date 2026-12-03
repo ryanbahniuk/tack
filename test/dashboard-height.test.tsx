@@ -54,6 +54,11 @@ for (const columns of [140, 160]) {
     };
     try {
       await app.waitUntilRenderFlush();
+      expect(checkWidth()[0]).toContain("inbox");
+      expect(frame).toContain("No prompts awaiting input.");
+      input.write("s");
+      await new Promise(resolve => setTimeout(resolve, 25));
+      await app.waitUntilRenderFlush();
       const lines = checkWidth();
       expect(lines[0]).toContain("Tack · 30d");
       expect(lines[0]).toContain("│");
@@ -77,10 +82,6 @@ for (const columns of [140, 160]) {
       for (const row of paneRows) expect(row.padEnd(columns).slice(listWidth, listWidth + 3)).toBe(" │ ");
       expect(lines[footerStart - 1]).toBe("");
 
-      input.write("s");
-      await new Promise(resolve => setTimeout(resolve, 25));
-      await app.waitUntilRenderFlush();
-      expect(checkWidth()[0]).toContain("inbox");
       input.write("s");
       await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
@@ -135,16 +136,17 @@ test("short dashboard fits split, list and insights frames while navigating over
     expect(first.split("\n")[0]).toContain("│");
     expect(first).toContain(`❯ ● ${sessions[0]!.id}`);
     expect(first).toContain("↓ 44 more");
-    expect(first).toContain("Insights");
+    expect(first).toContain("No prompts awaiting input.");
+    expect(await press("s")).toContain("Insights");
     for (let i = 0; i < 25; i++) await press("j");
     const middle = await press("j");
     expect(middle).toContain(`❯ ○ ${sessions[26]!.id}`);
     expect(middle).toContain("↑");
     expect(middle).toContain("↓");
-    expect(await press("s")).toContain("inbox");
     expect(await press("s")).toContain("list-only");
     expect(await press("s")).toContain("Insights");
-    expect((await press("s")).split("\n")[0]).toContain("│");
+    expect((await press("s")).split("\n")[0]).toContain("inbox");
+    await press("\t");
     expect(await press("d")).toContain("Delete");
     await press("n");
     frame = "";
@@ -180,7 +182,9 @@ test("narrow inbox uses the full width and hides the session list", async () => 
   try {
     await app.waitUntilRenderFlush();
     expect(frame).toContain("list-only title");
-    for (let i = 0; i < 3; i++) {
+    expect(frame).toContain("list-only");
+    expect(frame).not.toContain("No prompts awaiting input.");
+    for (let i = 0; i < 2; i++) {
       input.write("s");
       await new Promise(resolve => setTimeout(resolve, 30));
       await app.waitUntilRenderFlush();
@@ -217,8 +221,8 @@ test("dashboard distinguishes unread work from pending prompts and sorts prompts
     await app.waitUntilRenderFlush();
     expect(frame).toContain("1 need input");
     expect(frame).toContain("1 unread");
-    const promptLine = frame.split("\n").find(line => line.includes(pending.id))!;
-    const unreadLine = frame.split("\n").find(line => line.includes(unread.id))!;
+    const promptLine = frame.split("\n").find(line => line.includes(pending.id) && line.includes("◆ needs input"))!;
+    const unreadLine = frame.split("\n").find(line => line.includes(unread.id) && line.includes("✦ unread"))!;
     expect(promptLine).toContain("◆ needs input");
     expect(unreadLine).toContain("✦ unread");
     expect(frame.indexOf(pending.id)).toBeLessThan(frame.indexOf(unread.id));
