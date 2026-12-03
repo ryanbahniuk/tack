@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { approveSessionPlan, getSession, setSessionPlanFeedback, type AwaitingDetail } from "../db/repositories";
-import { sessionLive } from "../cli/liveness";
 import { tmuxHasSession, tmuxSendKeys, tmuxSessionName } from "./tmux";
 
 const KEYS = { permission: ["1", "2", "3"], ask: ["1", "2", "3", "4", "5", "6", "7", "8", "9"], enter: "Enter" } as const;
@@ -9,7 +8,7 @@ export type SessionAnswer = { kind: "plan"; accept: boolean; feedback?: string }
 export function answerSession(id: string, expected: { reason: string; awaitingAt: string }, answer: SessionAnswer, spawn: typeof spawnSync = spawnSync): { ok: true } | { ok: false; reason: string } {
   const row = getSession(id);
   if (!row || row.awaiting_input_at !== expected.awaitingAt || row.awaiting_reason !== expected.reason) return { ok: false, reason: "prompt changed" };
-  if (!sessionLive(row) || !tmuxHasSession(tmuxSessionName(id), spawn)) return { ok: false, reason: "session is not live" };
+  if (!tmuxHasSession(tmuxSessionName(id), spawn)) return { ok: false, reason: "session is not live" };
   let detail: AwaitingDetail | null = null;
   try { detail = row.awaiting_detail ? JSON.parse(row.awaiting_detail) : null; } catch {}
   if (answer.kind === "plan" && expected.reason === "plan") {
