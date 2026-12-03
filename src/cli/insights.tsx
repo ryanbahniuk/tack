@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { InsightStats, Totals } from "./stats";
-import { groupedBars, heatmap, pairedBars, sparkline, timeAxis } from "./charts";
+import { stackedBars, heatmap, pairedBars, sparkline, timeAxis } from "./charts";
 
 function Panel({ title, lines }: { title: string; lines: React.ReactNode[] }) {
   return <Box borderStyle="round" flexDirection="column" paddingX={1} flexShrink={0}>
@@ -97,11 +97,11 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
     for (const item of panels) {
       let panel = item;
       if (panel === "repos") {
-        const capacity = Math.min(full ? 10 : rows < 38 ? 2 : 6, Math.floor((remaining - 4) / 2));
+        const capacity = Math.min(full ? 10 : rows < 38 ? 2 : 6, remaining - 4);
         if (topByPrs.length && capacity < 1) continue;
-        panel = { title: "Repositories · PRs opened + merged", lines: topByPrs.length ? [
-          <Text dimColor><Text color="green">█ Opened</Text>  <Text color="magenta">█ Merged</Text></Text>,
-          ...groupedBars(topByPrs.slice(0, capacity).map(r => ({ label: r.repo, a: r.prs, b: r.merged })), inner).flatMap(([opened, merged]) => [<Text color="green">{opened}</Text>, <Text color="magenta">{merged}</Text>]),
+        panel = { title: "Repositories · PRs merged / opened", lines: topByPrs.length ? [
+          <Text dimColor><Text color="magenta">█ Merged</Text>  <Text color="green">░ Open</Text></Text>,
+          ...stackedBars(topByPrs.slice(0, capacity).map(r => ({ label: r.repo, opened: r.prs, merged: r.merged })), inner).map(({ label, merged, open, value }) => <Text>{label}<Text color="magenta">{merged}</Text><Text color="green">{open}</Text>{value}</Text>),
         ] : [<Text dimColor>no PRs in range</Text>] };
       }
       if (panel === "models") {
