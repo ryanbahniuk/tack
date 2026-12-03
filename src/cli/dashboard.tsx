@@ -546,7 +546,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   useEffect(() => {
     navInstalled.current = installDashboardPaneNav(navKeys);
     const cleanup = () => uninstallDashboardPaneNav();
-    const signal = (name: "SIGINT" | "SIGTERM") => { cleanup(); process.removeListener(name, handlers[name]); process.kill(process.pid, name); };
+    const signal = (name: "SIGINT" | "SIGTERM") => { cleanup(); process.removeListener(name, handlers[name]); if (process.listenerCount(name) === 0) process.kill(process.pid, name); };
     const handlers = { SIGINT: () => signal("SIGINT"), SIGTERM: () => signal("SIGTERM") };
     process.on("exit", cleanup); process.on("SIGINT", handlers.SIGINT); process.on("SIGTERM", handlers.SIGTERM);
     return () => { process.off("exit", cleanup); process.off("SIGINT", handlers.SIGINT); process.off("SIGTERM", handlers.SIGTERM); cleanup(); };

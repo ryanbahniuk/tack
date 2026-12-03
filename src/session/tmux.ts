@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { selfCommand } from "../process/self";
 import type { InteractiveSpec } from "../runtimes/types";
 
@@ -336,9 +339,6 @@ export function tmuxPaneNavKeys(spawn: typeof spawnSync = spawnSync): PaneNavKey
   } catch { return fallback; }
 }
 
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 function tmuxQuote(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
 function tmuxSource(lines: string[], spawn: typeof spawnSync): boolean {
