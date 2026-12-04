@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
 import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel, roleModelKeys } from "../config/load";
+import { blockedTlsTrust } from "../config/tls-trust";
 import { claudeReadDenies } from "../config/claude-policy";
 import { pruneDescendants, resolveSandboxPaths } from "../config/sandbox-paths";
 import {
@@ -133,10 +134,12 @@ export async function* runAgent(
   const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
   const gitPaths = worktreeGitPaths(worktree.path);
   const sandbox = {
+    unsandboxedCommands: humanSandbox?.unsandboxedCommands ?? [],
     allowedDomains: humanSandbox?.allowedDomains ?? [],
     readPaths: pruneDescendants([...(humanSandbox?.readPaths ?? []), ...gitPaths.readPaths]),
     writePaths: pruneDescendants([...(humanSandbox?.writePaths ?? []), ...gitPaths.writePaths]),
   };
+  const denies = model.runtime === "claude" ? claudeReadDenies() : [];
   const contextFile = buildAgentContext({
     sessionId: session.id,
     agentId: agent.id,
@@ -145,7 +148,8 @@ export async function* runAgent(
     gitPaths,
     unmatchedSandboxPatterns,
     tooBroadSandboxPatterns,
-    claudeReadDenies: model.runtime === "claude" ? claudeReadDenies() : undefined,
+    claudeReadDenies: denies,
+    tlsTrustBlocked: model.runtime === "claude" ? blockedTlsTrust(denies) : [],
     runtime: model.runtime,
     sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
     kind: agent.kind,

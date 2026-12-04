@@ -420,7 +420,7 @@ export default ({
 | `personas` | `[]` | Reviewer lenses for persona reviews. |
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
-| `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths }`: extra hosts and paths worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Human-only. |
+| `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Human-only. |
 | `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only: stdio `{ name, command, args?, env? }` or HTTP `{ name, url, headers? }`. Human-only. |
 | `prWatch` | see below | Background PR polling and auto-fix. |
 | `agentReuse` | `{ enabled: true, maxIdleHours: 24 }` | Continue a PR's previous agent conversation for fixes. |
@@ -456,10 +456,8 @@ repo if it isn't configured yet.
 
 ### Agent sandbox
 
-Worktree agents run sandboxed: their shell commands can't reach the network or
-read and write outside their worktree. Toolchains that need more, like
-`bundle install` against a private JFrog gem source with an rbenv Ruby, get it
-from an opt-in allowlist:
+Worktree agents run sandboxed, except for Claude installer commands described below: their shell commands can't reach the network or
+read and write outside their worktree. Other commands that need additional hosts or paths can use an opt-in allowlist:
 
 Without an allowlist, `bundle install`, `npm install`, or `uv sync` in an agent
 can fail with an unreachable host. Agents report the entries they need.
@@ -489,6 +487,17 @@ agentSandbox: {
   `readPaths` entry at or under a `writePaths` entry, since writable paths are
   readable too. `read_config` lists these under `effective.agentSandbox.redundant`
   next to the resolved `readable`, `writable` and `allowedDomains`.
+- **Claude installer commands.** By default these subcommands run outside the sandbox:
+  `bundle install`, `bundle update`, `bundle lock`, `bundle add`, `gem install`,
+  `npm install`, `npm ci`, `yarn install`, `yarn add`, `pnpm install`, `pnpm add`,
+  `bun install`, `bun add`, `pip install`, `uv sync`, `uv add`, `uv pip install`,
+  `poetry install`, `poetry lock`, `go mod download`, and `cargo fetch`.
+  Set `agentSandbox.unsandboxedCommands` to replace the defaults, or `[]` to opt out;
+  a project's list adds to the top-level list. Use plain subcommands: Tack expands
+  each into exact and argument-bearing Claude permission patterns. Entries containing
+  wildcards are passed through. These commands have full disk and network access like
+  a normal Claude session, and installers execute project code including Gemfiles,
+  install scripts and native extensions. Codex and Grok ignore this setting.
 - **Claude Code deny rules win.** `Read(...)` entries in `permissions.deny` and
   `sandbox.filesystem.denyRead` in Claude Code's own settings (managed
   `managed-settings.json` and `managed-settings.d/*.json`, often org-managed, and
@@ -497,7 +506,10 @@ agentSandbox: {
   `~/.rbenv` too, and no `readPaths` entry can lift it. Tack reads only these deny
   patterns (never anything else in those files), lists them in claude agents'
   context and in `read_config` as `effective.agentSandbox.claudeReadDenies`, and
-  leaves them alone: changing one is a decision for whoever owns that policy.
+  leaves them alone: changing one is a decision for whoever owns that policy. Tack
+  detects configured TLS trust paths blocked by these rules and reports them in agent
+  context and `effective.agentSandbox.tlsTrustBlocked`; other sandboxed HTTPS
+  commands may fail while excluded installers can use those paths.
   Grok agents see Tack's own fixed credential denies the same way.
 - Only worktree agents get it. The supervisor, summaries and read-only runs never do.
 - **Claude** adds the domains to `sandbox.network.allowedDomains`, `readPaths` (and

@@ -204,6 +204,8 @@ describe("denylist", () => {
     // Renaming tack onto penny's slot doesn't move a boot block around either.
     { op: "set", path: ["projects", "penny", "name"], value: "other" },
     { op: "set", path: ["agentSandbox"], value: { allowedDomains: ["*"] } },
+    { op: "set", path: ["agentSandbox", "unsandboxedCommands"], value: ["bundle install"] },
+    { op: "set", path: ["projects", "tack", "agentSandbox", "unsandboxedCommands"], value: [] },
     { op: "set", path: ["agentSandbox", "writePaths"], value: ["/"] },
     { op: "set", path: ["projects", "tack", "agentSandbox"], value: { allowedDomains: ["*.jfrog.io"] } },
     { op: "set", path: ["projects", "tack", "agentSandbox", "readPaths"], value: ["~/.bundle"] },

@@ -59,11 +59,13 @@ export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]): typeof AG
   const domains = sandbox?.allowedDomains ?? [];
   const writes = sandbox?.writePaths ?? [];
   const reads = [...new Set([...(sandbox?.readPaths ?? []), ...writes])];
-  if (!domains.length && !reads.length) return AGENT_SANDBOX_SETTINGS;
+  const commands = [...new Set((sandbox?.unsandboxedCommands ?? []).flatMap((c) => /[*?\[\]{}]/.test(c) ? [c] : [c, `${c} *`]))];
+  if (!domains.length && !reads.length && !commands.length) return AGENT_SANDBOX_SETTINGS;
   return {
     ...AGENT_SANDBOX_SETTINGS,
     sandbox: {
       ...AGENT_SANDBOX_SETTINGS.sandbox,
+      ...(commands.length ? { excludedCommands: commands } : {}),
       ...(domains.length ? { network: { allowedDomains: domains } } : {}),
       ...(reads.length
         ? { filesystem: { allowRead: reads, ...(writes.length ? { allowWrite: writes } : {}) } }

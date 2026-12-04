@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, u
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { DEFAULT_UNSANDBOXED_COMMANDS } from "../src/config/schema";
 import { loadConfig } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { createConfigReloader } from "../src/mcp/supervisor-server";
@@ -70,9 +71,11 @@ test("read_config reports the resolved agentSandbox, redundant entries and Claud
   ],
 };
 `);
-  const view = await readConfigView(path, { claudePolicy: { managedDir: join(root, "managed"), home: join(root, "home") } });
+  const view = await readConfigView(path, { env: { SSL_CERT_FILE: "/cert/ca.pem" }, claudePolicy: { managedDir: join(root, "managed"), home: join(root, "home") } });
   const sandbox = (view.effective as { agentSandbox: Record<string, unknown> }).agentSandbox;
   expect(sandbox).toEqual({
+    unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS,
+    tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/cert/ca.pem", pattern: "/**/*.pem", source: join(root, "managed", "managed-settings.json") }],
     readable: ["/h/.config/gcloud", "/h/.rbenv", "/h/.bundle"],
     writable: ["/h/.rbenv", "/h/.bundle"],
     allowedDomains: ["rubygems.org"],
@@ -80,6 +83,7 @@ test("read_config reports the resolved agentSandbox, redundant entries and Claud
     claudeReadDenies: [{ pattern: "/**/*.pem", source: join(root, "managed", "managed-settings.json") }],
     projects: {
       ruby: {
+        unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS,
         readable: ["/h/.config/gcloud", "/h/.rbenv", "/h/.bundle", "/h/.gem"],
         writable: ["/h/.rbenv", "/h/.bundle", "/h/.gem"],
         allowedDomains: ["rubygems.org"],
@@ -181,4 +185,15 @@ test("config reloader caches unchanged files, retains the last good edit, and re
   expect(await reloader.get()).toBe(updated);
   rewrite(valid.replace('name: "added"', 'name: "recovered"'));
   expect((await reloader.get()).projects.some((project) => project.name === "recovered")).toBe(true);
+});
+
+test("read_config reports the explicit installer opt-out and project additions", async () => {
+  const path = configFile(`export default {
+    models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
+    roles: { supervisor: "a", agent: "a", summary: "a" },
+    agentSandbox: { unsandboxedCommands: [] },
+    projects: [{ name: "p", path: "/p", description: "P", agentSandbox: { unsandboxedCommands: ["npm ci"] } }],
+  };`);
+  const view = await readConfigView(path, { env: {}, claudePolicy: { managedDir: "/nonexistent", home: "/nonexistent" } });
+  expect(view.effective.agentSandbox).toMatchObject({ unsandboxedCommands: [], tlsTrustBlocked: [], projects: { p: { unsandboxedCommands: ["npm ci"] } } });
 });
