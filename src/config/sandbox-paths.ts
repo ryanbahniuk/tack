@@ -53,10 +53,10 @@ export function resolveSandboxPaths(sandbox: AgentSandbox | undefined): Resolved
   const reads = expand(sandbox.readPaths);
   const writes = prune(expand(sandbox.writePaths));
   const readsPruned = prune(reads, writes.kept);
-  const resolved = { allowedDomains: sandbox.allowedDomains, readPaths: readsPruned.kept, writePaths: writes.kept };
+  const resolved = { allowedDomains: sandbox.allowedDomains, readPaths: readsPruned.kept, writePaths: writes.kept, ...(sandbox.unsandboxedCommands !== undefined ? { unsandboxedCommands: sandbox.unsandboxedCommands } : {}) };
   const redundant = [...readsPruned.redundant, ...writes.redundant];
   return {
-    sandbox: Object.values(resolved).some((v) => v.length) ? resolved : undefined,
+    sandbox: Object.values(resolved).some((v) => v?.length) ? resolved : undefined,
     unmatched: [...unmatched],
     tooBroad: [...tooBroad],
     redundant,

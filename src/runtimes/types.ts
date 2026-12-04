@@ -70,7 +70,7 @@ export interface RunOptions {
    * paths) for an autonomous worktree agent's shell commands. Only worktree agents
    * set it; absent or all-empty leaves the default sandbox untouched.
    */
-  sandbox?: { allowedDomains: string[]; readPaths: string[]; writePaths: string[] };
+  sandbox?: { allowedDomains: string[]; readPaths: string[]; writePaths: string[]; unsandboxedCommands: string[] };
   /** Tack-owned directories the runtime may pre-record workspace trust for; never user-configured directories. */
   trustedDirs?: string[];
   /**

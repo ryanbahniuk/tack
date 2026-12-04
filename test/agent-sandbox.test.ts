@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { effectiveAgentSandbox, loadConfig } from "../src/config/load";
 import { resolveSandboxPaths } from "../src/config/sandbox-paths";
-import { ConfigSchema } from "../src/config/schema";
+import { DEFAULT_UNSANDBOXED_COMMANDS, ConfigSchema } from "../src/config/schema";
 import { agentSandboxSettings, ClaudeRuntime } from "../src/runtimes/claude";
 import { codexSandboxFlags, CodexRuntime } from "../src/runtimes/codex";
 import type { RunOptions } from "../src/runtimes/types";
@@ -50,13 +50,13 @@ describe("agentSandbox config", () => {
   test("no block anywhere yields no sandbox allowances", async () => {
     const config = await loadConfig(configFile(CONFIG(`projects: [{ name: "p", path: "/p", description: "P." }],`)));
     expect(config.agentSandbox).toBeUndefined();
-    expect(effectiveAgentSandbox(config, "p")).toBeUndefined();
+    expect(effectiveAgentSandbox(config, "p")?.unsandboxedCommands).toEqual(DEFAULT_UNSANDBOXED_COMMANDS);
   });
 
   test("all-empty blocks yield no sandbox allowances", async () => {
     const config = await loadConfig(configFile(CONFIG(`agentSandbox: {},
   projects: [{ name: "p", path: "/p", description: "P.", agentSandbox: { readPaths: [] } }],`)));
-    expect(effectiveAgentSandbox(config, "p")).toBeUndefined();
+    expect(effectiveAgentSandbox(config, "p")?.unsandboxedCommands).toEqual(DEFAULT_UNSANDBOXED_COMMANDS);
   });
 
   test("effective sandbox is the de-duplicated union of global and project blocks, home-expanded", async () => {
@@ -67,11 +67,13 @@ describe("agentSandbox config", () => {
   ],`)));
     const home = homedir();
     expect(effectiveAgentSandbox(config, "p")).toEqual({
+      unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS,
       allowedDomains: ["rubygems.org", "*.jfrog.io"],
       readPaths: [join(home, ".bundle"), join(home, ".rbenv")],
       writePaths: [join(home, ".gem")],
     });
     expect(effectiveAgentSandbox(config, "q")).toEqual({
+      unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS,
       allowedDomains: ["rubygems.org"],
       readPaths: [join(home, ".bundle")],
       writePaths: [join(home, ".gem")],
@@ -83,8 +85,8 @@ describe("agentSandbox config", () => {
     { name: "p", path: "/p", description: "P.", agentSandbox: { writePaths: ["/opt/gems"] } },
     { name: "q", path: "/q", description: "Q." },
   ],`)));
-    expect(effectiveAgentSandbox(config, "p")).toEqual({ allowedDomains: [], readPaths: [], writePaths: ["/opt/gems"] });
-    expect(effectiveAgentSandbox(config, "q")).toBeUndefined();
+    expect(effectiveAgentSandbox(config, "p")).toEqual({ allowedDomains: [], readPaths: [], writePaths: ["/opt/gems"], unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS });
+    expect(effectiveAgentSandbox(config, "q")?.unsandboxedCommands).toEqual(DEFAULT_UNSANDBOXED_COMMANDS);
   });
 });
 
@@ -199,6 +201,7 @@ describe("glob sandbox paths at agent launch", () => {
   projects: [{ name: "p", path: "/p", description: "P.", agentSandbox: { readPaths: ["${root}/versions/3.3.*"], writePaths: ["/h/.bundle", "${root}/nodenv/*"] } }],`)));
     expect(resolveSandboxPaths(effectiveAgentSandbox(config, "p"))).toEqual({
       sandbox: {
+        unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS,
         allowedDomains: [],
         readPaths: [`${root}/versions/3.3.0`],
         writePaths: [`${root}/versions/3.2.2/lib/ruby/gems/3.2.0`, `${root}/versions/3.3.0/lib/ruby/gems/3.3.0`, "/h/.bundle"],
@@ -226,4 +229,22 @@ describe("glob sandbox paths at agent launch", () => {
     });
     expect(claude.join(" ")).not.toContain("*");
   });
+});
+
+test("installer overrides replace defaults and project commands extend them", async () => {
+  const config = await loadConfig(configFile(CONFIG(`agentSandbox: { unsandboxedCommands: ["bundle install"] }, projects: [{ name: "p", path: "/p", description: "P", agentSandbox: { unsandboxedCommands: ["bundle install", "npm ci"] } }]`)));
+  expect(effectiveAgentSandbox(config, "p")?.unsandboxedCommands).toEqual(["bundle install", "npm ci"]);
+  config.agentSandbox!.unsandboxedCommands = [];
+  expect(effectiveAgentSandbox(config, "none")?.unsandboxedCommands).toEqual([]);
+});
+
+test("Claude expands only plain subcommands and retains all hard gates", () => {
+  const empty = { allowedDomains: [], readPaths: [], writePaths: [] };
+  expect(agentSandboxSettings({ ...empty, unsandboxedCommands: [] })).toEqual(agentSandboxSettings());
+  const settings = agentSandboxSettings({ ...empty, unsandboxedCommands: ["bundle install", "bundle install *", "npm ci *"] }) as any;
+  expect(settings.sandbox.excludedCommands).toEqual(["bundle install", "bundle install *", "npm ci *"]);
+  expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
+  expect(settings.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
+  const defaults = (agentSandboxSettings({ ...empty, unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS }) as any).sandbox.excludedCommands as string[];
+  expect(defaults.every((c) => !/^(bundle exec|npm run|bun test|bun run)( |$)/.test(c) && c.includes(" "))).toBe(true);
 });

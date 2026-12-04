@@ -52,7 +52,15 @@ export type AllowAuthors = z.infer<typeof AllowAuthorsSchema>;
  * toolchains (private gem/npm registries, version managers) the default sandbox
  * blocks. Human-only: it widens the agent sandbox, so sessions can't change it.
  */
+export const DEFAULT_UNSANDBOXED_COMMANDS = [
+  "bundle install", "bundle update", "bundle lock", "bundle add", "gem install",
+  "npm install", "npm ci", "yarn install", "yarn add", "pnpm install", "pnpm add",
+  "bun install", "bun add", "pip install", "uv sync", "uv add", "uv pip install",
+  "poetry install", "poetry lock", "go mod download", "cargo fetch",
+];
+
 export const AgentSandboxSchema = z.object({
+  unsandboxedCommands: z.array(z.string().min(1)).optional(),
   allowedDomains: z.array(z.string().min(1)).default([]),
   readPaths: z.array(z.string().min(1)).default([]),
   writePaths: z.array(z.string().min(1)).default([]),

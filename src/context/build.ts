@@ -1,16 +1,16 @@
 import { writeContextFile } from "../artifacts/store";
 import type { AgentKind } from "../db";
+import type { TlsTrustBlock } from "../config/tls-trust";
 import type { ClaudeReadDeny } from "../config/claude-policy";
-import type { RuntimeKind } from "../config/schema";
+import type { AgentSandbox, RuntimeKind } from "../config/schema";
 import { CREDENTIAL_DENY } from "../runtimes/grok";
-import type { RunOptions } from "../runtimes/types";
 import { userGuidanceSection } from "./user-guidance";
 
 export interface AgentContextParts {
   sessionId: string;
   agentId: string;
   projectName: string;
-  sandbox?: RunOptions["sandbox"];
+  sandbox?: AgentSandbox;
   gitPaths?: { readPaths: string[]; writePaths: string[] };
   /** agentSandbox globs that matched nothing at launch and were dropped. */
   unmatchedSandboxPatterns?: string[];
@@ -18,6 +18,7 @@ export interface AgentContextParts {
   tooBroadSandboxPatterns?: string[];
   /** Claude Code Read deny rules from settings outside Tack (claude runtime only). */
   claudeReadDenies?: ClaudeReadDeny[];
+  tlsTrustBlocked?: TlsTrustBlock[];
   runtime?: RuntimeKind;
   /** Defaults to `process.platform`; grok's network posture depends on it. */
   platform?: NodeJS.Platform;
@@ -119,6 +120,16 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "## Sandbox",
     "",
     "Shell commands run in an OS sandbox.",
+    ...(parts.runtime === "claude" ? [
+      ...(parts.sandbox?.unsandboxedCommands?.length ? [`These commands run outside the sandbox: ${parts.sandbox.unsandboxedCommands.map((c) => `\`${c}\``).join(", ")}. Use them for dependency installs and resolution.`] : []),
+      "There is no other way out of the sandbox.",
+      ...(reads.length ? ["Read/Grep/Glob only see the worktree; read the outside paths with shell commands such as cat, rg, and ls."] : []),
+      ...(parts.tlsTrustBlocked?.length ? [
+        "These TLS trust paths are blocked by Claude Code rules:",
+        ...parts.tlsTrustBlocked.map((b) => `- ${b.envVar}: ${b.path}, rule ${b.pattern} (${b.source})`),
+        `Other sandboxed HTTPS commands (curl, git over HTTPS, scripts) using these paths will fail${parts.sandbox?.unsandboxedCommands?.length ? "; the listed installers are unaffected" : ""}. Do not retry; report the exact command needed. Never copy or rename the cert, unset the variable, or use insecure or no-verify flags.`,
+      ] : []),
+    ] : []),
     networkLine(parts.runtime, domains, parts.platform ?? process.platform),
     writes.length ? `Writable outside your worktree: ${writes.join(", ")}.` : "Only your worktree is writable.",
     ...(reads.length

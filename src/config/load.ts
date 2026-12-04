@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { CONFIG_PATH, expandHome } from "../paths";
-import { ATTENDED_ROLES, ConfigSchema, isHttpMcpServer, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
+import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, isHttpMcpServer, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
 
 /**
  * Loads and validates the user's config. The config file is a `.ts` module that
@@ -121,20 +121,21 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
 }
 
 function expandSandbox(s: AgentSandbox): AgentSandbox {
-  return { allowedDomains: s.allowedDomains, readPaths: s.readPaths.map(expandHome), writePaths: s.writePaths.map(expandHome) };
+  return { ...s, allowedDomains: s.allowedDomains, readPaths: s.readPaths.map(expandHome), writePaths: s.writePaths.map(expandHome) };
 }
 
 /**
  * The sandbox allowances for `projectName`'s worktree agents: the de-duplicated
- * union of the top-level and per-project blocks, or undefined when both are empty
- * so the runtime argv stays exactly the default.
+ * union of the top-level and per-project blocks, including installer defaults.
  */
 export function effectiveAgentSandbox(config: TackConfig, projectName: string): AgentSandbox | undefined {
   const project = config.projects.find((p) => p.name === projectName)?.agentSandbox;
   const blocks = [config.agentSandbox, project].filter((b): b is AgentSandbox => !!b);
-  const union = (key: keyof AgentSandbox) => [...new Set(blocks.flatMap((b) => b[key]))];
-  const sandbox = { allowedDomains: union("allowedDomains"), readPaths: union("readPaths"), writePaths: union("writePaths") };
-  return Object.values(sandbox).some((v) => v.length) ? sandbox : undefined;
+  const union = (key: "allowedDomains" | "readPaths" | "writePaths") => [...new Set(blocks.flatMap((b) => b[key]))];
+  return {
+    allowedDomains: union("allowedDomains"), readPaths: union("readPaths"), writePaths: union("writePaths"),
+    unsandboxedCommands: [...new Set([...(config.agentSandbox?.unsandboxedCommands ?? DEFAULT_UNSANDBOXED_COMMANDS), ...(project?.unsandboxedCommands ?? [])])],
+  };
 }
 
 /** Home-expands a runtime's `bin` path, if set. */

@@ -146,3 +146,14 @@ test("Grok on Linux has no network without allowed domains and all hosts with an
     expect(written).not.toContain("registry.example");
   } finally { writer.mockRestore(); }
 });
+
+test("Claude context identifies installer exceptions, blocked TLS and shell-only outside reads", () => {
+  const section = sandboxSection({ runtime: "claude", sandbox: { allowedDomains: [], readPaths: ["/certs"], writePaths: [], unsandboxedCommands: ["bundle install"] }, tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/certs/ca.pem", pattern: "**/*.pem", source: "policy" }] });
+  expect(section).toContain("`bundle install`");
+  expect(section).toContain("no other way out");
+  expect(section).toContain("Read/Grep/Glob only see the worktree");
+  expect(section).toContain("SSL_CERT_FILE: /certs/ca.pem, rule **/*.pem (policy)");
+  expect(section).toContain("Do not retry");
+  expect(section).toContain("Never copy or rename");
+  expect(sandboxSection({ runtime: "codex", tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/certs/ca.pem", pattern: "**/*.pem", source: "policy" }] })).not.toContain("SSL_CERT_FILE");
+});

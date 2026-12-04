@@ -126,7 +126,7 @@ describe("grok .grok/ files", () => {
 
   test("sandbox writePaths become read_write and any allowed domain lifts the network restriction", () => {
     const out = grokSandboxToml(
-      { cwd: "/w", sandbox: { allowedDomains: ["rubygems.org"], readPaths: ["/r"], writePaths: ["/repo/.git/worktrees/a", "/repo/.git/objects", "/h/.gem"] } },
+      { cwd: "/w", sandbox: { unsandboxedCommands: [], allowedDomains: ["rubygems.org"], readPaths: ["/r"], writePaths: ["/repo/.git/worktrees/a", "/repo/.git/objects", "/h/.gem"] } },
       tmp(),
     );
     expect(out).toContain('read_write = ["/repo/.git/worktrees/a", "/repo/.git/objects", "/h/.gem"]');

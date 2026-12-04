@@ -165,6 +165,7 @@ test("supervisor never suggests nested sandbox paths and attributes Claude Code 
     "grants its whole subtree", "never suggest a path", "redundant",
     "`effective.agentSandbox.claudeReadDenies`", "outside Tack", "org-managed", "can't override",
     "which rule blocked which path", "Claude Code / org security policy", "Never suggest ways around such a rule",
+    "Installers run outside the sandbox by default", "tlsTrustBlocked", "Never suggest copying or renaming the cert", "switching runtime",
   ]) {
     expect(reporting).toContain(phrase);
   }

@@ -1,8 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { claudeReadDenies, type ClaudePolicyOptions } from "../config/claude-policy";
+import { blockedTlsTrust } from "../config/tls-trust";
 import { effectiveAgentSandbox, loadConfig } from "../config/load";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
-import type { AgentSandbox } from "../config/schema";
+import { DEFAULT_UNSANDBOXED_COMMANDS, type AgentSandbox } from "../config/schema";
 import { CONFIG_DENYLIST, commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConfig, type ConfigChange } from "../config/mutate";
 import { CONFIG_PATH } from "../paths";
 
@@ -14,21 +15,24 @@ function resolvedAgentSandbox(sandbox: AgentSandbox | undefined) {
     readable: [...new Set([...(resolved?.readPaths ?? []), ...writable])],
     writable,
     allowedDomains: resolved?.allowedDomains ?? [],
+    unsandboxedCommands: sandbox?.unsandboxedCommands ?? DEFAULT_UNSANDBOXED_COMMANDS,
     redundant,
   };
 }
 
-export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?: boolean; claudePolicy?: ClaudePolicyOptions } = {}) {
+export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?: boolean; claudePolicy?: ClaudePolicyOptions; env?: NodeJS.ProcessEnv } = {}) {
   const authored = redactConfig(await readAuthoredConfig(configPath));
   let effective: Record<string, unknown>;
   try {
     const c = await loadConfig(configPath);
+    const denies = claudeReadDenies(opts.claudePolicy);
     effective = {
       prWatch: c.prWatch, baseCache: c.baseCache, agentReuse: c.agentReuse, dashboard: c.dashboard,
       autoOpenPrs: c.autoOpenPrs, autoLinkPrs: c.autoLinkPrs, draftPrs: c.draftPrs, roles: c.roles,
       agentSandbox: {
         ...resolvedAgentSandbox(c.agentSandbox),
-        claudeReadDenies: claudeReadDenies(opts.claudePolicy),
+        claudeReadDenies: denies,
+        tlsTrustBlocked: blockedTlsTrust(denies, opts.env),
         projects: Object.fromEntries(c.projects.filter((p) => p.agentSandbox)
           .map((p) => [p.name, resolvedAgentSandbox(effectiveAgentSandbox(c, p.name))])),
       },
