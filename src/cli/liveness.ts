@@ -59,7 +59,7 @@ export function agentDisplayStatus(a: AgentRow): { label: string; color?: string
     } catch { /* A missing report should not prevent rendering agent status. */ }
   }
   if (a.kind === "pr_fix") {
-    if (a.status === "done" && !a.post_fixed_at) return { label: "pushing", color: "yellow" };
+    if (a.status === "done" && !a.post_fixed_at) return { label: a.fix_outcome === "awaiting_signature" ? "awaiting signature" : "pushing", color: "yellow" };
     switch (a.fix_outcome) {
       case "pushed": return { label: "done", color: "green" };
       case "no_changes": return { label: "no-op", color: "gray" };

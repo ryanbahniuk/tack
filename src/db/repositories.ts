@@ -15,7 +15,7 @@ export type CostSource = "runtime" | "pricing";
  * `manual` is a human's hand-edited workspace: a worker-shaped row (own worktree,
  * PR-able) that has no runtime conversation and must never be executed. */
 export type AgentKind = "pr_fix" | "review" | "manual";
-export type AgentFixOutcome = "pushed" | "no_changes" | "push_rejected" | "not_pushed" | "stopped" | "failed";
+export type AgentFixOutcome = "pushed" | "awaiting_signature" | "no_changes" | "push_rejected" | "not_pushed" | "stopped" | "failed";
 /** GitHub's mergeability verdict for a PR. UNKNOWN = not computed yet (retry later). */
 export type PrMergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
 /** Last-polled CI rollup of the PR head; "none" means the head has no checks. */

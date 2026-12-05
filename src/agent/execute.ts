@@ -35,6 +35,7 @@ import { checkModelOffered } from "../runtimes/availability";
 import { selfCommand } from "../process/self";
 import { uuid } from "../util/id";
 import { worktreeGitPaths } from "../worktree/git-paths";
+import { triggerPrWatch } from "../prwatch/watch";
 import { MANUAL_NOT_RUNNABLE } from "../session/manual";
 
 /** Creates the agent record and persists its prompt — fast, in-process. The heavy
@@ -85,7 +86,7 @@ export function prepareAgent(input: {
 export async function* runAgent(
   agentId: string,
   config: TackConfig,
-  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean } = {},
+  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch } = {},
 ): AsyncGenerator<AgentEvent, { ok: boolean; agent: AgentRow }> {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
@@ -109,6 +110,7 @@ export async function* runAgent(
   if (offered.ok === false) {
     setAgentError(agent.id, offered.message);
     setAgentStatus(agent.id, "failed");
+    nudgePrWatch(agent, config, options.triggerPrWatch);
     yield { type: "error", message: offered.message };
     yield { type: "done", ok: false };
     return { ok: false, agent: getAgent(agent.id)! };
@@ -264,6 +266,7 @@ export async function* runAgent(
   // tail is a reasonable fallback when the runtime emitted no explicit error.
   if (!ok) setAgentError(agent.id, lastError ?? transcript.trim().slice(-500) ?? null);
   setAgentStatus(agent.id, ok ? "done" : "failed");
+  nudgePrWatch(agent, config, options.triggerPrWatch);
 
   return { ok, agent: getAgent(agent.id)! };
 }
@@ -341,4 +344,9 @@ export async function* executeAgent(input: {
   const agent = prepareAgent(input);
   setAgentPid(agent.id, process.pid);
   return yield* runAgent(agent.id, input.config);
+}
+
+export function nudgePrWatch(agent: AgentRow, config: TackConfig, trigger = triggerPrWatch): void {
+  if (agent.kind !== "pr_fix" || !agent.session_pr_id) return;
+  void Promise.resolve().then(() => trigger(agent.session_id, config, undefined, { prId: agent.session_pr_id! })).catch(() => {});
 }

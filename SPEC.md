@@ -1077,7 +1077,7 @@ end with the marker so Tack never ingests itself. Empty declined replies are ski
 Unreported items become `declined` with no reply; a failed run marks its items `failed` (never retried
 automatically). It's latched per item (`handled_at`) and per agent
 (`post_fixed_at`), so it never double-posts. The agent stores the post-fix outcome
-and full pushed SHA independently of its runtime status. The dashboard shows
+and full pushed SHA independently of its runtime status. If Tack cannot sign, it retains the feedback and proposal and retries each watch pass, reporting `awaiting_signature`; after 24 hours it fails the run. `wait_for_agents` waits for post-fix when watch is enabled, but returns for `awaiting_signature` so the human can unlock signing. The dashboard shows
 `pushing` between successful runtime completion and post-fix completion, then
 `done` only for a successful push, `no-op` for no commits, `rejected` for a rejected
 push, or `unpushed` when autoPush is off. Failed/stopped runs keep their status;

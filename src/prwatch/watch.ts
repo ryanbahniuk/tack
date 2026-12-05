@@ -29,6 +29,7 @@ import {
   listSessionPrs,
   listUnassignedPrFeedback,
   markAgentPostFixed,
+  setAgentFixOutcome,
   markSessionPrReadyPromoted,
   markPrFeedbackHandled,
   prFeedbackSourceIds,
@@ -604,7 +605,7 @@ export function prFixCapReached(sessionPrId: string, config: TackConfig): { reac
 
 /** Post-fix outcomes that mean nothing usable reached the PR: such a run never
  * becomes a lineage head, and its row is never reused for the next run. */
-const UNUSABLE_FIX_OUTCOMES: ReadonlySet<string> = new Set(["failed", "stopped", "push_rejected"]);
+const UNUSABLE_FIX_OUTCOMES: ReadonlySet<string> = new Set(["failed", "stopped", "push_rejected", "awaiting_signature"]);
 
 /** Failed fixes never become a lineage head, including successful runtime runs
  * whose push was rejected. Legacy successful rows have no post-fix outcome. */
@@ -939,6 +940,8 @@ export function prFixCommitSubject(items: Pick<PrFeedbackRow, "source_kind">[], 
  * `handled_at` are skipped and the agent is latched with `post_fixed_at` at the end, so a crash midway resumes
  * cleanly on the next tick (re-pushing an already-pushed sha is a no-op).
  */
+const SIGNATURE_RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 export async function postFix(
   agent: AgentRow,
   pr: SessionPrRow,
@@ -954,6 +957,24 @@ export async function postFix(
   const clearProposal = () => {
     try { clearPrDescription(pr.session_id, agent.id, "proposed"); }
     catch (err) { log(`${tag}: clearing description proposal failed: ${(err as Error).message}`); }
+  };
+
+  const signingFailure = (reason: string, detail: string) => {
+    if (!agent.finished_at || Date.now() - Date.parse(agent.finished_at) < SIGNATURE_RETRY_WINDOW_MS) {
+      const waiting = `Waiting for commit signing: ${reason}. Unlock your signing agent (e.g. 1Password); Tack retries automatically.`;
+      setAgentFixOutcome(agent.id, "awaiting_signature");
+      setAgentError(agent.id, waiting);
+      return log(`${tag}: ${waiting}`);
+    }
+    const message = `Cannot push ${agent.branch}: ${detail}. Unlock your signing agent and retry with fix_pr.`;
+    clearProposal();
+    for (const f of items) {
+      markPrFeedbackHandled(f.id, { decision: "failed" });
+      for (const d of listPrDependencies(pr.session_id)) if (d.feedback_id === f.id) updatePrDependency(d.id, { status: "failed", detail: message });
+    }
+    setAgentError(agent.id, message);
+    markAgentPostFixed(agent.id, "failed");
+    return log(`${tag}: ${message}`);
   };
 
   // Stopped by the human (session stop): nothing reached the PR, so hand its items
@@ -984,7 +1005,8 @@ export async function postFix(
     try {
       await commitWorktreeAsync(agent.worktree_path, prFixCommitSubject(items, pr));
     } catch (err) {
-      log(`${tag}: safety-net commit failed: ${(err as Error).message}`);
+      const reason = err instanceof Error ? err.message : String(err);
+      return signingFailure(reason, `safety-net commit failed: ${reason}`);
     }
     const head = await worktreeHead(agent.worktree_path);
     const base = agent.diff_base ?? await worktreeBase(project.path, agent.branch);
@@ -992,15 +1014,7 @@ export async function postFix(
       if (config.prWatch.autoPush) {
         const signing = await ensureSignedCommits(agent.worktree_path, agent.branch);
         if (signing.status === "error") {
-          const message = `Cannot push ${agent.branch}: re-signing ${signing.unsigned} unsigned commit(s) failed: ${signing.error}. Unlock your signing agent and retry with fix_pr.`;
-          clearProposal();
-          for (const f of items) {
-            markPrFeedbackHandled(f.id, { decision: "failed" });
-            for (const d of listPrDependencies(pr.session_id)) if (d.feedback_id === f.id) updatePrDependency(d.id, { status: "failed", detail: message });
-          }
-          setAgentError(agent.id, message);
-          markAgentPostFixed(agent.id, "failed");
-          return log(`${tag}: ${message}`);
+          return signingFailure(signing.error, `re-signing ${signing.unsigned} unsigned commit(s) failed: ${signing.error}`);
         }
         const push = await pushBranch(project.path, agent.branch, pr.head_branch);
         if (!push.ok) {
@@ -1123,6 +1137,7 @@ export async function postFix(
     const fixed = f.decision === "fixed" && outcome !== "not_pushed";
     updatePrDependency(d.id, { status: fixed ? "bumped" : "failed", detail: fixed ? "Dependency updated" : (f.reply_ref ? readArtifact(f.reply_ref) : "Fix did not report fixed") });
   }
+  if (agent.fix_outcome === "awaiting_signature") setAgentError(agent.id, null);
   markAgentPostFixed(agent.id, outcome, pushedSha ?? undefined);
   log(`${tag}: post-fix complete (${items.length} item(s))`);
 }

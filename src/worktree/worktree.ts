@@ -622,7 +622,8 @@ export async function worktreeHead(worktreePath: string): Promise<string | null>
  * Throws with git's reason if the commit itself fails. */
 export async function commitWorktreeAsync(worktreePath: string, message: string): Promise<boolean> {
   const status = await gitAsync(["status", "--porcelain"], worktreePath);
-  if (status.code !== 0 || status.out === "") return false;
+  if (status.code !== 0) throw new Error(`git status failed: ${status.err || status.out}`);
+  if (status.out === "") return false;
   for (const args of [["add", "-A"], ["commit", "-m", message]]) {
     const r = await gitAsync(args, worktreePath);
     if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${r.err || r.out}`);
