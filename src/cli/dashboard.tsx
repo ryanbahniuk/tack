@@ -1607,11 +1607,16 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     const sessions = rows.filter(v => v.session.status !== "on_hold");
     const hold = rows.filter(v => v.session.status === "on_hold");
     const height = Math.max(9, bodyBudget + 1);
-    const heights = boardTileHeights(height, boardPrs.length + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), hold.length);
+    const holdIndex = Math.max(0, hold.findIndex(v => v.session.id === cursorId));
+    const activeHold = boardFocus === "hold" ? hold[holdIndex] : undefined;
+    const holdExpanded = activeHold ? sessionRowLines(activeHold, true, frame, config, contentWidth, sessionStatus.get(activeHold.session.id)) : [];
+    const holdContent = activeHold ? hold.length - 1 + holdExpanded.length : hold.length;
+    const sessionsChrome = 3 + Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) + statusRows;
+    const heights = boardTileHeights(height, boardPrs.length + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), holdContent, boardFocus, sessionsChrome + 1);
     const renderSessions = (items: View[], tile: "sessions" | "hold", available: number) => {
       const index = Math.max(0, items.findIndex(v => v.session.id === cursorId));
       const active = boardFocus === tile ? items[index] : undefined;
-      const expanded = active ? sessionRowLines(active, true, frame, config, contentWidth, sessionStatus.get(active.session.id)) : [];
+      const expanded = active ? tile === "hold" ? holdExpanded : sessionRowLines(active, true, frame, config, contentWidth, sessionStatus.get(active.session.id)) : [];
       const counts = items.map((_, i) => active && i === index ? expanded.length : 1);
       const window = windowSessionLines(counts, index, Math.max(0, available));
       const lines: React.ReactElement<React.ComponentProps<typeof Text>>[] = [];
@@ -1637,7 +1642,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     return <Box flexDirection="column" maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
       <Box flexDirection="row" height={height} flexShrink={0}>
         <Box flexDirection="column" width={listWidth}>
-          <Pane focused={boardFocus === "sessions"} height={heights[0]}>{header}{globalLine}<Text bold>Sessions</Text>{sessions.length ? renderSessions(sessions, "sessions", heights[0] - 3 - Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) - statusRows) : <Text dimColor>No sessions.</Text>}</Pane>
+          <Pane focused={boardFocus === "sessions"} height={heights[0]}>{header}{globalLine}<Text bold>Sessions</Text>{sessions.length ? renderSessions(sessions, "sessions", heights[0] - sessionsChrome) : <Text dimColor>No sessions.</Text>}</Pane>
           <Pane focused={boardFocus === "prs"} height={heights[1]}><Text bold>Open PRs</Text>{boardPrs.length === 0 && <Text dimColor>No open PRs.</Text>}{prWindow.above > 0 && <Text dimColor>↑ {prWindow.above} more</Text>}{prLines}{prWindow.below > 0 && <Text dimColor>↓ {prWindow.below} more</Text>}</Pane>
           <Pane focused={boardFocus === "hold"} height={heights[2]}><Text bold>On hold</Text>{hold.length ? renderSessions(hold, "hold", heights[2] - 3) : <Text dimColor>No sessions on hold.</Text>}</Pane>
         </Box>
