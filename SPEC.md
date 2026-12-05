@@ -798,7 +798,7 @@ uncommitted edits, or executable size/mtime for compiled Tack. Missing stamps on
 live legacy processes count as stale; `unknown` versions never do. Watchers stamp
 their own code and config versions at startup. Config versions are SHA-256 hashes
 of `CONFIG_PATH` contents, read fresh on every check. A live component is stale when
-either code or config differs; missing/unreadable config returns `unknown`.
+either code or config differs; missing/unreadable config returns `unknown`. Ops stamps code and config versions in its state.json; `tack ops` refreshes a stale live ops session by resuming its conversation with a restart notice.
 
 Ops config edits: `read_config` returns the raw authored config (with
 `supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings, and
@@ -817,7 +817,7 @@ from. `supervisorMcpServers`, `runtimes`, `readAllowlist`, `bootRecipes`,
 run commands or widen access. Replacing a project keeps its `boot` and
 `agentSandbox`. A write changes the config hash, so every live session is
 marked stale; this is not restamped. Launch-time settings (`autoOpenPrs`,
-`autoLinkPrs`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. `tack ops --restart` reloads the ops agent.
+`autoLinkPrs`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.
 Dashboard `C` opens config in `$VISUAL` / `$EDITOR` (fallback `vim`, else `vi`) in every layout,
 even with no sessions. Unchanged config shows a notice; invalid edits retain the
 previous config without refreshing sessions. Valid changes reload dashboard config

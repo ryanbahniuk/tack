@@ -1,3 +1,5 @@
+import { waitUntilGone } from "../process/wait";
+export { waitUntilGone } from "../process/wait";
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
 import { isSessionOpen } from "../db";
 import { hasUnresolvedDependencies } from "../db";
@@ -61,12 +63,6 @@ export function refreshBlockedReason(session: SessionRow, probes = {
   // tmux TUI is unconditionally busy.
   if (!probes.tmux && probes.alive(session.pid)) return "headless supervisor runner is still alive";
   return null;
-}
-
-export async function waitUntilGone(alive: () => boolean): Promise<boolean> {
-  const deadline = Date.now() + 1500;
-  while (alive() && Date.now() < deadline) await Bun.sleep(75);
-  return !alive();
 }
 
 /** Stop a session's supervisor so a caller can launch its replacement: ask a tmux
