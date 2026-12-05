@@ -1,13 +1,33 @@
 import { expect, test } from 'bun:test';
-import { opsContext, opsDecision, opsLaunchPlan } from './launch';
+import { opsContext, opsDecision, opsLaunchPlan, opsStale, opsState } from './launch';
 import { statusHintText } from '../session/tmux';
 
 test('ops attaches to a live TUI and otherwise resumes a stored conversation', () => {
   expect(opsDecision(true, 'ref', false)).toBe('attach');
   expect(opsDecision(false, 'ref', false)).toBe('resume');
   expect(opsDecision(false, undefined, false)).toBe('fresh');
-  expect(opsLaunchPlan(true, 'ref', true)).toEqual({ kill: true, decision: 'resume' });
-  expect(opsLaunchPlan(true, 'ref', false)).toEqual({ kill: false, decision: 'attach' });
+  expect(opsLaunchPlan(true, 'ref', true)).toEqual({ kill: true, decision: 'resume', refreshed: false });
+  expect(opsLaunchPlan(true, 'ref', false)).toEqual({ kill: false, decision: 'attach', refreshed: false });
+});
+
+test('stale live ops sessions refresh while explicit restarts are distinct', () => {
+  expect(opsLaunchPlan(true, 'ref', false, true)).toEqual({ kill: true, decision: 'resume', refreshed: true });
+  expect(opsLaunchPlan(true, undefined, false, true)).toEqual({ kill: true, decision: 'fresh', refreshed: true });
+  expect(opsDecision(true, 'ref', false, true)).toBe('resume');
+  expect(opsLaunchPlan(true, undefined, true, true)).toEqual({ kill: true, decision: 'fresh', refreshed: false });
+  expect(opsLaunchPlan(false, 'ref', false, true)).toEqual({ kill: false, decision: 'resume', refreshed: false });
+});
+
+test('ops version stamps determine staleness, except unknown identities', () => {
+  const probes = { code: 'code', config: 'config' };
+  const state = opsState('model', 'ref', probes);
+  expect(state).toEqual({ model: 'model', resumeRef: 'ref', codeVersion: 'code', configVersion: 'config' });
+  expect(opsStale(undefined, probes)).toBe(true);
+  expect(opsStale(state, probes)).toBe(false);
+  expect(opsStale({ ...state, codeVersion: 'old' }, probes)).toBe(true);
+  expect(opsStale({ ...state, configVersion: 'old' }, probes)).toBe(true);
+  expect(opsStale({ ...state, codeVersion: 'unknown', configVersion: 'unknown' }, probes)).toBe(false);
+  expect(opsStale(undefined, { code: 'unknown', config: 'unknown' })).toBe(false);
 });
 
 test('ops status points back to its launcher', () => {

@@ -68,7 +68,7 @@ const CONFIG_WRITTEN_NOTE =
   "Config written. Every live session (supervisors and PR watchers) is now marked stale. " +
   "autoOpenPrs, autoLinkPrs, draftPrs, roles.supervisor, personas and jira take full effect in a session only after " +
   "`tack session restart <id>` (or `--all`, or dashboard `S` → `r`). roles.agent, projects and models apply " +
-  "on a session's next tool call. `tack ops --restart` reloads this ops agent. Tell the human which of their changes need a restart.";
+  "on a session's next tool call. Ops reloads onto the new config the next time it is opened with `tack ops` or dashboard `O`; `tack ops --restart` forces a reload now. Tell the human which of their changes need a restart.";
 
 export async function requestConfigUpdate(
   client: Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">,

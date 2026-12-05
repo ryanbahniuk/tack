@@ -108,6 +108,8 @@ test("update_config writes only on accept, after showing the diff", async () => 
   const result = await requestConfigUpdate(c, change, "Human asked for more effort", path);
   expect(result).toMatchObject({ written: true, changedPaths: ['models["gpt-6.1-sol"].effort'] });
   expect(result.note).toContain("tack session restart");
+  expect(result.note).toContain("next time it is opened with `tack ops` or dashboard `O`");
+  expect(result.note).toContain("`tack ops --restart` forces a reload now");
   const [[request]] = c.elicitInput.mock.calls as unknown as [[{ message: string }]];
   expect(request.message).toContain("Reason: Human asked for more effort");
   expect(request.message).toContain('- models["gpt-6.1-sol"].effort');

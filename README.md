@@ -167,7 +167,7 @@ The dashboard is the primary way to drive Tack.
 tack dashboard
 ```
 
-The global ops agent answers questions across sessions and about how Tack works using its built-in docs, CLI help, and your config, and can perform lifecycle actions and change config after you confirm the diff. Run `tack ops --restart` to reload it. Its destructive actions require approval; those actions are unavailable when ops uses Codex, which cannot enforce per-tool approval. Session creation requires the selected supervisor model to use Claude so the human can approve its plan.
+The global ops agent answers questions across sessions and about how Tack works using its built-in docs, CLI help, and your config, and can perform lifecycle actions and change config after you confirm the diff. Ops reloads onto new Tack code or config when opened; `tack ops --restart` forces a reload. Its destructive actions require approval; those actions are unavailable when ops uses Codex, which cannot enforce per-tool approval. Session creation requires the selected supervisor model to use Claude so the human can approve its plan.
 
 The dashboard shows a live Session → Agent → PR tree with cost, liveness and PR and ticket status. On terminals at least 140 columns wide it opens in split view, with work on the left and **Insights** on the right.
 
@@ -178,7 +178,7 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | `j` / `k` | Move |
 | `enter` / `o` | Open (rejoin) the selected session's supervisor |
 | `c` | Create a new session |
-| `O` | Open the global ops agent (`tack ops`); detach and reopen to continue. Use `tack ops --restart` to reload it |
+| `O` | Open the global ops agent (`tack ops`); detach and reopen to continue and refresh stale code or config. Use `tack ops --restart` to force a reload |
 | `v` | Agents picker: `enter`/`o`/`v` shows output (a live follow for running agents), `e` edits a worktree, `n` opens the `T` shell picker |
 | `T` | Shell picker for the selected session: one row per open/draft PR (`PR #N <title> · <project>`, reusing its PR workspace when one exists), then existing scratch workspaces, then `New scratch · <project>`. `enter` opens `$SHELL` in it (creating it first if needed), `e` opens your editor instead, `D` discards the workspace after a `y` confirmation that names any uncommitted or unpushed work; `j`/`k` move, `esc`/`q` cancel |
 | `S` | Session actions: `c` new, `m` view amendments, `D` README actions, `r` restart, `b` boot, `B` unboot, `h` hold/unhold, `x` stop, `a` archive/unarchive, `d` delete. Restart asks first, parks the supervisor in tmux, revives dropped agents and restarts a dead or stale PR watcher. README actions offer `r` refresh (regenerate and republish to the current destination, or the default; asks first and names it), `o` open, `c` copy and `p` publish to… (pick Claude Artifact / Confluence / Google Doc / local, then confirm); open and copy need an existing README |

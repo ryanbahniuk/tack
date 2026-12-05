@@ -1881,7 +1881,7 @@ const prune = defineCommand({
 
 const ops = defineCommand({
   meta: { name: "ops", description: "Open the Tack operations agent" },
-  args: { restart: { type: "boolean", description: "Restart the ops agent", default: false } },
+  args: { restart: { type: "boolean", description: "Force a reload of the ops agent", default: false } },
   async run({ args }) { const outcome = await launchOps(await loadConfig(), args.restart); console.log(outcome.detached ? "Ops detached. Reopen with tack ops." : "Ops exited. Reopen with tack ops."); },
 });
 
