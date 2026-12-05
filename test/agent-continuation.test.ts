@@ -180,7 +180,7 @@ test("lineage selection skips runtime and post-fix failures; continuation row re
   expect(result.agent.id).not.toBe(a.id);
   const seen: RunOptions[] = []; mockRuntime(seen, [{ type: "done", ok: true }]);
   const diff = spyOn(worktrees, "worktreeDiff").mockReturnValue("only this run"); mocks.push(diff);
-  for await (const _ of runAgent(result.agent.id, config)) {}
+  for await (const _ of runAgent(result.agent.id, config, { triggerPrWatch: async () => ({ kind: "disabled" }) })) {}
   expect(diff.mock.calls[0]![1]).toBe("run-base");
   expect(seen[0]).toMatchObject({ resume: true, fork: true, sessionRef: "latest", cwd: "/tmp" });
   expect(seen[0]!.prompt).toContain("PR");
@@ -360,7 +360,9 @@ test("later fixes requeue the same pr_fix row and resume its own conversation wi
     { type: "session", ref: "fix-conversation-2" }, { type: "cost", usd: 1, source: "pricing" }, { type: "done", ok: true },
   ]);
   const diff = spyOn(worktrees, "worktreeDiff").mockReturnValue("only run 2"); mocks.push(diff);
-  for await (const _ of runAgent(fix.id, config)) {}
+  let nudged = false;
+  for await (const _ of runAgent(fix.id, config, { triggerPrWatch: () => { nudged = true; return new Promise(() => {}); } })) {}
+  expect(nudged).toBe(true);
   expect(seen[0]).toMatchObject({ resume: true, fork: true, sessionRef: "fix-conversation", cwd: "/tmp" });
   expect(seen[0]!.prompt).toContain("IC_2");
   expect(diff.mock.calls[0]![1]).toBe("base-2");

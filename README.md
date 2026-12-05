@@ -98,7 +98,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 1. Pressing `c` puts you in the supervisor's own interactive chat (Claude Code or Codex). Describe the problem you are trying to solve.
 2. The supervisor reads Tack-owned snapshots of the relevant repos and proposes a plan. An **approval prompt** appears. If it doesn't, type `/approve` in the chat or run `tack session approve <session>`.
 3. Agents spawn in their own worktrees. Detach with `prefix d` or exit the chat to get back to the dashboard. Agents show up in its Session → Agent → PR tree with cost and liveness. Press `enter` or `o` on a session to rejoin its supervisor.
-4. When the work is done, the supervisor commits, pushes and opens **draft PRs**, one per unit of work, and a PR watch process takes over from there. When `commit.gpgsign` is enabled, Tack signs unsigned agent commits before pushing.
+4. When the work is done, the supervisor commits, pushes and opens **draft PRs**, one per unit of work, and a PR watch process takes over from there. When `commit.gpgsign` is enabled, Tack signs unsigned agent commits before pushing. If post-fix signing is blocked, unlock the signing agent; Tack retries automatically for 24 hours. `wait_for_agents` waits for post-fix processing and reports when signing needs attention.
 
 ---
 

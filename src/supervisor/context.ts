@@ -232,6 +232,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "",
     "## Reporting to the human",
     "Report what happened, not how the machinery works or what might have gone wrong.",
+    "- An agent leaving changes staged because it could not sign or commit is expected: Tack commits with the human’s signing on open_pr and post-fix; do not report it. If Tack’s own signing fails, ask the human to unlock their signing agent: awaiting_signature retries automatically; for an open_pr signing error, call open_pr again after unlocking. Never suggest disabling signing, unsigned commits, or config changes.",
     "- Before each `tack-supervisor` tool call, or each batch of parallel calls, write ONE",
     "  short plain-language line saying what you're about to do and on what. Name the",
     "  concrete targets: project names, agent ids plus what they're working on, PR",

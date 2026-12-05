@@ -1230,7 +1230,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       title: "Wait for agents",
       description:
         "Block until the given agents (or all agents) reach a terminal state (done/failed/stopped), or the " +
-        "timeout elapses. Returns their final status. Prefer this over polling check_agents.\n\n" +
+        "timeout elapses. With PR watch enabled, waits for post-fix processing. Returns their final status. Prefer this over polling check_agents.\n\n" +
         "This is also how the system routes amendments to you: if an agent proposes an amendment to the shared " +
         "contract while you wait, this returns early with `pendingAmendments` set (and done=false). Adjudicate " +
         "each with resolve_amendment (updating the shared context if you accept), then call wait_for_agents " +
@@ -1266,7 +1266,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           });
         }
         const agents = listAgents(sessionId).filter((a) => !agentIds || agentIds.includes(a.id));
-        if (agents.length > 0 && agents.every((a) => TERMINAL.includes(a.status))) {
+        const config = await reloader.get();
+        if (agents.length > 0 && agents.every((a) => agentWaitTerminal(a, config.prWatch.enabled))) {
           return text({ done: true, agents: agents.map(agentSummary) });
         }
         await sleep(3000);
@@ -1294,6 +1295,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const diff = a.kind === "manual" && repo ? manualWorkspaceDiff(a, repo) : readArtifact(a.diff_ref);
       return text({
         status: a.status,
+        ...fixState(a),
+        ...(a.kind === "pr_fix" && !a.post_fixed_at && a.fix_outcome === "awaiting_signature" ? { note: "Tack’s signing is blocked; it retries every PR-watch pass. Ask the human to unlock their signing agent." } : a.kind === "pr_fix" && !a.post_fixed_at ? { note: "Tack commits staged or uncommitted changes with the human’s signing setup and pushes them; an agent-reported signing failure is not a blocker." } : {}),
         ...(a.kind ? { kind: a.kind } : {}),
         cost: a.cost,
         ...(a.kind === "manual" && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
@@ -1383,9 +1386,18 @@ function text(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
 }
 
+export function agentWaitTerminal(a: ReturnType<typeof listAgents>[number], watcherEnabled: boolean): boolean {
+  return TERMINAL.includes(a.status) && !(watcherEnabled && a.kind === "pr_fix" && a.status === "done" && !a.post_fixed_at && a.fix_outcome !== "awaiting_signature");
+}
+
+function fixState(a: ReturnType<typeof listAgents>[number]) {
+  return a.kind === "pr_fix" ? { postFix: a.post_fixed_at ? a.fix_outcome : a.fix_outcome === "awaiting_signature" ? "awaiting_signature" : "pending", pushedSha: a.fix_pushed_sha, ...(a.error ? { error: a.error } : {}) } : {};
+}
+
 function agentSummary(a: ReturnType<typeof listAgents>[number]) {
   return {
     id: a.id,
+    ...fixState(a),
     ...(a.kind ? { kind: a.kind } : {}),
     ...(a.kind === "manual" && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
     project: a.project_name,

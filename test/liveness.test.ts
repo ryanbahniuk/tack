@@ -110,6 +110,7 @@ describe("agentDisplayStatus", () => {
 
   test("successful runtime completion stays yellow while post-fix is pending", () => {
     expect(agentDisplayStatus({ ...fix, post_fixed_at: null })).toEqual({ label: "pushing", color: "yellow" });
+    expect(agentDisplayStatus({ ...fix, post_fixed_at: null, fix_outcome: "awaiting_signature" })).toEqual({ label: "awaiting signature", color: "yellow" });
   });
 
   test("maps every persisted post-fix outcome", () => {

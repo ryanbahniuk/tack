@@ -1203,6 +1203,55 @@ describe("postFix outcomes", () => {
     });
   }
 
+  for (const mode of ["re-sign", "safety-net commit"] as const) for (const expired of [false, true]) {
+    test(`${mode} signing failure ${expired ? "expires after 24 hours" : "retries and pushes after unlocking"}`, async () => {
+      const root = mkdtempSync(join(tmpdir(), "tack-sign-retry-"));
+      const run = (cmd: string, ...args: string[]) => {
+        const result = Bun.spawnSync([cmd, ...args], { cwd: root });
+        if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+        return result.stdout.toString().trim();
+      };
+      try {
+        run("ssh-keygen", "-t", "ed25519", "-N", "", "-f", join(root, "key"));
+        run("git", "init", "--bare", "remote.git");
+        run("git", "init", "-b", "fix", "repo");
+        const repo = join(root, "repo");
+        const git = (...args: string[]) => run("git", "-C", repo, ...args);
+        git("config", "user.name", "Test"); git("config", "user.email", "test@example.com");
+        git("config", "commit.gpgsign", "false");
+        git("commit", "--allow-empty", "-m", "base");
+        const base = git("rev-parse", "HEAD");
+        git("remote", "add", "origin", join(root, "remote.git")); git("push", "origin", "HEAD:refs/heads/pr");
+        if (mode === "re-sign") git("commit", "--allow-empty", "-m", "fix");
+        else { writeFileSync(join(repo, "fix.txt"), "fixed\n"); git("add", "fix.txt"); }
+        git("config", "commit.gpgsign", "true"); git("config", "gpg.format", "ssh");
+        git("config", "gpg.ssh.program", mode === "re-sign" ? "/usr/bin/ssh-keygen" : join(root, "missing-program"));
+        git("config", "user.signingkey", mode === "re-sign" ? join(root, "missing") : join(root, "key"));
+        const { a, pr } = setup();
+        setAgentWorktree(a.id, repo, "fix");
+        getDb().prepare("UPDATE agents SET diff_base = ?, finished_at = ? WHERE id = ?").run(base, expired ? new Date(Date.now() - 25 * 3600_000).toISOString() : new Date().toISOString(), a.id);
+        writePrDescription(pr.session_id, a.id, "proposed", "proposal");
+        await postFix(getAgent(a.id)!, pr, project(repo), config(), log);
+        expect(run("git", "--git-dir", "remote.git", "rev-parse", "refs/heads/pr")).toBe(base);
+        if (mode === "safety-net commit") expect(git("diff", "--cached", "--name-only")).toBe("fix.txt");
+        if (expired) {
+          expect(getAgent(a.id)).toMatchObject({ fix_outcome: "failed", post_fixed_at: expect.any(String) });
+          expect(listAgentPrFeedback(a.id)[0]).toMatchObject({ decision: "failed", handled_at: expect.any(String) });
+        } else {
+          expect(getAgent(a.id)).toMatchObject({ fix_outcome: "awaiting_signature", post_fixed_at: null, error: expect.stringContaining("Waiting for commit signing") });
+          expect(listAgentPrFeedback(a.id)[0]!.handled_at).toBeNull();
+          expect(readPrDescription(pr.session_id, a.id, "proposed")).toBe("proposal");
+          git("config", "user.signingkey", join(root, "key"));
+          git("config", "gpg.ssh.program", "/usr/bin/ssh-keygen");
+          await postFix(getAgent(a.id)!, pr, project(repo), config(), log);
+          const result = getAgent(a.id)!;
+          expect(result).toMatchObject({ fix_outcome: "pushed", post_fixed_at: expect.any(String), error: null });
+          expect(run("git", "--git-dir", "remote.git", "rev-parse", "refs/heads/pr")).toBe(result.fix_pushed_sha!);
+        }
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+  }
+
   for (const outcome of ["pushed", "no_changes", "not_pushed", "push_rejected"] as const) {
     test(`${outcome} from local git post-fix`, async () => {
       const root = mkdtempSync(join(tmpdir(), "tack-post-fix-"));
