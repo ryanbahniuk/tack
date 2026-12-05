@@ -12,6 +12,7 @@ import { z } from "zod";
 import { loadConfig, modelForRole, resolveModel } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { readConfigView } from "./config-tools";
+import { readDiffPage } from "./diff-pages";
 import { CONFIG_PATH } from "../paths";
 import { getSession, getSessionPr } from "../db";
 import {
@@ -1280,11 +1281,17 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     "read_agent_output",
     {
       title: "Read agent output",
-      description: "Read an agent's final result and a preview of its diff.",
-      inputSchema: { agentId: z.string() },
+      description:
+        "Read an agent's final result and its diff, 200 lines per page. `diffFiles` lists every changed file; " +
+        "pass `path` to read one file or directory and `offset` (from `nextOffset`) to page through a truncated diff.",
+      inputSchema: {
+        agentId: z.string(),
+        path: z.string().optional(),
+        offset: z.number().int().nonnegative().optional(),
+      },
       annotations: { readOnlyHint: true },
     },
-    async ({ agentId }) => {
+    async ({ agentId, path, offset }) => {
       const config = await reloader.get();
       const a = getAgent(agentId);
       if (!a) throw new Error(`Unknown agent ${agentId}`);
@@ -1305,7 +1312,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           ? (a.session_pr_id ? "(PR workspace — the human's hand edits on a PR branch; they push from its worktree with git.)" : "(scratch workspace — the human's hand edits; no agent output. Open it as a PR with open_pr only if the human asks.)")
           : output || "(no textual output captured)",
         ...(a.kind === "review" ? { review: a.review_ref ? JSON.parse(readArtifact(a.review_ref)) : null } : {}),
-        diffPreview: diff ? diff.split("\n").slice(0, 200).join("\n") : "(no diff)",
+        ...readDiffPage(diff, { path, offset }),
       });
     },
   );

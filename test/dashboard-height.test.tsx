@@ -106,9 +106,11 @@ for (const columns of [140, 160]) {
       expect(header).toContain("0 live");
       expect(header).toContain("0 working");
       expect(header).toContain("0 need input");
-      expect(header).toContain("$0.0000 in flight");
+      expect(header).toContain("0 unread");
+      expect(header).not.toContain("in flight");
+      expect(header).not.toContain("$");
       const statusRow = lines.findIndex(line => line.includes(notice));
-      expect(statusRow).toBe(lines.findIndex(line => line.includes("in flight")) + 1);
+      expect(lines.slice(1, statusRow).map(line => line.slice(1, listWidth - 1).trimEnd()).join("")).toEndWith("0 unread");
       const footerStart = lines.findIndex(line => line.startsWith("s layout"));
       expect(footerStart).toBeGreaterThan(statusRow);
       expect(lines.slice(footerStart).join("\n")).not.toContain(notice);
