@@ -75,6 +75,8 @@ interface View {
   /** Jira tickets the supervisor linked to this session. */
   tickets: SessionJiraTicketRow[];
   cost: number;
+  /** Supervisor cost > 0 or any agent has a cost_source; until then `cost` is just column defaults. */
+  costReported: boolean;
   live: boolean;
   active: boolean;
   working: boolean;
@@ -122,6 +124,7 @@ function snapshot(showArchived: boolean): View[] {
         tickets: ticketsBy.get(session.id) ?? [],
         // Same sum as `sessionTotalCost`: the supervisor's own cost plus its agents'.
         cost: (session.cost ?? 0) + (agentCost.get(session.id) ?? 0),
+        costReported: (session.cost ?? 0) > 0 || agents.some((a) => a.cost_source != null),
         live: sessionLive(session),
         active: sessionActive(session, agents),
         working: sessionWorking(session),
@@ -161,9 +164,9 @@ function signature(views: View[]): string {
   return views
     .map(
       (v) =>
-        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.boots.join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
+        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.boots.join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
-          .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.activity ?? ""}/${a.error ?? ""}`)
+          .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}`)
           .join(",") +
         ";" +
         v.prs
@@ -364,8 +367,8 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
         <Text dimColor={v.session.status === "on_hold"}>
         <Text color={v.needsInput ? "yellow" : v.unread ? "blue" : v.active ? "green" : "gray"}>{v.needsInput || v.unread || v.active ? "●" : "○"} </Text>
         <Text bold>{v.session.id}</Text>
-        <Text dimColor> {v.session.status === "on_hold" ? "on hold" : v.session.status} </Text>
-        <Text color="green">{usd(v.cost)}</Text>
+        <Text dimColor> {v.session.status === "on_hold" ? "on hold" : v.session.status}</Text>
+        {v.costReported ? <Text color="green"> {usd(v.cost)}</Text> : null}
         {v.needsInput ? <Text color="yellow"> ◆ needs input</Text> : v.unread ? <Text color="blue"> ✦ unread</Text> : null}
         {v.working ? <Text color="cyan"> {SPINNER_FRAMES[frame]} working {turnElapsed(v.session.supervisor_turn_started_at!)}</Text> : null}
         {status ? <Text color={renderStatus(status, frame).color}> {statusLabel(status, frame)}</Text> : null}
@@ -400,7 +403,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
                     {a.runtime}:{a.model}
                   </Text>
                 ) : null}
-                <Text color="green"> {usd(a.cost)}</Text>
+                {a.cost_source != null ? <Text color="green"> {usd(a.cost)}</Text> : null}
                 {a.attempt > 0 ? <Text color="yellow"> ↻{a.attempt}</Text> : null}
               </Text>
               {/* Live "what it's doing now" for a non-terminal agent (#4). */}
@@ -1560,7 +1563,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   }
 
   const statRows = effectiveLayout === "board" ? rows.filter((v) => v.session.status !== "on_hold") : rows;
-  const totalCost = statRows.reduce((sum, v) => sum + v.cost, 0);
+  const costRows = statRows.filter((v) => v.costReported);
+  const totalCost = costRows.reduce((sum, v) => sum + v.cost, 0);
   const liveCount = statRows.filter((v) => v.live).length;
   const headerWorkingCount = statRows.filter((v) => v.working).length;
   const needsCount = statRows.filter((v) => v.needsInput).length;
@@ -1572,7 +1576,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const headerParts = [
     `Tack · ${layout === "inbox" ? "inbox · " : split ? "" : `${effectiveLayout === "list" ? "list-only" : effectiveLayout} · `}${range} ${showArchived ? "(all)" : "(active)"} · ${statRows.length} session${statRows.length === 1 ? "" : "s"} · `,
     `${liveCount} live`, " · ", `${headerWorkingCount} working`, " · ",
-    `${needsCount} need input`, " · ", `${unreadCount} unread`, " · ", usd(totalCost), " ", "in flight",
+    `${needsCount} need input`, " · ", `${unreadCount} unread`,
+    ...(costRows.length > 0 ? [" · ", usd(totalCost), " ", "in flight"] : []),
   ];
   // Hard wrapping makes the measured width exact, even when counts/cost grow.
   const contentWidth = Math.max(1, listWidth - 2);
@@ -1587,7 +1592,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       <Text color={headerWorkingCount > 0 ? "cyan" : undefined} dimColor={headerWorkingCount === 0}>{headerParts[3]}</Text>{headerParts[4]}
       <Text color={needsCount > 0 ? "yellow" : undefined} dimColor={needsCount === 0}>{headerParts[5]}</Text>{headerParts[6]}
       <Text color={unreadCount > 0 ? "blue" : undefined} dimColor={unreadCount === 0}>{headerParts[7]}</Text>{headerParts[8]}
-      <Text color="green">{headerParts[9]}</Text>{headerParts[10]}<Text dimColor>{headerParts[11]}</Text>
+      {costRows.length > 0 ? <><Text color="green">{headerParts[9]}</Text>{headerParts[10]}<Text dimColor>{headerParts[11]}</Text></> : null}
     </Text>
   );
   const globalLine = shownGlobal ? <StatusLine status={shownGlobal} frame={frame} /> : null;
@@ -1749,7 +1754,7 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
                   {a.runtime}:{a.model}
                 </Text>
               ) : null}
-              <Text color="green"> {usd(a.cost)}</Text>
+              {a.cost_source != null ? <Text color="green"> {usd(a.cost)}</Text> : null}
               <Text dimColor> {a.project_name}</Text>
               {target.kind !== "none" ? null : <Text dimColor> (no output)</Text>}
               {a.worktree_path ? <Text dimColor> {collapseHome(a.worktree_path)}</Text> : null}
