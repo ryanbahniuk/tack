@@ -56,6 +56,7 @@ test("squash signs a merged tree on the latest base and is then unchanged", asyn
 test("signing failure leaves the remote branch untouched", async () => {
   const { repo, cleanup } = setup();
   try {
+    git(repo, "config", "gpg.format", "openpgp");
     git(repo, "config", "gpg.program", "false");
     const before = git(repo, "rev-parse", "origin/feature");
     expect((await squashPrBranch(repo, { headBranch: "feature", baseBranch: "main", message: "test" })).status).toBe("error");
