@@ -1424,7 +1424,7 @@ export function unlinkSessionJiraTicket(sessionId: string, key: string): boolean
   return res.changes > 0;
 }
 
-export type InsightMetric = "sessions" | "agents" | "prFix" | "prs" | "merged" | "tickets" | "done" | "cost" | "tokens";
+export type InsightMetric = "sessions" | "agents" | "prFix" | "prs" | "merged" | "tickets" | "done" | "cost" | "tokens" | "opsCost";
 export interface InsightEvent {
   model: string | null;
   at: string;
@@ -1453,6 +1453,7 @@ export function readInsightEvents(db: Database = getDb()): InsightEvent[] {
         FROM session_prs WHERE LOWER(state) = 'merged'
       UNION ALL SELECT created_at, NULL, NULL, 'tickets', 1 FROM session_jira_tickets
       UNION ALL SELECT updated_at, NULL, NULL, 'done', 1 FROM session_jira_tickets WHERE status_category = 'done'
+      UNION ALL SELECT created_at, NULL, NULL, 'opsCost', cost FROM operational_runs WHERE cost != 0
     ) GROUP BY at, repo, model, metric
   `).all() as InsightEvent[];
 }
@@ -1642,4 +1643,78 @@ export function releaseJiraCheck(sessionId: string, claimedAt: string): void {
 
 export function setJiraCheckResult(sessionId: string, key: string, result: string, reason: string, ref: string | null, marker: string | null): void {
   getDb().prepare(`UPDATE session_jira_tickets SET check_name = 'completion', check_at = ?, check_result = ?, check_reason = ?, check_ref = ?, check_marker = ? WHERE session_id = ? AND key = ?`).run(nowIso(), result, reason.slice(0, 500), ref, marker, sessionId, key);
+}
+
+// ---------------------------------------------------------------------------
+// Operational cost: LLM spend running Tack itself, never added to session cost.
+// ---------------------------------------------------------------------------
+
+export type OperationalKind = "title" | "inbox_summary" | "project_summary" | "jira_check" | "readme" | "publish" | "ops";
+export interface OperationalUsage { input: number; output: number; cacheRead: number; cacheWrite: number }
+
+export function recordOperationalRun(run: {
+  kind: OperationalKind;
+  sessionId?: string | null;
+  model?: string | null;
+  usage?: OperationalUsage | null;
+  usd: number;
+  source?: CostSource | null;
+  ok: boolean;
+}, db: Database = getDb()): string {
+  const id = shortId("opr");
+  const now = nowIso();
+  const u = run.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  db.prepare(
+    `INSERT INTO operational_runs (id, kind, session_id, ref, model, cost, cost_source, tokens_input, tokens_output, cache_read, cache_write, ok, created_at, updated_at)
+     VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, run.kind, run.sessionId ?? null, run.model ?? null, run.usd, run.source ?? null, u.input, u.output, u.cacheRead, u.cacheWrite, run.ok ? 1 : 0, now, now);
+  return id;
+}
+
+/** Interactive conversations report cumulative figures, so each recovery overwrites
+ * the one row for (kind, ref) instead of adding to it. */
+export function upsertOperationalConversation(
+  kind: OperationalKind,
+  ref: string,
+  model: string | null,
+  usage: OperationalUsage,
+  usd: number,
+  source: CostSource | null,
+  db: Database = getDb(),
+): void {
+  const now = nowIso();
+  db.prepare(
+    `INSERT INTO operational_runs (id, kind, session_id, ref, model, cost, cost_source, tokens_input, tokens_output, cache_read, cache_write, ok, created_at, updated_at)
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+     ON CONFLICT (kind, ref) WHERE ref IS NOT NULL DO UPDATE SET
+       model = excluded.model, cost = excluded.cost, cost_source = excluded.cost_source,
+       tokens_input = excluded.tokens_input, tokens_output = excluded.tokens_output,
+       cache_read = excluded.cache_read, cache_write = excluded.cache_write, updated_at = excluded.updated_at`,
+  ).run(shortId("opr"), kind, ref, model, usd, source, usage.input, usage.output, usage.cacheRead, usage.cacheWrite, now, now);
+}
+
+export interface OperationalKindSummary { kind: string; runs: number; tokens: number; cost: number }
+export interface OperationalCostSummary { total: number; tokens: number; runs: number; byKind: OperationalKindSummary[] }
+
+export function operationalCostSummary(sinceIso?: string, db: Database = getDb()): OperationalCostSummary {
+  const byKind = db.query(
+    `SELECT kind, COUNT(*) AS runs, COALESCE(SUM(tokens_input + tokens_output + cache_read + cache_write), 0) AS tokens, COALESCE(SUM(cost), 0) AS cost
+     FROM operational_runs WHERE created_at >= ? GROUP BY kind ORDER BY cost DESC, kind`,
+  ).all(sinceIso ?? "") as OperationalKindSummary[];
+  return {
+    total: byKind.reduce((n, k) => n + k.cost, 0),
+    tokens: byKind.reduce((n, k) => n + k.tokens, 0),
+    runs: byKind.reduce((n, k) => n + k.runs, 0),
+    byKind,
+  };
+}
+
+export interface SessionWorkCost { total: number; supervisor: number; agents: number }
+
+/** Session work (supervisor + agents) by row creation time, for comparison with operational cost. */
+export function sessionWorkCost(sinceIso?: string, db: Database = getDb()): SessionWorkCost {
+  const since = sinceIso ?? "";
+  const supervisor = (db.query(`SELECT COALESCE(SUM(cost), 0) AS c FROM sessions WHERE created_at >= ?`).get(since) as { c: number }).c;
+  const agents = (db.query(`SELECT COALESCE(SUM(cost), 0) AS c FROM agents WHERE created_at >= ?`).get(since) as { c: number }).c;
+  return { total: supervisor + agents, supervisor, agents };
 }

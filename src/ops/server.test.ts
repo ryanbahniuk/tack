@@ -10,7 +10,7 @@ test('ops exposes only the planned tools and gates destructive actions', async (
   try {
     await runOpsServer();
     const names: string[] = register.mock.calls.map(c => String(c[0])).sort();
-    expect(names).toEqual(['tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
+    expect(names).toEqual(['tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'operational_cost', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
     expect(OPS_APPROVAL_TOOLS).toEqual(['archive_session', 'stop_session', 'restart_session', 'delete_session'].map(n => `mcp__tack-ops__${n}`));
   } finally { register.mockRestore(); connect.mockRestore(); }
 });
@@ -167,4 +167,28 @@ test('config updates use the confirmation flow and refuse when prompts are unava
     if (previous === undefined) delete process.env.TACK_OPS_GATED_DISABLED;
     else process.env.TACK_OPS_GATED_DISABLED = previous;
   }
+});
+
+import { recordOperationalRun } from '../db';
+import { costReport } from './cost';
+
+test('operational_cost is read-only and reports operational spend by kind beside session work', async () => {
+  const register = spyOn(McpServer.prototype, 'registerTool');
+  const connect = spyOn(McpServer.prototype, 'connect').mockResolvedValue();
+  try {
+    await runOpsServer();
+    const def = register.mock.calls.find(c => c[0] === 'operational_cost')![1] as { annotations?: { readOnlyHint?: boolean } };
+    expect(def.annotations?.readOnlyHint).toBe(true);
+    expect(OPS_APPROVAL_TOOLS).not.toContain('mcp__tack-ops__operational_cost');
+  } finally { register.mockRestore(); connect.mockRestore(); }
+  recordOperationalRun({ kind: 'jira_check', model: 'm', usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0 }, usd: 0.125, source: 'runtime', ok: true });
+  const call = await handlers();
+  const all = await call('operational_cost');
+  expect(all.since).toBeNull();
+  expect(all.operational.byKind).toContainEqual(expect.objectContaining({ kind: 'jira_check', runs: expect.any(Number) }));
+  expect(all).toEqual(JSON.parse(JSON.stringify(costReport())));
+  expect(Object.keys(all.sessionWork).sort()).toEqual(['agents', 'supervisor', 'total']);
+  const recent = await call('operational_cost', { days: 1 });
+  expect(typeof recent.since).toBe('string');
+  expect(recent.operational.total).toBeGreaterThanOrEqual(0.125);
 });

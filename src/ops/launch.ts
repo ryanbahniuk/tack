@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { modelForRole, resolveModel } from '../config/load';
 import type { TackConfig } from '../config/schema';
 import { LOGS_DIR, opsDir } from '../paths';
-import { selectRuntime, resolveRuntime } from '../runtimes';
+import { selectRuntime, resolveRuntime, pricingFor } from '../runtimes';
+import { costFromPricing } from '../runtimes/pricing';
+import { upsertOperationalConversation } from '../db';
 import type { RunOptions } from '../runtimes/types';
 import { currentCodeVersion, currentConfigVersion, isCodeVersionStale } from '../process/version';
 import { waitUntilGone } from '../process/wait';
@@ -13,7 +15,7 @@ import { uuid } from '../util/id';
 import { OPS_APPROVAL_TOOLS, OPS_MCP_NAME } from '../mcp/ops-server';
 import { tmuxAvailable, tmuxHasSession, tmuxKillSession, tmuxRequestExit, tmuxEnsureSession, tmuxSessionName, tmuxSetStatusHint, tmuxAttachArgs, tmuxClientEnv } from '../session/tmux';
 
-type State = { model: string; resumeRef?: string; codeVersion?: string; configVersion?: string };
+type State = { model: string; resumeRef?: string; costRef?: string; codeVersion?: string; configVersion?: string };
 export const OPS_RESTART_MESSAGE = 'Tack restarted the ops agent after a Tack code or config update. Your tools and instructions may have changed since earlier in this conversation, and your previous turn may have been cut off. Check what you can do with your current tools rather than relying on what you said earlier, for example about which tools you have, then carry on.';
 export function opsStale(state: State | undefined, probes = { code: currentCodeVersion(), config: currentConfigVersion() }): boolean {
   return isCodeVersionStale(state?.codeVersion ?? null, probes.code) || isCodeVersionStale(state?.configVersion ?? null, probes.config);
@@ -28,18 +30,36 @@ export function opsLaunchPlan(alive: boolean, resumeRef: string | undefined, res
   return { kill: restart || (alive && stale), decision: opsDecision(alive, resumeRef, restart, stale), refreshed: alive && stale && !restart };
 }
 export function opsContext(): string {
-  return 'You are the global Tack operations agent. Answer questions about current and historical Tack work using your introspection tools. Run lifecycle actions when asked. Never approve plans, send keys or messages into a session TUI, spawn agents, or open PRs. New sessions you create wait for human plan approval in the dashboard. Answer questions about how Tack works using tack_cli_help for commands and flags, search_tack_docs and read_tack_docs with README for user-facing behavior including dashboard keys, config reference and troubleshooting, and SPEC for design and rationale. Use read_config to understand how this install is configured; Change the Tack config with update_config only when the human asks; they confirm the exact diff and nothing is written otherwise. Denylisted keys, and any change the prompt couldn\'t confirm, go through tack config edit. After a write, tell the human which changes need tack session restart and that ops reloads when reopened or immediately with tack ops --restart. Name the documentation section you relied on. When the docs and help do not cover something, say so rather than guessing about internals.';
+  return 'You are the global Tack operations agent. Answer questions about current and historical Tack work using your introspection tools. Run lifecycle actions when asked. Never approve plans, send keys or messages into a session TUI, spawn agents, or open PRs. New sessions you create wait for human plan approval in the dashboard. Answer questions about how Tack works using tack_cli_help for commands and flags, search_tack_docs and read_tack_docs with README for user-facing behavior including dashboard keys, config reference and troubleshooting, and SPEC for design and rationale. For questions about what Tack itself costs to run, use operational_cost, which separates operational spend from session work. Use read_config to understand how this install is configured; Change the Tack config with update_config only when the human asks; they confirm the exact diff and nothing is written otherwise. Denylisted keys, and any change the prompt couldn\'t confirm, go through tack config edit. After a write, tell the human which changes need tack session restart and that ops reloads when reopened or immediately with tack ops --restart. Name the documentation section you relied on. When the docs and help do not cover something, say so rather than guessing about internals.';
+}
+/** Codex has no pre-assigned conversation id, so its state carries a generated
+ * `costRef` that keys the conversation's cumulative cost row instead. */
+export function recoverOpsCost(config: TackConfig, state: State | undefined, cwd = opsDir(), upsert = upsertOperationalConversation): void {
+  try {
+    const ref = state?.resumeRef ?? state?.costRef;
+    if (!state || !ref) return;
+    const model = resolveModel(config, state.model);
+    const usage = selectRuntime(model.runtime).recoverUsage({ sessionRef: state.resumeRef, cwd });
+    if (!usage) return;
+    const usd = costFromPricing(pricingFor(model), usage);
+    upsert('ops', ref, model.key, usage, usd ?? 0, usd === null ? null : 'pricing');
+  } catch { /* best-effort */ }
 }
 export async function launchOps(config: TackConfig, restart = false): Promise<{ code: number; detached: boolean }> {
   const cwd = opsDir(), statePath = join(cwd, 'state.json');
   mkdirSync(cwd, { recursive: true });
   let state: State | undefined;
   try { state = JSON.parse(readFileSync(statePath, 'utf8')) as State; } catch { /* no previous conversation */ }
+  if (state && !state.resumeRef && !state.costRef) {
+    state.costRef = uuid();
+    try { writeFileSync(statePath, JSON.stringify(state)); } catch { /* cost is best-effort */ }
+  }
   const available = tmuxAvailable(), name = tmuxSessionName('ops');
   const alive = available && tmuxHasSession(name);
   const plan = opsLaunchPlan(alive, state?.resumeRef, restart, alive && opsStale(state));
   const decision = plan.decision;
   if (plan.kill && available && alive) {
+    recoverOpsCost(config, state, cwd);
     tmuxRequestExit('ops');
     if (!await waitUntilGone(() => tmuxHasSession(name))) tmuxKillSession('ops');
   }
@@ -49,7 +69,7 @@ export async function launchOps(config: TackConfig, restart = false): Promise<{ 
   if (!useTmux) {
     const model = state ? resolveModel(config, state.model) : modelForRole(config, 'supervisor');
     const resumeRef = decision === 'resume' ? state?.resumeRef : model.runtime === 'claude' ? uuid() : undefined;
-    state = opsState(model.key, resumeRef);
+    state = { ...opsState(model.key, resumeRef), ...(resumeRef ? {} : { costRef: uuid() }) };
     writeFileSync(statePath, JSON.stringify(state));
     const contextFile = join(cwd, 'context.md');
     writeFileSync(contextFile, opsContext());
@@ -65,5 +85,6 @@ export async function launchOps(config: TackConfig, restart = false): Promise<{ 
   delete env.TACK_ATTACHED_SESSION;
   const proc = Bun.spawn(command, { cwd, env, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' });
   const code = await proc.exited;
+  recoverOpsCost(config, state, cwd);
   return { code, detached: useTmux && tmuxHasSession(name) };
 }

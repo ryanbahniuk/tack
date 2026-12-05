@@ -13,6 +13,7 @@ import { isApprovePrompt } from "../supervisor/approve-prompt";
 import { supervisorPromptPath, writeSupervisorPrompt } from "../supervisor/prompt";
 import { RESTART_MESSAGE } from "./refresh-message";
 import { tidy } from "../projects/summarize";
+import { trackOperational } from "../ops/cost";
 
 /** How much source text the titler sends the model — a title needs the gist, not
  * the whole contract, and capping it keeps this cheap summary-model call cheap. */
@@ -83,8 +84,8 @@ function cleanTitle(raw: string): string {
  * of a run without a captured prompt). Runs read-only with no shell, in the
  * session's log dir — it only reads the text it's handed, never a repo. Throws on
  * any failure; callers on the session/supervisor path go through
- * `spawnSessionTitler`, which keeps that best-effort. Its cost is deliberately not
- * added to the session's cost.
+ * `spawnSessionTitler`, which keeps that best-effort. Its cost is recorded as
+ * operational cost, never added to the session's cost.
  */
 export async function generateSessionTitle(config: TackConfig, sessionId: string): Promise<string> {
   const source = titleSource(sessionId).slice(0, MAX_SOURCE_CHARS);
@@ -97,7 +98,7 @@ export async function generateSessionTitle(config: TackConfig, sessionId: string
 
   let out = "";
   let summary = "";
-  for await (const ev of runtime.run({
+  for await (const ev of trackOperational(runtime.run({
     prompt: `${PROMPT_HEAD}<<<TASK TEXT\n${source}\nTASK TEXT>>>`,
     cwd,
     model,
@@ -105,7 +106,7 @@ export async function generateSessionTitle(config: TackConfig, sessionId: string
     readOnly: true,
     disallowShell: true,
     logPath: join(cwd, "title.log"),
-  })) {
+  }), { kind: "title", sessionId, model })) {
     if (ev.type === "text") out += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";
     else if (ev.type === "error") throw new Error(ev.message);

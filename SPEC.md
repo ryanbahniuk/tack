@@ -203,6 +203,29 @@ Two sources, reconciled behind one `AgentEvent`:
 `sessionTotalCost = supervisor conversation cost + Σ agent costs`, derived on read
 so background agents stay authoritative for their own spend.
 
+### Operational cost
+
+Tack's own LLM calls, outside supervisor and agent runs, are **operational cost**:
+session titles (`title`), inbox summaries (`inbox_summary`), `tack projects add`
+summaries (`project_summary`), Jira completion checks (`jira_check`), README
+authoring (`readme`), connector publish runs (`publish`) and the global ops agent
+(`ops`). PR-fix and review agents stay session work. Operational cost lives only in
+`operational_runs` and is **never** added to `sessions.cost` or `agents.cost`.
+
+Headless call sites wrap their event stream in `trackOperational`
+(`src/ops/cost.ts`), which re-yields events unchanged, keeps the latest cumulative
+`usage` and `cost`, and records one row when the run settles: the runtime cost if
+reported, else tokens × `pricingFor(model)`, else 0; `ok = 0` on an error event,
+a throw or early abandonment. Recording is best-effort and never alters the caller.
+The interactive ops conversation recovers usage from its transcript after the TUI
+exits and before a restart replaces it, priced like the supervisor, and upserts one
+row per conversation keyed on `(kind, ref)` (the resume ref, or a generated
+`costRef` in ops `state.json` for codex) with cumulative figures overwritten.
+
+Operational cost surfaces as the Insights `Operational` KPI and the second bar
+of the Cost chart, `tack cost [--days <n>]`, and the ops agent's read-only
+`operational_cost` tool.
+
 ---
 
 ## 6. Version pinning & managed installs
@@ -309,6 +332,11 @@ session_jira_tickets(id, session_id→sessions, agent_id, key, url, title, statu
                      status_category[new|indeterminate|done], created_at,
                      updated_at, UNIQUE(session_id, key))
 ```
+
+`operational_runs(id, kind[title|inbox_summary|project_summary|jira_check|readme|publish|ops],
+session_id, ref, model, cost, cost_source, tokens_input, tokens_output, cache_read,
+cache_write, ok, created_at, updated_at, UNIQUE(kind, ref) WHERE ref IS NOT NULL)`
+records operational cost (§5); `session_id` is attribution only.
 
 `sessions` also carries `pr_watch_pid`; `agents` carries `kind` (NULL | `pr_fix` |
 `review` | `manual` — see "Worktree editing and manual workspaces" below),
@@ -691,6 +719,9 @@ refresh tick.
   cost even on resume; interactive transcript recovery overwrites both with
   cumulative figures. Model rows sort by cost, tokens, agents, sessions, then name.
   Tables size to remaining rows or drop whole; narrow model tables stack fields.
+  Operational cost (§5) gets its own `Operational` KPI and pairs with session cost
+  (supervisor + agents) in the Cost chart; it is excluded from contributions, the
+  model table and repo totals.
   Full-screen Insights uses two columns with a repo table.
   Time series use block heights (▁▂▃▄▅▆▇█, · for zero), with shared scales for
   paired rows, full-word labels, totals and peaks when space allows, and dated

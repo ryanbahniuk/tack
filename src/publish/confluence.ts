@@ -31,7 +31,7 @@ export function confluencePublisher(config: TackConfig, runner?: PublishRunner):
   const server = config.readme?.confluence?.mcpServer ?? "Atlassian";
   return { kind: "confluence", label: "Confluence", format: "markdown", owns: ownsConfluenceUrl, async publish(input) {
     const allowTools = ["Read", ...CONFLUENCE_TOOLS.map(t => `mcp__${server}__${t}`)];
-    const text = await runPublishTurn(config, input.file, confluencePrompt(config, input), { allowTools, inheritUserMcp: true, runner });
+    const text = await runPublishTurn(config, input.file, confluencePrompt(config, input), { allowTools, inheritUserMcp: true, runner, sessionId: input.sessionId });
     return connectorResult(text, { label: "Confluence", owns: ownsConfluenceUrl, file: input.file, hint: `Check that the Atlassian MCP is connected in claude (claude mcp list) and that readme.confluence.mcpServer matches its name (currently "${server}").` });
   } };
 }

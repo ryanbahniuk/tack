@@ -16,8 +16,9 @@ const tokens = (n: number): string => {
   }
   return String(n);
 };
+const isMoney = (key: keyof Totals) => key === "cost" || key === "opsCost";
 function delta(value: number, key: keyof Totals): string {
-  return value === 0 ? "no change" : `${value < 0 ? "−" : "+"}${key === "cost" ? money(Math.abs(value)) : key === "tokens" ? tokens(Math.abs(value)) : Math.abs(value)} vs prev`;
+  return value === 0 ? "no change" : `${value < 0 ? "−" : "+"}${isMoney(key) ? money(Math.abs(value)) : key === "tokens" ? tokens(Math.abs(value)) : Math.abs(value)} vs prev`;
 }
 /** Match the label and optional summary gutters when choosing time buckets. */
 export function insightChartWidth(column: number): number {
@@ -43,10 +44,10 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
     // Stretching uses whole columns per bucket; align the axis with the drawn span.
     const span = charts[0]?.length || chartWidth;
     const lines: React.ReactNode[] = [];
-    if (title === "Cost") lines.push(<Text dimColor>Supervisor + agents</Text>);
+    if (title === "Cost") lines.push(<Text dimColor>Sessions = supervisor + agents</Text>);
     if (stacked) lines.push(<Text dimColor>Per {stats.bucket}</Text>);
     metrics.forEach(([label, key, color], i) => {
-      const format = key === "cost" ? money : String;
+      const format = isMoney(key) ? money : String;
       const summary = `${format(stats.totals[key])} total · peak ${format(Math.max(0, ...values[i]!))}/${stats.bucket}`;
       if (stacked) lines.push(label);
       lines.push(<Text color={color}>{!stacked && label.padEnd(15)}{charts[i]?.padEnd(inner >= 65 ? chartWidth : charts[i]!.length)}{inner >= 65 && 16 + chartWidth + summary.length <= inner && ` ${summary}`}</Text>);
@@ -57,8 +58,8 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
   };
   const topByPrs = stats.repos.filter(r => r.prs > 0)
     .sort((a, b) => b.prs - a.prs || b.merged - a.merged || b.agents - a.agents || a.repo.localeCompare(b.repo));
-  const kpis = ([["Sessions", "sessions"], ["Agents", "agents"], ["Tokens", "tokens"], ["Opened", "prs"], ["Merged", "merged"], ["Linked", "tickets"], ["Done (approx.)", "done"], ["Cost", "cost"]] as const);
-  const value = (key: keyof Totals) => key === "cost" ? money(stats.totals[key]) : key === "tokens" ? tokens(stats.totals[key]) : String(stats.totals[key]);
+  const kpis = ([["Sessions", "sessions"], ["Agents", "agents"], ["Tokens", "tokens"], ["Opened", "prs"], ["Merged", "merged"], ["Linked", "tickets"], ["Done (approx.)", "done"], ["Cost", "cost"], ["Operational", "opsCost"]] as const);
+  const value = (key: keyof Totals) => isMoney(key) ? money(stats.totals[key]) : key === "tokens" ? tokens(stats.totals[key]) : String(stats.totals[key]);
   const valueWidth = Math.max(...kpis.map(([, key]) => value(key).length));
   const deltaWidth = Math.max(...kpis.map(([, key]) => delta(stats.deltas[key], key).length));
   // An aligned one-row-per-KPI table when it fits; otherwise pack explicit rows
@@ -66,7 +67,7 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
   // cannot silently increase a panel's measured height.
   const kpiLines: React.ReactNode[] = [];
   if (16 + valueWidth + deltaWidth <= inner) {
-    for (const [label, key] of kpis) kpiLines.push(<Text>{label.padEnd(14)} {value(key).padStart(valueWidth)} <Text color={stats.deltas[key] < 0 ? "red" : key === "cost" ? "yellow" : "green"}>{delta(stats.deltas[key], key)}</Text></Text>);
+    for (const [label, key] of kpis) kpiLines.push(<Text>{label.padEnd(14)} {value(key).padStart(valueWidth)} <Text color={stats.deltas[key] < 0 ? "red" : isMoney(key) ? "yellow" : "green"}>{delta(stats.deltas[key], key)}</Text></Text>);
   } else {
     const packed: string[] = [];
     for (const [label, key] of kpis) {
@@ -81,7 +82,7 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
     { title: "Totals · vs previous period", lines: kpiLines },
     timeChart("Pull requests", [["Opened", "prs", "green"], ["Merged", "merged", "magenta"]]),
     timeChart("Sessions + agents", [["Sessions", "sessions", "cyan"], ["Agents", "agents", "blue"]]),
-    timeChart("Cost", [["Cost", "cost", "yellow"]]),
+    timeChart("Cost", [["Sessions", "cost", "yellow"], ["Operational", "opsCost", "red"]]),
   ];
   const secondary: (PanelSpec | "repos")[] = [
     "repos",

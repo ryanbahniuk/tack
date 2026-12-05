@@ -36,7 +36,7 @@ describe("insight aggregation", () => {
   test("all sessions, per-event dates, costs, repo order and legacy merged_at fallback", () => {
     const db = fixture();
     const stats = aggregateInsights(readInsightEvents(db), "7d", now);
-    expect(stats.totals).toEqual({ sessions: 1, agents: 3, prFix: 1, prs: 1, merged: 2, tickets: 1, done: 1, cost: 13, tokens: 0 });
+    expect(stats.totals).toEqual({ sessions: 1, agents: 3, prFix: 1, prs: 1, merged: 2, tickets: 1, done: 1, cost: 13, tokens: 0, opsCost: 0 });
     expect(stats.series).toHaveLength(7);
     expect(stats.series[5]).toMatchObject({ day: "2026-11-13", merged: 1, agents: 1, cost: 5 });
     expect(stats.series[6]).toMatchObject({ day: "2026-11-14", merged: 1, sessions: 1, done: 1, cost: 7 });
@@ -315,7 +315,7 @@ describe("Insights Ink smoke render", () => {
       for (const label of ["Sessions", "Agents", "Tokens", "Cost", "12.3k", "$4.00"]) expect(frame).toContain(label);
       for (const line of frame.trimEnd().split("\n")) expect(line.length).toBeLessThanOrEqual(width);
       expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(60);
-      const short = await renderFrame(<Insights stats={stats} width={width} height={12} full={full} />, width);
+      const short = await renderFrame(<Insights stats={stats} width={width} height={13} full={full} />, width);
       expect(short).not.toContain("Models");
     }
     const empty = await renderFrame(<Insights stats={aggregateInsights([], "7d", now)} width={80} height={70} />, 80);
@@ -331,6 +331,18 @@ describe("Insights Ink smoke render", () => {
     expect(empty).toContain("no PRs in range");
     expect(empty).toContain("no repos in range");
     db.close();
+  });
+  test("Operational KPI row and paired Sessions/Operational cost bars render as money", async () => {
+    const stats = aggregateInsights([
+      { at: at(14), repo: null, model: "m", metric: "cost", value: 4 },
+      { at: at(14), repo: null, model: null, metric: "opsCost", value: 0.75 },
+      { at: at(1), repo: null, model: null, metric: "opsCost", value: 1 },
+    ], "7d", now);
+    const frame = await renderFrame(<Insights stats={stats} width={160} height={80} full />, 160);
+    expect(frame).toMatch(/Operational +\$0\.75 −\$0\.25 vs prev/);
+    expect(frame).toContain("Sessions = supervisor + agents");
+    expect(frame).toContain("$4.00 total · peak $4.00/day");
+    expect(frame).toContain("$0.75 total · peak $0.75/day");
   });
   test("split repositories panel shows repos by PRs opened as stacked rows under a legend, breaking ties by merged, agents then name, and omits repos without PRs", async () => {
     const stats = aggregateInsights([], "7d", now);
@@ -482,7 +494,7 @@ for (const full of [false, true]) {
       stats.models = Array.from({ length: 30 }, (_, i) => ({ model: `model-${i}`, sessions: 1, agents: 20, tokens: 12300000, cost: 100 }));
       stats.totals.sessions = 123456789;
       try {
-        for (const height of [0, 1, 5, 12, 24, 40]) {
+        for (const height of [0, 1, 5, 13, 24, 40]) {
           const output = new PassThrough();
           Object.assign(output, { columns: width, rows: 100, isTTY: false });
           let frame = "";
@@ -495,7 +507,7 @@ for (const full of [false, true]) {
             await app.waitUntilRenderFlush();
             const lines = frame.trimEnd() ? frame.trimEnd().split("\n").length : 0;
             expect(lines).toBeLessThanOrEqual(height);
-            if (height === 12) {
+            if (height === 13) {
               expect(frame).toContain("Totals");
               expect(frame).not.toContain("Contributions");
               if (!full || width < 70) expect(frame).not.toContain("Top repos");

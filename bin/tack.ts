@@ -113,6 +113,8 @@ import {
   type EnsureResult,
 } from "../src/runtimes";
 import type { Pricing } from "../src/config/schema";
+import { costReport } from "../src/ops/cost";
+import { renderCostReport } from "../src/cli/cost";
 import { RuntimeKind as RuntimeKindSchema, type RuntimeKind, type TackConfig } from "../src/config/schema";
 
 const usd = (n: number) => pc.green(`$${n.toFixed(4)}`);
@@ -1029,6 +1031,19 @@ const sessionsList = defineCommand({
   },
 });
 
+const cost = defineCommand({
+  meta: { name: "cost", description: "Show session and operational (Tack's own) LLM cost" },
+  args: { days: { type: "string", description: "Only count the last <n> days (default: all time)" } },
+  async run({ args }) {
+    const days = args.days === undefined ? undefined : Number(args.days);
+    if (days !== undefined && (!Number.isFinite(days) || days <= 0)) {
+      console.error(pc.red("--days must be a positive number"));
+      process.exit(1);
+    }
+    for (const line of renderCostReport(costReport(days), days)) console.log(line);
+  },
+});
+
 const agent = defineCommand({
   meta: { name: "agent", description: "Spawn a single agent on a project (direct, no supervisor)" },
   args: {
@@ -1899,6 +1914,7 @@ const main = defineCommand({
     session,
     create: sessionCreateDefault,
     agent,
+    cost,
     dashboard,
     dash,
     prune,
