@@ -441,6 +441,26 @@ const migrations: Migration[] = [
   { version: 29, name: "session_awaiting_summary", sql: ``, addColumns: [
     { table: "sessions", column: "awaiting_summary", type: "TEXT" },
   ] },
+  { version: 30, name: "operational_runs", sql: `
+    CREATE TABLE IF NOT EXISTS operational_runs (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      session_id TEXT,
+      ref TEXT,
+      model TEXT,
+      cost REAL NOT NULL DEFAULT 0,
+      cost_source TEXT,
+      tokens_input INTEGER NOT NULL DEFAULT 0,
+      tokens_output INTEGER NOT NULL DEFAULT 0,
+      cache_read INTEGER NOT NULL DEFAULT 0,
+      cache_write INTEGER NOT NULL DEFAULT 0,
+      ok INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS operational_runs_created ON operational_runs(created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS operational_runs_ref ON operational_runs(kind, ref) WHERE ref IS NOT NULL;
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

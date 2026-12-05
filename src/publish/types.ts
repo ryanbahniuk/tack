@@ -3,7 +3,7 @@ export type PublisherKind = (typeof PUBLISHER_KINDS)[number];
 export function isPublisherKind(value: unknown): value is PublisherKind {
   return typeof value === "string" && (PUBLISHER_KINDS as readonly string[]).includes(value);
 }
-export interface PublishInput { file: string; title: string; description?: string; existingUrl?: string | null }
+export interface PublishInput { file: string; title: string; description?: string; existingUrl?: string | null; sessionId?: string }
 export interface PublishResult { url: string; warning?: string }
 export interface PagePublisher {
   kind: PublisherKind;

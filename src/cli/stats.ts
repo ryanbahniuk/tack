@@ -20,7 +20,7 @@ export interface InsightStats {
   models: ModelTotal[];
   daily: Array<{ day: string; count: number }>;
 }
-const zero = (): Totals => ({ sessions: 0, agents: 0, prFix: 0, prs: 0, merged: 0, tickets: 0, done: 0, cost: 0, tokens: 0 });
+const zero = (): Totals => ({ sessions: 0, agents: 0, prFix: 0, prs: 0, merged: 0, tickets: 0, done: 0, cost: 0, tokens: 0, opsCost: 0 });
 export function localDay(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
@@ -73,7 +73,7 @@ export function aggregateInsights(events: readonly InsightEvent[], range: Insigh
     totals[event.metric] += event.value;
     series.get(localDay(bucketStart(date, bucket)))![event.metric] += event.value;
     // Money, tokens and the pr_fix subset aren't extra contributions.
-    if (event.metric !== "cost" && event.metric !== "tokens" && event.metric !== "prFix") {
+    if (event.metric !== "cost" && event.metric !== "opsCost" && event.metric !== "tokens" && event.metric !== "prFix") {
       const day = localDay(date); daily.set(day, daily.get(day)! + event.value);
     }
     if (event.metric === "sessions" || event.metric === "agents" || event.metric === "tokens" || event.metric === "cost") {

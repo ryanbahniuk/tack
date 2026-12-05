@@ -4,6 +4,7 @@ import { LOGS_DIR } from "../paths";
 import { ProjectMetadataSchema, type ProjectMetadata, type TackConfig } from "../config/schema";
 import { modelForRole } from "../config/load";
 import { resolveRuntime, selectRuntime } from "../runtimes";
+import { trackOperational } from "../ops/cost";
 
 const PROMPT =
   "Investigate this repository (read its README, manifest files, and directory " +
@@ -69,7 +70,7 @@ export async function summarizeProject(
 
   let out = "";
   let summary = "";
-  for await (const ev of runtime.run({
+  for await (const ev of trackOperational(runtime.run({
     // Run read-only inside the repo so the model reads the right files directly.
     prompt: PROMPT,
     cwd: projectPath,
@@ -77,7 +78,7 @@ export async function summarizeProject(
     bin: resolved.bin,
     readOnly: true,
     logPath,
-  })) {
+  }), { kind: "project_summary", model })) {
     if (ev.type === "text") out += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";
     else if (ev.type === "error") throw new Error(ev.message);

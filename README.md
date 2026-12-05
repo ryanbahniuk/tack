@@ -202,12 +202,23 @@ Insights covers archived sessions regardless of the `z` filter. It shows session
 
 - Buckets (daily, weekly or monthly) adapt to the range and terminal width, and dates use local time.
 - "PR opened" means the PR was first linked to a session. "Ticket done" is approximated by its last status refresh.
-- Costs include supervisor and agent spend; repo costs include agents only.
+- Costs include supervisor and agent spend; repo costs include agents only. The `Operational` row and the Cost chart's second bar show Tack's own operational cost (see [Operational cost](#operational-cost)), which never counts toward session cost, the heatmap, models or repos.
 - Tokens include input, output, cache reads and cache writes, and follow each row's creation date. Historical supervisor tokens stay zero. New headless usage overwrites with the runtime's latest-run figure; interactive transcript recovery replaces both with cumulative figures. Tokens and cost don't count toward the heatmap.
 - Charts use block heights (`▁▂▃▄▅▆▇█`, `·` for zero) with shared scales for paired series. Heatmap shades (`░▒▓█`) have their own legend, and blank cells fall outside the range. KPIs show signed changes without relying on colour.
 - Charts refresh every five seconds when their data changes. An idle dashboard doesn't repaint.
 
 </details>
+
+### Operational cost
+
+Tack makes some LLM calls of its own, outside supervisor and agent runs: session titles, inbox summaries, `tack projects add` summaries, Jira completion checks, README authoring and publishing, and the global ops agent. This is **operational cost**. Tack records it separately and never adds it to a session's or agent's cost. PR-fix and review agents are session work.
+
+```bash
+tack cost              # session work (supervisor + agents), operational total, and a per-kind breakdown
+tack cost --days 7     # only the last 7 days
+```
+
+It also appears in Insights as the `Operational` KPI and the second bar of the Cost chart. You can ask the ops agent "what does Tack cost to run?"; it answers with its read-only `operational_cost` tool. Interactive ops conversations are costed from their transcript when you leave or restart ops.
 
 ### Sessions
 

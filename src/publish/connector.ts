@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import type { TackConfig } from "../config/schema";
 import { resolveRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
+import { trackOperational } from "../ops/cost";
 
 export type PublishRunner = (opts: RunOptions) => AsyncIterable<AgentEvent>;
 
@@ -11,11 +12,12 @@ export function publishModel(config: TackConfig) {
 }
 
 /** Run a read-only, shell-less claude publish turn and return its final text. */
-export async function runPublishTurn(config: TackConfig, file: string, prompt: string, opts: { allowTools: string[]; inheritUserMcp?: boolean; runner?: PublishRunner }): Promise<string> {
+export async function runPublishTurn(config: TackConfig, file: string, prompt: string, opts: { allowTools: string[]; inheritUserMcp?: boolean; runner?: PublishRunner; sessionId?: string }): Promise<string> {
   const runtime = selectRuntime("claude");
   const bin = opts.runner ? "claude" : resolveRuntime(config, "claude").bin;
+  const model = publishModel(config);
   let text = "", summary = "";
-  for await (const ev of (opts.runner ?? ((o) => runtime.run(o)))({ prompt, cwd: dirname(file), model: publishModel(config), bin, readOnly: true, disallowShell: true, addDirs: [dirname(file)], logPath: `${file}.publish.log`, allowTools: opts.allowTools, ...(opts.inheritUserMcp ? { inheritUserMcp: true } : {}) })) {
+  for await (const ev of trackOperational((opts.runner ?? ((o) => runtime.run(o)))({ prompt, cwd: dirname(file), model, bin, readOnly: true, disallowShell: true, addDirs: [dirname(file)], logPath: `${file}.publish.log`, allowTools: opts.allowTools, ...(opts.inheritUserMcp ? { inheritUserMcp: true } : {}) }), { kind: "publish", sessionId: opts.sessionId, model })) {
     if (ev.type === "text") text += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";
     else if (ev.type === "error") throw new Error(ev.message);

@@ -9,6 +9,7 @@ import { LOGS_DIR } from "../paths";
 import { selfInvocation } from "../process/self";
 import { tidy } from "../projects/summarize";
 import { resolveRuntime, selectRuntime } from "../runtimes";
+import { trackOperational } from "../ops/cost";
 
 export async function generateInboxSummary(
   config: TackConfig,
@@ -31,10 +32,10 @@ export async function generateInboxSummary(
   mkdirSync(cwd, { recursive: true });
   let output = "";
   let fallback = "";
-  for await (const event of runtime.run({
+  for await (const event of trackOperational(runtime.run({
     prompt: "Tell the human, in one or two short sentences (≤200 chars), what decision or action this prompt needs from them, in imperative voice (e.g. 'Approve plan to …', 'Choose whether to …'). No preamble, no markdown.\n\nThe prompt is between the markers below.\n\n<<<PROMPT\n" + source + "\nPROMPT>>>",
     cwd, model, bin, readOnly: true, disallowShell: true, logPath: join(cwd, "inbox-summary.log"),
-  })) {
+  }), { kind: "inbox_summary", sessionId, model })) {
     if (event.type === "text") output += event.text;
     else if (event.type === "done") fallback = event.summary ?? "";
     else if (event.type === "error") throw new Error(event.message);

@@ -26,7 +26,7 @@ export function googleDocPublisher(config: TackConfig, runner?: PublishRunner): 
   const server = g.mcpServer ?? "claude_ai_Google_Drive";
   return { kind: "google-doc", label: "Google Doc", format: "markdown", owns: ownsGoogleDocUrl, async publish(input) {
     const allowTools = ["Read", ...(g.tools?.length ? g.tools : [`mcp__${server}`])];
-    const text = await runPublishTurn(config, input.file, googleDocPrompt(config, input), { allowTools, inheritUserMcp: true, runner });
+    const text = await runPublishTurn(config, input.file, googleDocPrompt(config, input), { allowTools, inheritUserMcp: true, runner, sessionId: input.sessionId });
     return connectorResult(text, { label: "Google Doc", owns: ownsGoogleDocUrl, file: input.file, hint: `Check that the Google Drive connector is connected in claude (claude mcp list) and that readme.googleDoc.mcpServer matches its name (currently "${server}").` });
   } };
 }

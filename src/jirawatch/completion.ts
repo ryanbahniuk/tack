@@ -5,6 +5,7 @@ import type { TackConfig } from "../config/schema";
 import { modelForRole, resolveModel } from "../config/load";
 import { resolveRuntime, selectRuntime } from "../runtimes";
 import { LOGS_DIR } from "../paths";
+import { trackOperational } from "../ops/cost";
 import { latestSharedContext, listAgents, listOtherSessionIdsForJiraTicket, listOtherSessionPrsForJiraTicket, listSessionPrs, setJiraCheckResult, upsertSessionJiraTicket, type SessionPrRow, type SessionJiraTicketRow } from "../db";
 import { readArtifact, writeJiraCheckArtifact } from "../artifacts/store";
 import { addJiraComment, fetchJiraIssueDetail, transitionJiraIssueToDone } from "../projects/jira";
@@ -35,7 +36,7 @@ async function runModel(config: TackConfig, sessionId: string, prompt: string, s
   const cwd = join(LOGS_DIR, sessionId);
   mkdirSync(cwd, { recursive: true });
   let out = "", summary = "";
-  for await (const ev of runtime.run({ prompt, cwd, model, bin: resolved.bin, readOnly: true, disallowShell: true, signal, logPath: join(cwd, "jira-check.log") })) {
+  for await (const ev of trackOperational(runtime.run({ prompt, cwd, model, bin: resolved.bin, readOnly: true, disallowShell: true, signal, logPath: join(cwd, "jira-check.log") }), { kind: "jira_check", sessionId, model })) {
     if (ev.type === "text") out += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";
     else if (ev.type === "error") throw new Error(ev.message);

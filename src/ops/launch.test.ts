@@ -46,6 +46,6 @@ test('dashboard launches ops through the CLI handoff', () => {
 
 test('ops context uses documentation tools and preserves human plan approval', () => {
   const context = opsContext();
-  for (const tool of ['tack_cli_help', 'search_tack_docs', 'read_tack_docs', 'read_config', 'update_config']) expect(context).toContain(tool);
+  for (const tool of ['tack_cli_help', 'search_tack_docs', 'read_tack_docs', 'read_config', 'update_config', 'operational_cost']) expect(context).toContain(tool);
   expect(context).toContain('Never approve plans');
 });

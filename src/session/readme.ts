@@ -6,6 +6,7 @@ import { modelForRole } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { clearSessionReadme, getSession, latestSharedContext, listAgents, listSessionJiraTickets, listSessionPrs, setSessionReadme, type SessionRow } from "../db";
 import { LOGS_DIR } from "../paths";
+import { trackOperational } from "../ops/cost";
 import { selfInvocation } from "../process/self";
 import { resolveRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
@@ -108,7 +109,7 @@ export async function generateSessionReadme(config: TackConfig, sessionId: strin
   const bin = opts.runAuthor ? model.runtime : resolveRuntime(config, model.runtime).bin;
   mkdirSync(join(LOGS_DIR, sessionId), { recursive: true });
   let text = "", summary = "";
-  for await (const ev of (opts.runAuthor ?? ((o) => runtime.run(o)))({ prompt: `${markdown ? README_DOC_SPEC : README_PAGE_SPEC}\n\n${digest}`, cwd: dirname(digestFile), model, bin, readOnly: true, disallowShell: true, logPath: join(LOGS_DIR, sessionId, "readme.log") })) {
+  for await (const ev of trackOperational((opts.runAuthor ?? ((o) => runtime.run(o)))({ prompt: `${markdown ? README_DOC_SPEC : README_PAGE_SPEC}\n\n${digest}`, cwd: dirname(digestFile), model, bin, readOnly: true, disallowShell: true, logPath: join(LOGS_DIR, sessionId, "readme.log") }), { kind: "readme", sessionId, model })) {
     if (ev.type === "text") text += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";
     else if (ev.type === "error") throw new Error(ev.message);
@@ -122,7 +123,7 @@ export async function generateSessionReadme(config: TackConfig, sessionId: strin
     return { file, publisher: publisher.kind };
   }
   const existingUrl = session.readme_url && publisher.owns(session.readme_url) ? session.readme_url : null;
-  const result = await publisher.publish({ file, title, description: `README for session ${sessionId}`, existingUrl });
+  const result = await publisher.publish({ file, title, description: `README for session ${sessionId}`, existingUrl, sessionId });
   setSessionReadme(sessionId, { ref: file, url: result.url });
   return { file, url: result.url, publisher: publisher.kind, ...(result.warning ? { warning: result.warning } : {}) };
 }
