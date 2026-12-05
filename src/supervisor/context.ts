@@ -70,7 +70,10 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "- `check_agents` — non-blocking status snapshot.",
     "- `check_conflicts` — files more than one agent changed in the same project (a",
     "  cross-branch merge conflict waiting to happen). Run it before opening PRs.",
-    "- `read_agent_output` — read an agent's result and diff once it's done.",
+    "- `read_agent_output` — read an agent's result and diff once it's done. `diffFiles` lists",
+    "  every changed file; the diff comes 200 lines at a time. When `truncated` is set, page",
+    "  with `offset` (its `nextOffset`) or filter with `path` before describing code; never",
+    "  infer unseen code from your spec.",
     "- `open_pr` — open a pull request for a finished agent's committed work. YOU own",
     ...(config.autoOpenPrs
       ? [
