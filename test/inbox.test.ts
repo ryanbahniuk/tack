@@ -58,6 +58,7 @@ test("preview helpers wrap and select the appropriate end", () => {
   expect(inboxPreview({ kind: "text", message: "1\n2\n3\n4\n5\n6" }, "", 20)).toEqual(["2", "3", "4", "5", "6"]);
   expect(inboxPreview(null, "capture", 20)).toEqual(["capture"]);
   expect(inboxPreview(null, "", 20)).toEqual([]);
-  expect(inboxItemRows(["a", "b"], true, "sent", "reply")).toBe(6);
+  expect(inboxItemRows(["a", "b"], true, "sent", "reply")).toBe(8);
+  expect(inboxItemRows([], false, "", null)).toBe(3);
   expect(inboxWindowStart([2, 2, 3, 2], 2, 7)).toBe(1);
 });
