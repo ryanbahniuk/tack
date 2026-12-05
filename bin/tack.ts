@@ -82,6 +82,7 @@ import {
 } from "../src/session/lifecycle";
 import { generateSessionReadme, linkSessionReadme, readmeArgsConflict, unlinkSessionReadme } from "../src/session/readme";
 import { isPublisherKind, PUBLISHER_KINDS, type PublisherKind } from "../src/publish/types";
+import { generateInboxSummary, spawnInboxSummarizer } from "../src/session/inbox-summary";
 import { generateSessionTitle, spawnSessionTitler, titleFromFirstPrompt } from "../src/session/title";
 import { RolesSchema } from "../src/config/schema";
 import type { Model, Project, Roles } from "../src/config/schema";
@@ -1954,6 +1955,10 @@ if (hidden === "__mcp") {
   } catch (err) {
     console.error(`title-session ${sessionId}: ${(err as Error).message}`);
   }
+} else if (hidden === "__summarize-inbox") {
+  const sessionId = process.argv[3];
+  try { await generateInboxSummary(await loadConfig(), sessionId!); }
+  catch (err) { console.error(`summarize-inbox ${sessionId}: ${(err as Error).message}`); }
 } else if (hidden === "__approve-prompt") {
   // Only the harness runs this on submitted prompts. Fail open so malformed input
   // or a missing session never interrupts ordinary chat or leaks junk to stdout.
@@ -2032,7 +2037,10 @@ if (hidden === "__mcp") {
     if (sessionId && input?.hook_event_name === "Stop") {
       clearPermissionPrompt(sessionId);
       const text = finalAssistantText(input);
-      if (text && endsWithQuestion(text)) setSessionAwaitingInputIfFree(sessionId, "question", { kind: "text", message: text.slice(0, 20000) });
+      if (text && endsWithQuestion(text)) {
+        setSessionAwaitingInputIfFree(sessionId, "question", { kind: "text", message: text.slice(0, 20000) });
+        try { spawnInboxSummarizer(sessionId); } catch {}
+      }
     }
   } catch { /* best-effort hook */ }
   process.exit(0);
@@ -2050,7 +2058,10 @@ if (hidden === "__mcp") {
       else markPermissionPrompt(sessionId, parseAwaitingDetail(raw, "permission"));
     } else if (sessionId && reason) {
       if (flag === "--clear") clearSessionAwaitingInputFor(sessionId, reason);
-      else setSessionAwaitingInputIfFree(sessionId, reason, parseAwaitingDetail(raw, "ask"));
+      else {
+        setSessionAwaitingInputIfFree(sessionId, reason, parseAwaitingDetail(raw, "ask"));
+        try { spawnInboxSummarizer(sessionId); } catch {}
+      }
     }
   } catch { /* best-effort hook; never block the question */ }
   process.exit(0);
@@ -2068,7 +2079,10 @@ if (hidden === "__mcp") {
   const [, , , sessionId] = process.argv;
   try {
     const raw = await Bun.stdin.text();
-    if (sessionId) setSessionAwaitingInput(sessionId, "plan", parseAwaitingDetail(raw, "plan"));
+    if (sessionId) {
+      setSessionAwaitingInput(sessionId, "plan", parseAwaitingDetail(raw, "plan"));
+      try { spawnInboxSummarizer(sessionId); } catch {}
+    }
   } catch {
     try { if (sessionId) setSessionAwaitingInput(sessionId, "plan"); } catch {}
   }

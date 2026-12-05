@@ -55,6 +55,7 @@ export interface SessionRow {
   /** Why the supervisor is waiting (e.g. "plan"), when `awaiting_input_at` is set. */
   awaiting_reason: string | null;
   awaiting_detail: string | null;
+  awaiting_summary: string | null;
   plan_feedback: string | null;
   /** When the human last looked at this session (`tack dashboard` selection, attach,
    * resume). Compared against agents' `finished_at` to find unread completed work. */
@@ -374,7 +375,7 @@ export function approveSessionPlan(id: string): void {
     .prepare(
       `UPDATE sessions
          SET plan_approved_at = COALESCE(plan_approved_at, ?), plan_feedback = NULL,
-             awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL,
+             awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL, awaiting_summary = NULL,
              updated_at = ?
        WHERE id = ?`,
     )
@@ -388,7 +389,7 @@ export function setSessionAwaitingInput(id: string, reason: string, detail?: Awa
   const now = nowIso();
   getDb()
     .prepare(
-      `UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = ?, awaiting_detail = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = ?, awaiting_detail = ?, awaiting_summary = NULL, updated_at = ? WHERE id = ?`,
     )
     .run(now, reason, detail ? JSON.stringify(detail) : null, now, id);
 }
@@ -403,7 +404,7 @@ export function setSessionAwaitingInputIfFree(id: string, reason: string, detail
   const now = nowIso();
   getDb()
     .prepare(
-      `UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = ?, awaiting_detail = ?, updated_at = ?
+      `UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = ?, awaiting_detail = ?, awaiting_summary = NULL, updated_at = ?
        WHERE id = ? AND (awaiting_input_at IS NULL OR awaiting_reason = ?)`,
     )
     .run(now, reason, detail ? JSON.stringify(detail) : null, now, id, reason);
@@ -414,7 +415,7 @@ export function setSessionAwaitingInputIfFree(id: string, reason: string, detail
 export function clearSessionAwaitingInputFor(id: string, reason: string): void {
   getDb()
     .prepare(
-      `UPDATE sessions SET awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL, updated_at = ?
+      `UPDATE sessions SET awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL, awaiting_summary = NULL, updated_at = ?
        WHERE id = ? AND awaiting_reason = ?`,
     )
     .run(nowIso(), id, reason);
@@ -424,9 +425,13 @@ export function clearSessionAwaitingInputFor(id: string, reason: string): void {
 export function clearSessionAwaitingInput(id: string): void {
   getDb()
     .prepare(
-      `UPDATE sessions SET awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL, updated_at = ? WHERE id = ?`,
+      `UPDATE sessions SET awaiting_input_at = NULL, awaiting_reason = NULL, awaiting_detail = NULL, awaiting_summary = NULL, updated_at = ? WHERE id = ?`,
     )
     .run(nowIso(), id);
+}
+
+export function setSessionAwaitingSummary(id: string, awaitingAt: string, summary: string): void {
+  getDb().prepare(`UPDATE sessions SET awaiting_summary = ? WHERE id = ? AND awaiting_input_at = ?`).run(summary, id, awaitingAt);
 }
 
 export function setSessionPlanFeedback(id: string, feedback: string): void {

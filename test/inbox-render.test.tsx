@@ -182,3 +182,14 @@ test("body text wraps to the bordered width so a long message's closing words ar
   const body = unframe(raw).slice(1, -1).map(line => line.trim()).join(" ");
   expect(body).toBe(message);
 });
+
+test("collapsed summaries replace raw text while expansion retains it", async () => {
+  const item = { ...session("summary", "plan", { kind: "plan", summary: "Raw plan details" }), awaiting_summary: "Approve the plan." };
+  const collapsed = await frame([item]);
+  expect(collapsed).toContain("  Approve the plan.");
+  expect(collapsed).not.toContain("  Raw plan details");
+  unmount?.(); unmount = null;
+  const expanded = await frame([item], { expanded: true });
+  expect(expanded).toContain("  Raw plan details");
+  expect(expanded).not.toContain("  Approve the plan.");
+});

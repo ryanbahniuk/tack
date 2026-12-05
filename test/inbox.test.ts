@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseAwaitingDetail } from "../src/session/inbox";
 import { inboxItems, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
-import { createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan } from "../src/db";
+import { createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan, setSessionAwaitingSummary } from "../src/db";
 
 test("hook details reject malformed input and preserve valid prompt shapes", () => {
   expect(parseAwaitingDetail("{", "ask")).toBeNull();
@@ -61,4 +61,36 @@ test("preview helpers wrap and select the appropriate end", () => {
   expect(inboxItemRows(["a", "b"], true, "sent", "reply")).toBe(8);
   expect(inboxItemRows([], false, "", null)).toBe(3);
   expect(inboxWindowStart([2, 2, 3, 2], 2, 7)).toBe(1);
+});
+
+test("summary previews retain ask labels and preserve raw fallback", () => {
+  const ask = { kind: "ask" as const, questions: [{ question: "Raw question?", options: [{ label: "First", description: "Details" }, { label: "Second" }] }] };
+  expect(inboxPreview(ask, "", 40, "Choose an option.")).toEqual(["Choose an option.", "1. First", "2. Second"]);
+  expect(inboxPreview(ask, "", 40)).toEqual(["Raw question?", "1. First — Details", "2. Second"]);
+  expect(inboxPreview({ kind: "permission", message: "Allow?" }, "capture", 40, "ignored")).toEqual(["Allow?", "capture"]);
+});
+
+test("summaries follow awaiting writes and reject stale timestamps", () => {
+  const { id } = createSession({});
+  try {
+    const setSummary = () => setSessionAwaitingSummary(id, getSession(id)!.awaiting_input_at!, "summary");
+    setSessionAwaitingInput(id, "plan", { kind: "plan", summary: "plan" });
+    setSessionAwaitingSummary(id, "stale", "old");
+    expect(getSession(id)!.awaiting_summary).toBeNull();
+    setSummary();
+    setSessionAwaitingInput(id, "plan");
+    expect(getSession(id)!.awaiting_summary).toBeNull();
+    setSummary();
+    setSessionAwaitingInputIfFree(id, "plan");
+    expect(getSession(id)!.awaiting_summary).toBeNull();
+    setSummary();
+    clearSessionAwaitingInputFor(id, "question");
+    expect(getSession(id)!.awaiting_summary).toBe("summary");
+    clearSessionAwaitingInputFor(id, "plan");
+    expect(getSession(id)!.awaiting_summary).toBeNull();
+    setSessionAwaitingInput(id, "plan"); setSummary(); clearSessionAwaitingInput(id);
+    expect(getSession(id)!.awaiting_summary).toBeNull();
+    setSessionAwaitingInput(id, "plan"); setSummary(); approveSessionPlan(id);
+    expect(getSession(id)!.awaiting_summary).toBeNull();
+  } finally { deleteSession(id); }
 });
