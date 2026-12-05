@@ -68,7 +68,15 @@ export function inboxBody(detail: AwaitingDetail | null, capture: string, column
   return lines.slice(0, budget);
 }
 
-export function inboxPreview(detail: AwaitingDetail | null, capture: string, columns: number): string[] {
+export function inboxPreview(detail: AwaitingDetail | null, capture: string, columns: number, summary?: string | null): string[] {
+  if (summary && detail?.kind !== "permission") {
+    const lines = wrapText(summary, columns - BODY_INDENT.length).slice(0, 3);
+    if (detail?.kind === "ask") {
+      const options = detail.questions.flatMap(q => q.options.map((option, i) => `${i + 1}. ${option.label}`));
+      lines.push(...options.flatMap(option => wrapText(option, columns - BODY_INDENT.length)));
+    }
+    return lines.slice(0, 5);
+  }
   if (!detail && !capture) return [];
   return inboxBody(detail, capture, columns, 5, 0);
 }
@@ -90,7 +98,7 @@ export function Inbox({ items, selectedId, width, height, capture, scroll, statu
   const inner = Math.max(1, width - 2);
   const selectedIndex = items.findIndex(session => session.id === selectedId);
   const details = items.map(inboxDetail);
-  const previews = items.map((_, i) => expanded && i !== selectedIndex ? [] : inboxPreview(details[i]!, i === selectedIndex ? capture : "", inner));
+  const previews = items.map((session, i) => expanded && i !== selectedIndex ? [] : inboxPreview(details[i]!, i === selectedIndex ? capture : "", inner, session.awaiting_summary));
   const counts = previews.map((preview, i) => inboxItemRows(preview, i === selectedIndex, status, typing));
   if (expanded && selectedIndex >= 0) counts[selectedIndex] = inboxItemRows([], true, status, typing) + 1;
   const start = inboxWindowStart(counts, selectedIndex, height);
@@ -115,7 +123,7 @@ export function Inbox({ items, selectedId, width, height, capture, scroll, statu
       const age = Math.max(0, Math.floor((Date.now() - Date.parse(session.awaiting_input_at!)) / 60000));
       const header = `${selected ? "›" : " "} ${inboxReasonLabel(session.awaiting_reason)} · ${age}m · ${session.id}${session.title ? ` ${session.title}` : ""}`;
       const lines = selected && expanded ? inboxBody(detail, capture, inner, bodyRows, scroll)
-        : selected && previews[i]!.length > bodyRows ? inboxBody(detail, capture, inner, bodyRows, 0)
+        : selected && previews[i]!.length > bodyRows ? (session.awaiting_summary && detail?.kind !== "permission" ? previews[i]!.slice(0, bodyRows) : inboxBody(detail, capture, inner, bodyRows, 0))
         : previews[i]!;
       return <Box key={session.id} flexDirection="column" flexShrink={0} borderStyle="round" borderColor={selected ? "cyan" : "gray"} borderDimColor={!selected}>
         <Text color={selected ? "cyan" : undefined} wrap="truncate">{header}</Text>

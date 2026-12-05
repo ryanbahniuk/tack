@@ -438,6 +438,9 @@ const migrations: Migration[] = [
     { table: "sessions", column: "awaiting_detail", type: "TEXT" },
     { table: "sessions", column: "plan_feedback", type: "TEXT" },
   ] },
+  { version: 29, name: "session_awaiting_summary", sql: ``, addColumns: [
+    { table: "sessions", column: "awaiting_summary", type: "TEXT" },
+  ] },
 ];
 
 /** Applies any pending migrations in a single transaction. */
