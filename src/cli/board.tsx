@@ -10,10 +10,13 @@ export function boardFocusMove(current: BoardFocus, direction: BoardDirection, w
   return tiles[Math.max(0, Math.min(2, index + (direction === "down" ? 1 : -1)))]!;
 }
 
-export function boardTileHeights(height: number, prContent: number, holdContent: number): [number, number, number] {
+export function boardTileHeights(height: number, prContent: number, holdContent: number, focus?: BoardFocus, sessionsMin = 0): [number, number, number] {
   const total = Math.max(9, height);
   const prs = Math.max(total >= 11 ? 4 : 3, Math.min(prContent + 3, Math.floor(total * 0.4)));
-  const hold = Math.max(total >= 11 ? 4 : 3, Math.min(holdContent + 3, Math.floor(total * 0.25)));
+  const minimum = total >= 11 ? 4 : 3;
+  const hold = focus === "hold"
+    ? Math.max(minimum, Math.min(holdContent + 3, total - prs - Math.max(minimum, sessionsMin)))
+    : Math.max(minimum, Math.min(holdContent + 3, Math.floor(total * 0.25)));
   return [total - prs - hold, prs, hold];
 }
 
