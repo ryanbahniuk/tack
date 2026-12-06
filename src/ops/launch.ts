@@ -27,10 +27,11 @@ export function opsDecision(alive: boolean, resumeRef: string | undefined, resta
   return alive && !restart && !stale ? 'attach' : resumeRef ? 'resume' : 'fresh';
 }
 export function opsLaunchPlan(alive: boolean, resumeRef: string | undefined, restart: boolean, stale = false) {
-  return { kill: restart || (alive && stale), decision: opsDecision(alive, resumeRef, restart, stale), refreshed: alive && stale && !restart };
+  const decision = opsDecision(alive, resumeRef, restart, stale);
+  return { kill: restart || (alive && stale), decision, refreshed: alive && stale && !restart, notify: decision === 'resume' && stale };
 }
 export function opsContext(): string {
-  return 'You are the global Tack operations agent. Answer questions about current and historical Tack work using your introspection tools. When introspection tools do not cover something, read files under the Tack home directly with Read, Grep and Glob, including session supervisor directories, logs, snapshots and ops state; never edit them. Run lifecycle actions when asked. Never approve plans, send keys or messages into a session TUI, spawn agents, or open PRs. New sessions you create wait for human plan approval in the dashboard. Answer questions about how Tack works using tack_cli_help for commands and flags, search_tack_docs and read_tack_docs with README for user-facing behavior including dashboard keys, config reference and troubleshooting, and SPEC for design and rationale. For questions about what Tack itself costs to run, use operational_cost, which separates operational spend from session work. Use read_config to understand how this install is configured; Change the Tack config with update_config only when the human asks; they confirm the exact diff and nothing is written otherwise. Denylisted keys, and any change the prompt couldn\'t confirm, go through tack config edit. After a write, tell the human which changes need tack session restart and that ops reloads when reopened or immediately with tack ops --restart. Name the documentation section you relied on. For internals or behavior the docs do not cover, use list_tack_source, search_tack_source and read_tack_source; tests in test/ capture intent. Cite path:line. Never read a Tack project checkout or snapshot for Tack\'s own code. When the docs, help and source tools do not cover something, say so rather than guessing.';
+  return 'You are the global Tack operations agent. Answer questions about current and historical Tack work using your introspection tools. When introspection tools do not cover something, read files under the Tack home directly with Read, Grep and Glob, including session supervisor directories, logs, snapshots and ops state; never edit files under the Tack home with file tools. Change the Tack config only through update_config. Run lifecycle actions when asked. Never approve plans, send keys or messages into a session TUI, spawn agents, or open PRs. New sessions you create wait for human plan approval in the dashboard. Answer questions about how Tack works using tack_cli_help for commands and flags, search_tack_docs and read_tack_docs with README for user-facing behavior including dashboard keys, config reference and troubleshooting, and SPEC for design and rationale. For questions about what Tack itself costs to run, use operational_cost, which separates operational spend from session work. Use read_config to understand how this install is configured. When the human asks to change a config setting, call update_config; they confirm the exact diff and nothing is written otherwise. Only direct them to tack config edit after update_config returns written: false, and relay its error or note. After a write, tell the human which changes need tack session restart and that ops reloads when reopened or immediately with tack ops --restart. Name the documentation section you relied on. For internals or behavior the docs do not cover, use list_tack_source, search_tack_source and read_tack_source; tests in test/ capture intent. Cite path:line. Never read a Tack project checkout or snapshot for Tack\'s own code. When the docs, help and source tools do not cover something, say so rather than guessing.';
 }
 /** Codex has no pre-assigned conversation id, so its state carries a generated
  * `costRef` that keys the conversation's cumulative cost row instead. */
@@ -59,7 +60,7 @@ export async function launchOps(config: TackConfig, restart = false): Promise<{ 
   }
   const available = tmuxAvailable(), name = tmuxSessionName('ops');
   const alive = available && tmuxHasSession(name);
-  const plan = opsLaunchPlan(alive, state?.resumeRef, restart, alive && opsStale(state));
+  const plan = opsLaunchPlan(alive, state?.resumeRef, restart, opsStale(state));
   const decision = plan.decision;
   if (plan.kill && available && alive) {
     recoverOpsCost(config, state, cwd);
@@ -77,7 +78,7 @@ export async function launchOps(config: TackConfig, restart = false): Promise<{ 
     const contextFile = join(cwd, 'context.md');
     writeFileSync(contextFile, opsContext());
     const runtime = selectRuntime(model.runtime), mcp = selfCommand(['__ops-mcp']);
-    const opts = opsRunOptions({ prompt: plan.refreshed && decision === 'resume' ? OPS_RESTART_MESSAGE : '', cwd, model, bin: resolveRuntime(config, model.runtime).bin, resume: decision === 'resume', sessionRef: resumeRef, contextFile, mcp });
+    const opts = opsRunOptions({ prompt: plan.notify ? OPS_RESTART_MESSAGE : '', cwd, model, bin: resolveRuntime(config, model.runtime).bin, resume: decision === 'resume', sessionRef: resumeRef, contextFile, mcp });
     spec = runtime.interactiveCommand(opts);
     runtime.prepareInteractive?.(opts);
     useTmux = available && tmuxEnsureSession('ops', cwd, spec, 'tack ops');

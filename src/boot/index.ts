@@ -74,6 +74,38 @@ export function unbootSession(_config: TackConfig | null, sessionId: string, opt
     finally { deleteOwnedBootLink(row); }
   });
 }
+export type ServerState = "running" | "booting" | "failed" | "down" | "stopped";
+export interface SessionServer {
+  project: string; state: ServerState; healthy: boolean | null; url: string | null; frontend: boolean;
+  agentId: string | null; worktreePath: string | null; pid: number | null; lock: string | null;
+  logPath: string | null; error: string | null; startedAt: string | null;
+}
+export function sessionServersFromRows(config: TackConfig | null, sessionId: string, rows: BootLink[], agents: ReturnType<typeof listAgents>, shouldProbe = false): SessionServer[] {
+  const servers: SessionServer[] = rows.map(row => {
+    let plan: BootPlan | null = null;
+    try { if (row.plan_path) plan = JSON.parse(readArtifact(row.plan_path)) as BootPlan; } catch {}
+    const state: ServerState = row.status === "booting" ? "booting" : row.status === "failed" ? "failed" : plan?.run && !processAlive(row.pid) ? "down" : "running";
+    return { project: row.project_name, state, healthy: shouldProbe && plan?.status ? probe(plan, row.log_path ?? bootLogPath(sessionId, row.project_name)) : null,
+      url: plan?.url ?? null, frontend: !!config?.projects.find(p => p.name === row.project_name)?.frontend, agentId: row.agent_id,
+      worktreePath: row.worktree_path, pid: row.pid, lock: row.lock, logPath: row.log_path, error: row.error, startedAt: row.started_at };
+  });
+  for (const project of config?.projects ?? []) {
+    if (!project.boot || rows.some(r => r.project_name === project.name) || !agents.some(a => a.project_name === project.name && a.kind !== "pr_fix" && a.worktree_path && existsSync(a.worktree_path))) continue;
+    servers.push({ project: project.name, state: "stopped", healthy: null, url: null, frontend: !!project.frontend, agentId: null, worktreePath: null, pid: null, lock: null, logPath: null, error: null, startedAt: null });
+  }
+  return servers.sort((a, b) => a.project.localeCompare(b.project));
+}
+export function listSessionServers(config: TackConfig | null, sessionId: string, opts: { probe?: boolean } = {}): SessionServer[] {
+  return sessionServersFromRows(config, sessionId, listBootLinks(sessionId), listAgents(sessionId), opts.probe);
+}
+export function restartServers(config: TackConfig, sessionId: string, opts: { projects?: string[]; steal?: boolean; onProgress?: (message: string) => void } = {}): BootOutcome[] {
+  const rows = listBootLinks(sessionId);
+  const projects = opts.projects?.length ? opts.projects : [...new Set(rows.map(r => r.project_name))];
+  if (!projects.length) return [];
+  const agents: Record<string, string> = {};
+  for (const row of rows) if (row.agent_id && projects.includes(row.project_name)) agents[row.project_name] = row.agent_id;
+  return bootSession(config, sessionId, { ...opts, projects, agents });
+}
 export function bootStatus(_config: TackConfig | null, sessionId: string) {
   return listBootLinks(sessionId).map(row => {
     const plan = row.plan_path ? JSON.parse(readArtifact(row.plan_path)) as BootPlan : null;
@@ -86,7 +118,7 @@ export function bootedFrontends(config: TackConfig, sessionId: string): { projec
     if ((row.status !== "running" && row.status !== "booted") || !config.projects.some(p => p.name === row.project_name && p.frontend) || !row.plan_path) return [];
     try {
       const plan = JSON.parse(readArtifact(row.plan_path)) as BootPlan;
-      return typeof plan?.url === "string" && plan.url.trim() ? [{ project: row.project_name, url: plan.url }] : [];
+      return (!plan.run || processAlive(row.pid)) && typeof plan?.url === "string" && plan.url.trim() ? [{ project: row.project_name, url: plan.url }] : [];
     } catch { return []; }
   }).sort((a, b) => a.project.localeCompare(b.project));
 }

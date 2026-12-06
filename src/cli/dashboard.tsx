@@ -14,7 +14,7 @@ import { startRemoteReview } from "../session/review";
 import { setPrFix } from "../session/pr-fix";
 import { openUrl } from "./open-url";
 import { documentLabel, documentLocation, linkSessionDocument, unlinkSessionDocument } from "../session/documents";
-import { bootedFrontends } from "../boot";
+import { bootedFrontends, sessionServersFromRows, type SessionServer } from "../boot";
 import { copyToClipboard } from "./clipboard";
 import React, { useEffect, useRef, useState } from "react";
 import { existsSync } from "node:fs";
@@ -26,7 +26,7 @@ import {
   listAgents,
   listAgentsBySession,
   countPrFixRunsBySessionPr,
-  listBootProjectsBySession,
+  listBootLinksBySession,
   listInterruptedAgents,
   listAllSessionJiraTickets,
   listPendingAmendmentsBySession,
@@ -80,6 +80,7 @@ interface View {
   /** Total fix runs per session PR id, across all of that PR's fix records. */
   fixRuns: Record<string, number>;
   boots: string[];
+  servers: SessionServer[];
   prs: SessionPrRow[];
   /** Jira tickets the supervisor linked to this session. */
   tickets: SessionJiraTicketRow[];
@@ -128,12 +129,12 @@ function rank(v: View): number {
 /** One read per table for every listed session (not N+1 per session), and one
  * stale-probe set per tick — this runs every second, so per-session subprocesses
  * or queries add up fast once archived sessions are shown. */
-function snapshot(showArchived: boolean): View[] {
+function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
   const sessions = listSessions(showArchived);
   if (!sessions.length) return [];
   const ids = sessions.map((s) => s.id);
   const agentsBy = listAgentsBySession(ids);
-  const bootsBy = listBootProjectsBySession(ids);
+  const bootsBy = listBootLinksBySession(ids);
   const prsBy = listSessionPrsBySession(ids);
   const ticketsBy = listSessionJiraTicketsBySession(ids);
   const documentsBy = listSessionDocumentsBySession(ids);
@@ -146,12 +147,14 @@ function snapshot(showArchived: boolean): View[] {
     .map((session) => {
       const agents = agentsBy.get(session.id) ?? [];
       const prs = prsBy.get(session.id) ?? [];
+      const servers = sessionServersFromRows(config, session.id, bootsBy.get(session.id) ?? [], agents);
       return {
         session,
         agents,
         shownAgents: collapsePrFixAgents(agents),
         fixRuns: Object.fromEntries(prs.map((pr) => [pr.id, fixRuns.get(pr.id) ?? 0])),
-        boots: bootsBy.get(session.id) ?? [],
+        boots: servers.filter(s => s.state === "running").map(s => s.project),
+        servers,
         prs,
         tickets: ticketsBy.get(session.id) ?? [],
         documents: documentsBy.get(session.id) ?? [],
@@ -205,7 +208,7 @@ function signature(views: View[]): string {
   return views
     .map(
       (v) =>
-        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.boots.join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
+        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
           .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}/${a.runtime ?? ""}/${a.model ?? ""}`)
           .join(",") +
@@ -241,7 +244,7 @@ const usd = (n: number) => `$${n.toFixed(4)}`;
 const SESSION_ACTIONS = [
   { key: "c", label: "New session" }, { key: "m", label: "View amendments" },
   { key: "D", label: "README actions…" }, { key: "L", label: "Documents…" }, { key: "r", label: "Restart" },
-  { key: "b", label: "Boot" }, { key: "B", label: "Unboot" },
+  { key: "b", label: "Servers…" },
   { key: "w", label: "Open app in browser" },
   { key: "h", label: "Hold" }, { key: "f", label: "PR auto-fix" }, { key: "x", label: "Stop" },
   { key: "a", label: "Archive" }, { key: "d", label: "Delete" },
@@ -319,9 +322,9 @@ type Confirm =
   | { action: "unarchive"; id: string; count: number }
   | { action: "restart"; id: string; count: number; planPending: boolean; stale: boolean; midTurn: boolean }
   | { action: "readme"; id: string; label: string; local: boolean; publisher?: PublisherKind }
-  | { action: "unboot"; id: string }
+  | { action: "unboot"; id: string; projects: string[] }
   | { action: "document"; sessionId: string; docId: string; label: string }
-  | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[] };
+  | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[]; operation: "boot" | "restart" };
 
 
 /** Render the same wrapped rows we count, including wide characters in confirm prompts.
@@ -422,6 +425,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
         {v.prs.some(prHasConflicts) ? <Text color="red"> ⚠ conflicts</Text> : null}
         {!selected ? <Text dimColor> {oneLine(v.session.title ?? "", Number.MAX_SAFE_INTEGER)}</Text> : null}
         {v.boots.length > 0 ? <Text color="green"> booted: {v.boots.join(", ")}</Text> : null}
+        {v.servers.some(s => s.state === "down" || s.state === "failed") ? <Text color="red"> ⚠ server down: {v.servers.filter(s => s.state === "down" || s.state === "failed").map(s => s.project).join(", ")}</Text> : null}
         {v.prs.length > 0 ? <Text> {prRollup(v.prs)}</Text> : null}
         {v.tickets.length > 0 ? <Text> {ticketRollup(v.tickets)}</Text> : null}
         {v.documents.length > 0 ? <Text> 📄 {v.documents.length} doc{v.documents.length === 1 ? "" : "s"}</Text> : null}
@@ -511,9 +515,12 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
             <Text dimColor underline={d.kind !== "file"}>{documentLocation(d)}</Text>
           </Text>
         ))}
+      {selected && v.servers.map(s => <Text key={`srv-${s.project}`}>{"    └─ SRV "}{s.project} <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.url ? ` ${s.url}` : ""}{s.state === "failed" && s.error ? <Text dimColor> · {oneLine(s.error, 60)}</Text> : null}</Text>)}
     </Box>
   );
 }
+const serverGlyph = (state: SessionServer["state"]) => ({ running: "●", booting: "◌", failed: "✖", down: "⚠", stopped: "○" })[state];
+const serverColor = (state: SessionServer["state"]) => ({ running: "green", booting: "cyan", failed: "red", down: "red", stopped: "gray" } as const)[state];
 
 export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: TackConfig | null; onLaunch: (l: Launch) => void; initialNotice?: string }) {
   const { exit } = useApp();
@@ -555,7 +562,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     return () => clearInterval(timer);
   }, [range, insightInner, effectiveLayout]);
   const [showArchived, setShowArchived] = useState(false);
-  const [rows, setRows] = useState<View[]>(() => snapshot(false));
+  const [rows, setRows] = useState<View[]>(() => snapshot(false, config));
   const [frame, setFrame] = useState(0);
   const [inboxFocus, setInboxFocus] = useState(false);
   const [boardFocus, setBoardFocus] = useState<BoardFocus>("sessions");
@@ -634,12 +641,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [prPick, setPrPick] = useState<PrPick | null>(null);
   const [sessionPick, setSessionPick] = useState<{ sessionId: string; cursor: number } | null>(null);
   const [ticketPick, setTicketPick] = useState<{ cursor: number } | null>(null);
+  const [serverPick, setServerPick] = useState<{ sessionId: string; cursor: number; health: Record<string, boolean | null> } | null>(null);
+  const healthBusy = useRef(false);
   const [docPick, setDocPick] = useState<{ sessionId: string; cursor: number; adding: string | null } | null>(null);
   const [readmePick, setReadmePick] = useState<{ sessionId: string; url: string | null; cursor: number; step?: "action" | "destination" } | null>(null);
   /** The `T` shell picker (also `v` → `n`); null when closed. */
   const [shellPick, setShellPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
   const [frontendPick, setFrontendPick] = useState<{ sessionId: string; apps: { project: string; url: string }[]; cursor: number } | null>(null);
-  const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number } | null>(null);
+  const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number; projects?: string[] } | null>(null);
   const [bootBusy, setBootBusy] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [sessionRefreshing, setSessionRefreshing] = useState(false);
@@ -686,7 +695,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   const sigRef = useRef("");
   const refresh = () => {
-    const next = snapshot(showArchived);
+    const next = snapshot(showArchived, config);
     sigRef.current = signature(next);
     setRows(next);
     if (mode === "tickets") refreshTickets();
@@ -699,7 +708,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   // changes, so an idle board doesn't repaint 60×/minute.
   useEffect(() => {
     const tick = () => {
-      const next = snapshot(showArchived);
+      const next = snapshot(showArchived, config);
       const sig = signature(next);
       if (sig !== sigRef.current) {
         sigRef.current = sig;
@@ -810,10 +819,11 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     };
   }, [config]);
 
-  const runBootWorker = (session: string, action: "boot" | "unboot", agents: Record<string, string> = {}, projects?: string[], steal = false) => {
-    if (!config || bootBusy) return;
+  const runBootWorker = (session: string, action: "boot" | "unboot" | "restart", agents: Record<string, string> = {}, projects?: string[], steal = false) => {
+    if (!config) return;
+    if (bootBusy) return setRowStatus(session, "info", "boot operation already running");
     setBootBusy(true);
-    setRowStatus(session, "busy", action === "boot" ? "booting" : "unbooting");
+    setRowStatus(session, "busy", action === "boot" ? "booting" : action === "restart" ? "restarting" : "unbooting");
     const worker = new Worker(new URL("../boot/worker.ts", import.meta.url));
     worker.onmessage = (event: MessageEvent<{ progress?: string; error?: string; results?: import("../boot").BootOutcome[] }>) => {
       if (event.data.progress) { setRowStatus(session, "busy", event.data.progress); return; }
@@ -823,10 +833,23 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       const locked = results.filter(r => r.status === "locked");
       const failed = results.some(r => r.error || r.status === "locked" || r.status === "failed");
       setRowStatus(session, results.length ? (failed ? "error" : "ok") : "info", results.map(r => `${r.project}: ${r.status}${r.error ? `: ${r.error}` : ""}`).join(" · ") || "no configured worktrees");
-      if (locked.length) setConfirm({ action: "steal", id: session, projects: locked.map(r => r.project), holders: locked.map(r => r.holder ?? "unknown"), agents });
+      if (locked.length) setConfirm({ action: "steal", id: session, projects: locked.map(r => r.project), holders: locked.map(r => r.holder ?? "unknown"), agents, operation: action === "restart" ? "restart" : "boot" });
     };
     worker.onerror = event => { worker.terminate(); setBootBusy(false); setRowStatus(session, "error", `${action} failed: ${event.message}`); };
     worker.postMessage({ config, session, action, agents, projects, steal });
+  };
+
+  const refreshServerHealth = (session: string) => {
+    if (!config || healthBusy.current) return;
+    healthBusy.current = true;
+    const worker = new Worker(new URL("../boot/worker.ts", import.meta.url));
+    worker.onmessage = (event: MessageEvent<{ servers?: SessionServer[]; error?: string }>) => {
+      worker.terminate(); healthBusy.current = false;
+      if (event.data.error) return setRowStatus(session, "error", event.data.error);
+      setServerPick(current => current?.sessionId === session ? { ...current, health: Object.fromEntries((event.data.servers ?? []).map(s => [s.project, s.healthy])) } : current);
+    };
+    worker.onerror = event => { worker.terminate(); healthBusy.current = false; setRowStatus(session, "error", event.message); };
+    worker.postMessage({ config, session, action: "status" });
   };
 
   /** Run one `p` menu action on all of a session's PRs or on one of them. Statuses
@@ -918,15 +941,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     case "D": setReadmePick({ sessionId: view.session.id, url: view.session.readme_url, cursor: 0 }); break;
     case "L": setDocPick({ sessionId: view.session.id, cursor: 0, adding: null }); break;
     case "b":
-      if (!config) return setGlobal("error", "config is unavailable");
-      if (bootBusy) return setRowStatus(view.session.id, "info", "boot operation already running");
-      const groups = config.projects.filter(p => p.boot).map(p => ({ project: p.name, agents: view.agents.filter(a => a.project_name === p.name && a.kind !== "pr_fix" && a.worktree_path && existsSync(a.worktree_path)) })).filter(g => g.agents.length > 1);
-      if (groups.length) setBootPick({ session: view.session.id, groups, choices: {}, cursor: 0 });
-      else runBootWorker(view.session.id, "boot");
-      break;
-    case "B":
-      if (bootBusy) return setRowStatus(view.session.id, "info", "boot operation already running");
-      setConfirm({ action: "unboot", id: view.session.id });
+      setServerPick({ sessionId: view.session.id, cursor: 0, health: {} });
+      refreshServerHealth(view.session.id);
       break;
     case "w": {
       if (!config) return setGlobal("error", "config is unavailable");
@@ -1078,7 +1094,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (key.return) {
         const choices = { ...bootPick.choices, [group.project]: group.agents[bootPick.cursor]!.id };
         if (bootPick.groups.length > 1) setBootPick({ ...bootPick, groups: bootPick.groups.slice(1), choices, cursor: 0 });
-        else { setBootPick(null); runBootWorker(bootPick.session, "boot", choices); }
+        else { setBootPick(null); runBootWorker(bootPick.session, "boot", choices, bootPick.projects); }
       }
       return;
     }
@@ -1121,8 +1137,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           setRowStatus(confirm.id, "ok", "generating README in the background · S → D for the link");
         } else if (confirm.action === "unboot" || confirm.action === "steal") {
           const pending = confirm; setConfirm(null);
-          if (pending.action === "unboot") runBootWorker(pending.id, "unboot");
-          else runBootWorker(pending.id, "boot", pending.agents, pending.projects, true);
+          if (pending.action === "unboot") runBootWorker(pending.id, "unboot", {}, pending.projects);
+          else runBootWorker(pending.id, pending.operation, pending.agents, pending.projects, true);
           return;
         } else if (confirm.action === "discard") {
           const { sessionId, agentId, label, risk } = confirm;
@@ -1279,6 +1295,35 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       return;
     }
 
+    if (serverPick) {
+      const view = rows.find(r => r.session.id === serverPick.sessionId);
+      if (!view) return setServerPick(null);
+      const servers = view.servers;
+      const cursor = Math.max(0, Math.min(serverPick.cursor, servers.length - 1));
+      const server = servers[cursor];
+      const id = serverPick.sessionId;
+      if (input === "q" || key.escape) return setServerPick(null);
+      if (key.downArrow || input === "j") return setServerPick({ ...serverPick, cursor: Math.min(cursor + 1, Math.max(0, servers.length - 1)) });
+      if (key.upArrow || input === "k") return setServerPick({ ...serverPick, cursor: Math.max(0, cursor - 1) });
+      if (input === "p") return refreshServerHealth(id);
+      if (input === "b" || input === "B") {
+        if (!config || (input === "b" && !server)) return;
+        if (bootBusy) return setRowStatus(id, "info", "boot operation already running");
+        const projects = input === "b" ? [server!.project] : servers.filter(s => s.state === "stopped" || s.state === "failed" || s.state === "down").map(s => s.project);
+        if (!projects.length) return setRowStatus(id, "info", "all servers already running · R to restart");
+        const groups = config.projects.filter(p => projects.includes(p.name)).map(p => ({ project: p.name, agents: view.agents.filter(a => a.project_name === p.name && a.kind !== "pr_fix" && a.worktree_path && existsSync(a.worktree_path)) })).filter(g => g.agents.length > 1);
+        if (groups.length) setBootPick({ session: id, groups, choices: {}, cursor: 0, projects });
+        else if (projects.length) runBootWorker(id, "boot", {}, projects);
+        return;
+      }
+      if (input === "r" || input === "R") { if (input === "r" && !server) return; return runBootWorker(id, "restart", {}, input === "r" ? [server!.project] : undefined); }
+      if (input === "x" || input === "X") { if (input === "x" && !server) return; if (bootBusy) return setRowStatus(id, "info", "boot operation already running"); return setConfirm({ action: "unboot", id, projects: input === "x" ? [server!.project] : [] }); }
+      if (!server) return;
+      if (input === "o" || key.return) { if (server.state !== "running" || !server.url) return setRowStatus(id, "info", "server is not running or has no URL"); openUrl(server.url); return setRowStatus(id, "ok", `opened ${server.project} · ${server.url}`); }
+      if (input === "c") { if (!server.url) return setRowStatus(id, "info", "server has no URL"); const url = server.url; void copyToClipboard(url).then(ok => ok ? setRowStatus(id, "ok", `copied ${server.project} URL`) : setRowStatus(id, "error", `no clipboard tool found · ${url}`)); return; }
+      if (input === "l") { if (!server.logPath || !existsSync(server.logPath)) return setRowStatus(id, "info", "server log is missing"); onLaunch({ kind: "output", ref: server.logPath, title: `${server.project} boot log` }); exit(); }
+      return;
+    }
     if (docPick) {
       const view = rows.find(r => r.session.id === docPick.sessionId);
       if (!view) { setDocPick(null); return; }
@@ -1586,7 +1631,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     : confirm.action === "edit"
     ? `Agent ${confirm.agentId} is still running. Edit its worktree anyway? (y/N)`
     : confirm.action === "unboot"
-      ? `Unboot ${confirm.id}? (y/N)`
+      ? `Stop servers ${confirm.projects.join(", ") || "all"} in ${confirm.id}? (y/N)`
     : confirm.action === "steal"
       ? `Steal ${confirm.projects.join(", ")} from ${[...new Set(confirm.holders)].join(", ")}? (y/N)`
     : confirm.action === "document"
@@ -1609,9 +1654,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
   const frontendCount = config && sessionPickView ? bootedFrontends(config, sessionPickView.session.id).length : 0;
-  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/L/r/b/B/w/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
+  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/L/r/b/w/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
-    const label = a.key === "L" ? `Documents… (${sessionPickView.documents.length})` : a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "f" ? `PR auto-fix: ${sessionPickView.session.pr_fix_enabled ? "on → turn off" : "off → turn on"}` : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
+    const label = a.key === "b" ? `Servers… (${sessionPickView.boots.length} running)` : a.key === "L" ? `Documents… (${sessionPickView.documents.length})` : a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "f" ? `PR auto-fix: ${sessionPickView.session.pr_fix_enabled ? "on → turn off" : "off → turn on"}` : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
     const disabled = (a.key === "w" && !frontendCount) || (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h" || a.key === "f") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
   })}</Picker>;
@@ -1619,6 +1664,19 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     const current = i === ticketPick.cursor;
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.key === "o" && !selected?.tickets.length}>{current ? "❯ " : "  "}{a.key}  {a.label}{a.key === "o" ? ` (${selected?.tickets.length ?? 0})` : ""}</Text>;
   })}</Picker>;
+
+  const serverPickView = serverPick ? rows.find(r => r.session.id === serverPick.sessionId) : undefined;
+  if (serverPick && serverPickView) {
+    const status = sessionStatus.get(serverPick.sessionId);
+    const cursor = Math.max(0, Math.min(serverPick.cursor, serverPickView.servers.length - 1));
+    return <Picker hint="j/k move · b/B boot · r/R restart · x/X stop · o open · c copy · l log · p health · esc/q close">
+      <Text bold>Servers · {serverPick.sessionId}</Text>
+      {!serverPickView.servers.length ? <Text dimColor>No boot-configured projects in this session · add boot to a project in your Tack config</Text> : null}
+      {serverPickView.servers.map((s, i) => <Text key={s.project} color={i === cursor ? "cyan" : undefined} wrap="truncate">{i === cursor ? "❯ " : "  "}{s.project}  <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>  {serverPick.health[s.project] == null ? "" : serverPick.health[s.project] ? "✓" : "✗"}  {s.url ?? ""}  {s.agentId ?? ""}  {s.startedAt ? `up ${turnElapsed(s.startedAt)}` : ""}</Text>)}
+      {status ? <StatusLine status={status} frame={frame} /> : null}
+      {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
+    </Picker>;
+  }
 
   const docPickView = docPick ? rows.find(r => r.session.id === docPick.sessionId) : undefined;
   if (docPick && docPickView) {
