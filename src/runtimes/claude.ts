@@ -299,6 +299,7 @@ export class ClaudeRuntime implements Runtime {
     if (preToolUse.length) hooks.PreToolUse = preToolUse;
     if (opts.onQuestionAnswered) addHook("PostToolUse", opts.onQuestionAnswered, ASK_USER_QUESTION_TOOL);
     if (opts.onPermissionResolved) addHook("PostToolUse", opts.onPermissionResolved);
+    if (opts.onPagePublished) addHook("PostToolUse", opts.onPagePublished, "Artifact");
     if (opts.onUserPrompt) addHook("UserPromptSubmit", opts.onUserPrompt);
     if (opts.onTurnError) addHook("StopFailure", opts.onTurnError);
     if (opts.onTurnEnd) {

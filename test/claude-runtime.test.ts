@@ -323,6 +323,15 @@ describe("ClaudeRuntime.interactiveCommand question hooks", () => {
     expect(settings.permissions).toEqual(base.permissions);
   });
 
+  test("page publication hook follows existing PostToolUse hooks without changing PreToolUse", () => {
+    const base = settingsOf({ ...gates, ...question, ...permission });
+    const settings = settingsOf({ ...gates, ...question, ...permission, onPagePublished: { command: "tack", args: ["__readme-published", "ses_x", "/tmp/pages"] } });
+    expect(settings.hooks.PreToolUse).toEqual(base.hooks.PreToolUse);
+    expect(settings.hooks.PostToolUse).toEqual([...base.hooks.PostToolUse, {
+      matcher: "Artifact", hooks: [{ type: "command", command: "'tack' '__readme-published' 'ses_x' '/tmp/pages'" }],
+    }]);
+  });
+
   test("permission hooks stand alone when no other Notification or PostToolUse hook is requested", () => {
     const settings = settingsOf(permission);
     expect(settings.hooks.Notification.map((e: HookEntry) => e.matcher)).toEqual(["permission_prompt"]);

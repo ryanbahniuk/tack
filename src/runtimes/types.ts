@@ -119,6 +119,8 @@ export interface RunOptions {
   onQuestionAsked?: { command: string; args: string[] };
   /** Counterpart of `onQuestionAsked`, run (PostToolUse) once the human answers. */
   onQuestionAnswered?: { command: string; args: string[] };
+  /** Claude-only PostToolUse hook for the Artifact tool. */
+  onPagePublished?: { command: string; args: string[] };
   /**
    * A silent command to run when the runtime raises its native permission dialog
    * (claude: the `permission_prompt` Notification). Tack uses it to mark the session
