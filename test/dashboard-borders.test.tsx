@@ -148,7 +148,7 @@ const panels: [string, string[], string][] = [
   ["persona picker", ["p", "\r", "R"], "enter review · esc/q cancel"],
   ["README actions picker", ["S", "D"], "r/o/c/p · esc/q cancel"],
   ["README destination picker", ["S", "D", "p"], "a/c/g/l · esc/q cancel"],
-  ["boot worktree picker", ["S", "b"], "enter choose · esc/q cancel"],
+  ["boot worktree picker", ["S", "b", "b"], "enter choose · esc/q cancel"],
 ];
 
 for (const [columns, rows] of [[80, 24], [200, 50]] as const) {

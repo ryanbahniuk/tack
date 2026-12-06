@@ -681,7 +681,7 @@ contract, or the seed prompt) into `sessions.title`, best-effort and in the back
 
 ### Booting session worktrees
 
-`tack session boot <session> [project...]` starts configured projects from their
+`tack session servers boot <session> [project...]` starts configured projects from their
 session worktrees. Multiple worktrees require `--agent project=id` (separate
 choices with commas). Projects without boot configuration are skipped unless
 explicitly requested. Recipes share procedures; project fields override them,
@@ -691,10 +691,8 @@ are shell-quoted. Locks default to the project name; `--steal` tears down the
 holder before taking its lock. A booting claim older than 15 minutes can be
 recovered without `--steal`. The resolved plan is stored so `unboot` uses the
 original teardown even after config changes. Archive and delete unboot; stop does
-not. `tack session boot-status <session>` shows processes and probes. In the
-session list, `S` → `b` boots and offers worktree choices and lock-steal confirmation;
-`S` → `B` confirms teardown. The booted project badge updates on the normal dashboard
-refresh tick. Projects marked `frontend: true` must specify `boot.url` or a URL on their referenced recipe. Use `S` → `w` or `w` to open booted frontend apps; a picker offers individual apps or all when several are running. `tack session open-app <session> [project]` opens them from the CLI.
+not. `tack session servers list <session> [--probe] [--json]` shows server states and optional health probes. The `stop`, `restart`, `logs`, and `open` subcommands manage servers. In the session list, `S` → `b` opens the Servers panel, with worktree choices, lock-steal confirmation, and confirmed teardown. The booted project badge updates on the normal dashboard
+refresh tick. Projects marked `frontend: true` must specify `boot.url` or a URL on their referenced recipe. Use `S` → `w` or `w` to open booted frontend apps; a picker offers individual apps or all when several are running. `tack session servers open <session> [project]` opens them from the CLI.
 
 
 - **`tack dashboard`** — an Ink dashboard: live Session → Agent → PR tree, pid-based

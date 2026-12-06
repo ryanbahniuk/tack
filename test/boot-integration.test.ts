@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as connection from "../src/db/connection";
 import { migrate, createSession, createAgent, setAgentWorktree, getBootLink } from "../src/db";
-import { bootSession, unbootSession } from "../src/boot";
+import { bootSession, unbootSession, listSessionServers, restartServers } from "../src/boot";
 import { processAlive } from "../src/boot/exec";
 import { loadConfig } from "../src/config/load";
 import type { TackConfig } from "../src/config/schema";
@@ -88,5 +88,46 @@ test("a stale booting claim can be taken without steal", () => {
     expect(bootSession(config, second.id)[0]?.status).toBe("booted");
     expect(getBootLink("web")).toMatchObject({ session_id: second.id, status: "running" });
     unbootSession(config, second.id);
+  } finally { mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("server states include stopped worktrees and never probe unless requested", () => {
+  const root = mkdtempSync(join(tmpdir(), "tack-servers-")); const db = new Database(":memory:"); migrate(db);
+  const mock = spyOn(connection, "getDb").mockReturnValue(db);
+  const session = createSession({}); const agent = createAgent({ sessionId: session.id, projectName: "stopped" });
+  setAgentWorktree(agent.id, root, "main");
+  const config = { projects: [{ name: "stopped", boot: {} }] } as unknown as TackConfig;
+  const plan = join(root, "plan.json"); writeFileSync(plan, JSON.stringify({ run: "sleep 30", status: "false", url: "http://localhost" }));
+  for (const [project, status, pid] of [["running", "running", process.pid], ["down", "running", 99999999], ["failed", "failed", null], ["booting", "booting", null]] as const)
+    db.query("INSERT INTO boot_links (lock, session_id, project_name, status, pid, plan_path) VALUES (?, ?, ?, ?, ?, ?)").run(project, session.id, project, status, pid, plan);
+  try {
+    expect(listSessionServers(config, session.id).map(s => [s.project, s.state, s.healthy])).toEqual([["booting", "booting", null], ["down", "down", null], ["failed", "failed", null], ["running", "running", null], ["stopped", "stopped", null]]);
+  } finally { mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("restart keeps the original agent when a project has multiple worktrees", () => {
+  const root = mkdtempSync(join(tmpdir(), "tack-restart-server-")); const db = new Database(":memory:"); migrate(db);
+  const mock = spyOn(connection, "getDb").mockReturnValue(db);
+  const session = createSession({}); const first = createAgent({ sessionId: session.id, projectName: "web" }); const second = createAgent({ sessionId: session.id, projectName: "web" });
+  setAgentWorktree(first.id, root, "first"); setAgentWorktree(second.id, root, "second");
+  const config = { bootRecipes: {}, projects: [{ name: "web", path: root, boot: { up: ["true"] } }] } as unknown as TackConfig;
+  try {
+    expect(bootSession(config, session.id, { agents: { web: second.id } })[0]?.status).toBe("booted");
+    expect(restartServers(config, session.id)[0]?.status).toBe("booted");
+    expect(getBootLink("web")?.agent_id).toBe(second.id);
+  } finally { unbootSession(config, session.id); mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("server health probes report successful and failed status commands", () => {
+  const root = mkdtempSync(join(tmpdir(), "tack-server-health-")); const db = new Database(":memory:"); migrate(db);
+  const mock = spyOn(connection, "getDb").mockReturnValue(db);
+  const session = createSession({});
+  for (const command of ["true", "false"]) {
+    const plan = join(root, `${command}.json`); const log = join(root, `${command}.log`);
+    writeFileSync(plan, JSON.stringify({ cwd: root, env: {}, status: command }));
+    db.query("INSERT INTO boot_links (lock, session_id, project_name, status, plan_path, log_path) VALUES (?, ?, ?, ?, ?, ?)").run(command, session.id, command, "running", plan, log);
+  }
+  try {
+    expect(listSessionServers(null, session.id, { probe: true }).map(s => [s.project, s.healthy])).toEqual([["false", false], ["true", true]]);
   } finally { mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
 });
