@@ -33,3 +33,25 @@ test("dashboard displays boot badge, chooses worktrees, and confirms unboot", as
     await press("n"); expect(frame).toContain("cancelled");
   } finally { app.unmount(); for (const spy of spies) spy.mockRestore(); deleteSession(session.id); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("dashboard opens one frontend or selects and opens several", async () => {
+  const session = createSession({});
+  const agent = createAgent({ sessionId: session.id, projectName: "web" });
+  const boot = await import("../src/boot");
+  const browser = await import("../src/cli/open-url");
+  const apps = [{ project: "web", url: "http://localhost:3001" }, { project: "admin", url: "http://localhost:3002" }];
+  const frontend = spyOn(boot, "bootedFrontends").mockReturnValue([]);
+  const opener = spyOn(browser, "openUrl").mockImplementation(() => {});
+  const spies = [spyOn(repositories, "listSessions").mockReturnValue([session]), spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [agent]]]))];
+  const config = { projects: [{ name: "web", frontend: true }], prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
+  const output = new PassThrough(); Object.assign(output, { columns: 240, rows: 60, isTTY: false });
+  const input = new PassThrough(); Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  let frame = ""; output.on("data", chunk => { frame += chunk.toString(); });
+  const app = render(<Dashboard config={config} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
+  const press = async (key: string) => { frame = ""; input.write(key); await Bun.sleep(30); await app.waitUntilRenderFlush(); };
+  try {
+    await app.waitUntilRenderFlush(); await press("w"); expect(frame).toContain("no booted frontend apps");
+    frontend.mockReturnValue([apps[0]!]); await press("w"); expect(opener).toHaveBeenCalledWith(apps[0]!.url); expect(frame).toContain("opened web in browser");
+    frontend.mockReturnValue(apps); await press("S"); expect(frame).toContain("Open app in browser (2)"); await press("w"); expect(frame).toContain("web · http://localhost:3001"); await press("a"); expect(frame).toContain("opened 2 apps in browser"); expect(opener).toHaveBeenCalledTimes(3);
+  } finally { app.unmount(); frontend.mockRestore(); opener.mockRestore(); for (const spy of spies) spy.mockRestore(); deleteSession(session.id); }
+});

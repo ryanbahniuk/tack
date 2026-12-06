@@ -80,6 +80,8 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   for (const project of parsed.projects) {
     if (project.boot?.recipe && !parsed.bootRecipes[project.boot.recipe])
       throw new Error(`projects.${project.name}.boot.recipe = "${project.boot.recipe}" is not a bootRecipes entry. Known: ${Object.keys(parsed.bootRecipes).join(", ") || "(none)"}`);
+    if (project.frontend && !(project.boot?.url ?? (project.boot?.recipe ? parsed.bootRecipes[project.boot.recipe]?.url : undefined)))
+      throw new Error(`projects.${project.name}.frontend is true but it has no boot url; set boot.url (or a url on its boot recipe) to the address the app serves`);
   }
 
   return {

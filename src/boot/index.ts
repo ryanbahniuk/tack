@@ -80,3 +80,13 @@ export function bootStatus(_config: TackConfig | null, sessionId: string) {
     return { ...row, url: plan?.url, alive: plan?.run ? processAlive(row.pid) : null, healthy: plan ? probe(plan, row.log_path ?? bootLogPath(sessionId, row.project_name)) : null };
   });
 }
+
+export function bootedFrontends(config: TackConfig, sessionId: string): { project: string; url: string }[] {
+  return listBootLinks(sessionId).flatMap(row => {
+    if ((row.status !== "running" && row.status !== "booted") || !config.projects.some(p => p.name === row.project_name && p.frontend) || !row.plan_path) return [];
+    try {
+      const plan = JSON.parse(readArtifact(row.plan_path)) as BootPlan;
+      return typeof plan?.url === "string" && plan.url.trim() ? [{ project: row.project_name, url: plan.url }] : [];
+    } catch { return []; }
+  }).sort((a, b) => a.project.localeCompare(b.project));
+}

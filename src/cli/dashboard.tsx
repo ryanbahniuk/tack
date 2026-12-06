@@ -13,6 +13,7 @@ import { startBaseCacheRefresher } from "../worktree/base-cache";
 import { startRemoteReview } from "../session/review";
 import { setPrFix } from "../session/pr-fix";
 import { openUrl } from "./open-url";
+import { bootedFrontends } from "../boot";
 import { copyToClipboard } from "./clipboard";
 import React, { useEffect, useRef, useState } from "react";
 import { existsSync } from "node:fs";
@@ -197,6 +198,7 @@ const SESSION_ACTIONS = [
   { key: "c", label: "New session" }, { key: "m", label: "View amendments" },
   { key: "D", label: "README actions…" }, { key: "r", label: "Restart" },
   { key: "b", label: "Boot" }, { key: "B", label: "Unboot" },
+  { key: "w", label: "Open app in browser" },
   { key: "h", label: "Hold" }, { key: "x", label: "Stop" },
   { key: "a", label: "Archive" }, { key: "d", label: "Delete" },
 ] as const;
@@ -600,6 +602,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [readmePick, setReadmePick] = useState<{ sessionId: string; url: string | null; cursor: number; step?: "action" | "destination" } | null>(null);
   /** The `T` shell picker (also `v` → `n`); null when closed. */
   const [shellPick, setShellPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
+  const [frontendPick, setFrontendPick] = useState<{ sessionId: string; apps: { project: string; url: string }[]; cursor: number } | null>(null);
   const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number } | null>(null);
   const [bootBusy, setBootBusy] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -888,6 +891,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (bootBusy) return setRowStatus(view.session.id, "info", "boot operation already running");
       setConfirm({ action: "unboot", id: view.session.id });
       break;
+    case "w": {
+      if (!config) return setGlobal("error", "config is unavailable");
+      const apps = bootedFrontends(config, view.session.id);
+      if (!apps.length) return setRowStatus(view.session.id, "info", view.agents.some(a => config.projects.some(p => p.name === a.project_name && p.frontend)) ? "no booted frontend apps · S → b to boot" : "no frontend projects in this session");
+      if (apps.length > 1) setFrontendPick({ sessionId: view.session.id, apps, cursor: 0 });
+      else { const app = apps[0]!; openUrl(app.url); setRowStatus(view.session.id, "ok", `opened ${app.project} in browser · ${app.url}`); }
+      break; }
     case "m":
       if (view.amendments.length === 0) {
         setRowStatus(view.session.id, "info", "no pending amendments");
@@ -983,6 +993,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     if (key.ctrl && input === "c" && !(layout === "inbox" && inboxTyping) && !(inboxSplit && prefixToInk(navKeys.prefix)?.input === "c")) return exit();
 
     if (sessionRefreshing) return;
+    if (frontendPick) {
+      if (input === "q" || key.escape) { setFrontendPick(null); return; }
+      if (key.downArrow || input === "j") return setFrontendPick({ ...frontendPick, cursor: Math.min(frontendPick.cursor + 1, frontendPick.apps.length - 1) });
+      if (key.upArrow || input === "k") return setFrontendPick({ ...frontendPick, cursor: Math.max(frontendPick.cursor - 1, 0) });
+      if (input === "a") { for (const app of frontendPick.apps) openUrl(app.url); setRowStatus(frontendPick.sessionId, "ok", `opened ${frontendPick.apps.length} apps in browser`); setFrontendPick(null); }
+      else if (key.return) { const app = frontendPick.apps[frontendPick.cursor]!; openUrl(app.url); setRowStatus(frontendPick.sessionId, "ok", `opened ${app.project} in browser · ${app.url}`); setFrontendPick(null); }
+      return;
+    }
     if (bootPick) {
       const group = bootPick.groups[0]!;
       if (input === "q" || key.escape) { setBootPick(null); setGlobal("info", "cancelled"); return; }
@@ -1446,7 +1464,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (selected.prs.length === 0) return setRowStatus(selected.session.id, "info", "no PRs yet");
       const only = selected.prs.length === 1 ? selected.prs[0]! : null;
       setPrPick({ sessionId: selected.session.id, step: only ? "action" : "target", target: only ? only.id : "all", cursor: 0 });
-    } else if (input === "h" || input === "a" || input === "d") {
+    } else if (input === "h" || input === "a" || input === "d" || input === "w") {
       runSessionAction(selected, input);
 
     }
@@ -1474,15 +1492,18 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       ? `Unarchive ${confirm.id}${confirm.count ? ` and resume ${confirm.count} interrupted agent(s)` : ""}? (y/N)`
       : `Stop ${confirm.id} and its agents? (y/N)`) : null;
 
+  if (frontendPick) return <Picker hint="j/k move · enter open · a open all · esc/q cancel"><Text bold>Open app · {frontendPick.sessionId}</Text>{frontendPick.apps.map((app, i) => <Text key={app.project} color={i === frontendPick.cursor ? "cyan" : undefined}>{i === frontendPick.cursor ? "❯ " : "  "}{app.project} · {app.url}</Text>)}</Picker>;
+
   if (bootPick) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {a.worktree_path}</Text>)}</Picker>;
 
   if (personaPick) return <Picker hint="j/k move · enter review · esc/q cancel"><Text bold>Review {personaPick.sessionId}{personaPick.prId ? ` · #${rows.find(r => r.session.id === personaPick.sessionId)?.prs.find(p => p.id === personaPick.prId)?.number ?? "?"}` : ""} · choose a persona</Text>{personaPick.options.map((p, i) => <Text key={p} color={i === personaPick.cursor ? "cyan" : undefined}>{i === personaPick.cursor ? "❯ " : "  "}{p}</Text>)}</Picker>;
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
-  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/h/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
+  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/w/h/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
-    const label = a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
-    const disabled = (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h") && sessionPickView.session.status === "archived");
+    const frontendCount = config ? bootedFrontends(config, sessionPickView.session.id).length : 0;
+    const label = a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
+    const disabled = (a.key === "w" && !frontendCount) || (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
   })}</Picker>;
   if (ticketPick) return <Picker hint="j/k move · enter select · o/t/p · esc/q cancel"><Text bold>Ticket actions{selected ? ` · ${selected.session.id}` : ""}</Text>{TICKET_ACTIONS.map((a, i) => {
