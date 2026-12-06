@@ -1096,7 +1096,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     "link_readme",
     {
       title: "Link session README",
-      description: "Set or replace this session's README link to an existing page URL (e.g. a claude.ai artifact) when the human asks, or for a page just published at their request. Local only; no network or model call. A later tack session readme regenerate republishes into that URL.",
+      description: "Set or replace this session's README link to an existing page URL (e.g. a claude.ai artifact) when the human asks, or to make a page you published for this session its README; publishing usually links it already. Local only; no network or model call. A later tack session readme regenerate republishes into that URL.",
       inputSchema: { url: z.string().describe("Existing page URL to link as this session's README") },
     },
     async ({ url }) => { requireSession(); return text({ ok: true, ...linkSessionReadme(sessionId, url) }); },

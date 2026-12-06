@@ -4,7 +4,9 @@ import type { TackConfig } from "../src/config/schema";
 // buildSupervisorContext materializes its body to a file under TACK_HOME. Capture
 // the body instead so the test stays pure (no filesystem, no real ~/.tack).
 let written = "";
+const artifactStore = await import("../src/artifacts/store");
 mock.module("../src/artifacts/store", () => ({
+  ...artifactStore,
   writeContextFile: (_sessionId: string, _name: string, body: string) => {
     written = body;
     return "/dev/null";
@@ -64,6 +66,8 @@ describe("supervisor context: publishable pages", () => {
     expect(written).toContain("write its source with Write/Edit");
     expect(written).toContain("publish it with your page/Artifact tool");
     expect(written).toContain("instead of the scratchpad directory");
+    expect(written).toContain("Tack links it automatically when no README is linked");
+    expect(written).toContain("call `link_readme` only when this page");
     expect(written).toContain("If a write is refused, rewrite\nthe page there and publish again");
     expect(written).toContain("never\nplans, notes, contracts or code");
     expect(written).toContain('Never tell the human you "can\'t write a file"');

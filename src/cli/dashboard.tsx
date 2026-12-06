@@ -91,6 +91,24 @@ interface View {
   prWatch: Record<string, { openFeedback: number; fixing: boolean; dependency?: string }>;
 }
 
+function PrBadges({ pr, watch }: { pr: SessionPrRow; watch?: View["prWatch"][string] }) {
+  const { glyph, color, label } = prStateDisplay(pr.state);
+  const live = pr.state === "open" || pr.state === "draft";
+  const ci = live ? prCiDisplay(pr.ci_status) : null;
+  const review = live ? prReviewDisplay(pr.review_status) : null;
+  return <>
+    <Text color={color}>{glyph} {label}</Text>
+    {ci ? <Text color={ci.color} dimColor={ci.dim}>{" CI "}{ci.glyph} {ci.label}</Text> : null}
+    {review ? <Text color={review.color} dimColor={review.dim}>{" "}{review.glyph} {review.label}</Text> : null}
+    {pr.linked_at ? <Text dimColor> linked</Text> : null}
+    {prHasConflicts(pr) ? <Text color="red"> ⚠ conflicts</Text> : null}
+    {watch && watch.openFeedback > 0 ? <Text color="yellow"> {watch.openFeedback} comment{watch.openFeedback === 1 ? "" : "s"}</Text> : null}
+    {watch?.dependency ? <Text color="yellow"> ⏳ {watch.dependency} release</Text> : null}
+    {watch?.fixing ? <Text color="cyan"> fixing…</Text> : null}
+    {!pr.pr_fix_enabled ? <Text color="yellow"> pr-fix off</Text> : null}
+  </>;
+}
+
 /** Sort weight: sessions waiting on the human float to the top, then live ones, so
  * the state that actually needs you is never scrolled off. Equal weights keep the
  * `listSessions` order (created_at DESC), which `Array.prototype.sort` preserves. */
@@ -199,7 +217,7 @@ const SESSION_ACTIONS = [
   { key: "D", label: "README actions…" }, { key: "r", label: "Restart" },
   { key: "b", label: "Boot" }, { key: "B", label: "Unboot" },
   { key: "w", label: "Open app in browser" },
-  { key: "h", label: "Hold" }, { key: "x", label: "Stop" },
+  { key: "h", label: "Hold" }, { key: "f", label: "PR auto-fix" }, { key: "x", label: "Stop" },
   { key: "a", label: "Archive" }, { key: "d", label: "Delete" },
 ] as const;
 type SessionAction = (typeof SESSION_ACTIONS)[number]["key"];
@@ -427,44 +445,13 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
           );
         })}
       {selected &&
-        v.prs.map((pr) => {
-          const { glyph, color, label } = prStateDisplay(pr.state);
-          const live = pr.state === "open" || pr.state === "draft";
-          const ci = live ? prCiDisplay(pr.ci_status) : null;
-          const review = live ? prReviewDisplay(pr.review_status) : null;
-          const w = v.prWatch[pr.id];
-          return (
-            <Text key={pr.id}>
-              {"    └─ PR "}
-              {pr.number ?? "?"}{" "}
-              <Text color={color}>
-                {glyph} {label}
-              </Text>
-              {ci ? (
-                <Text color={ci.color} dimColor={ci.dim}>
-                  {" CI "}{ci.glyph} {ci.label}
-                </Text>
-              ) : null}
-              {review ? (
-                <Text color={review.color} dimColor={review.dim}>
-                  {" "}{review.glyph} {review.label}
-                </Text>
-              ) : null}
-              {pr.linked_at ? <Text dimColor> linked</Text> : null}
-              {prHasConflicts(pr) ? <Text color="red"> ⚠ conflicts</Text> : null}
-              {w && w.openFeedback > 0 ? (
-                <Text color="yellow">
-                  {" "}
-                  {w.openFeedback} comment{w.openFeedback === 1 ? "" : "s"}
-                </Text>
-              ) : null}
-              {w?.dependency ? <Text color="yellow"> ⏳ {w.dependency} release</Text> : null}
-              {w?.fixing ? <Text color="cyan"> fixing…</Text> : null}
-              {!pr.pr_fix_enabled ? <Text color="yellow"> pr-fix off</Text> : null}{" "}
-              <Text underline>{pr.url}</Text>
-            </Text>
-          );
-        })}
+        v.prs.map((pr) => (
+          <Text key={pr.id}>
+            {"    └─ PR "}{pr.number ?? "?"}{" "}
+            <PrBadges pr={pr} watch={v.prWatch[pr.id]} />{" "}
+            <Text underline>{pr.url}</Text>
+          </Text>
+        ))}
       {selected &&
         v.tickets.map((t) => {
           const { glyph, color } = ticketStatusDisplay(t.status_category);
@@ -566,7 +553,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   useEffect(() => { if (layout === "inbox" && (inboxFocus || !inboxSplit) && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSplit, inboxSelected?.session.id]);
   useEffect(() => {
     const session = inboxSelected?.session;
-    if ((layout !== "inbox" && layout !== "board") || !session || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
+    if ((layout !== "inbox" && layout !== "board") || !session || session.awaiting_reason === "error" || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
     const capture = () => setInboxCapture(tmuxCapturePane(session.id, 15).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").slice(-15).join("\n"));
     capture(); const timer = setInterval(capture, 5000); return () => clearInterval(timer);
   }, [layout, inboxSelected?.session.id, inboxSelected?.session.awaiting_detail]);
@@ -929,6 +916,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         refresh();
       }
       break; }
+    case "f": {
+      const id = view.session.id;
+      if (view.session.status === "archived") return setRowStatus(id, "info", "archived · a to unarchive");
+      if (!config) return setGlobal("error", "config is unavailable");
+      const enabled = !view.session.pr_fix_enabled;
+      void setPrFix(id, enabled, config).then(() => setRowStatus(id, "ok", `PR auto-fix ${enabled ? "on" : "off"}`))
+        .catch(err => setRowStatus(id, "error", `PR auto-fix failed: ${(err as Error).message}`)).finally(refresh);
+      break; }
     case "a":
       if (view.session.status === "archived") {
         setConfirm({ action: "unarchive", id: view.session.id, count: listInterruptedAgents(view.session.id).length });
@@ -986,6 +981,30 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       for (const url of urls) openUrl(url);
       const skipped = total - urls.length;
       setRowStatus(id, "ok", `opened ${urls.length} ticket${urls.length === 1 ? "" : "s"} in browser${skipped ? ` · ${skipped} without a link (no jira siteUrl)` : ""}`);
+  };
+
+  const restartFromDashboard = (id: string, inbox = false) => {
+    if (!config) {
+      if (inbox) setInboxStatus({ id, text: "config is unavailable", at: Date.now() });
+      else setGlobal("error", "config is unavailable");
+      return;
+    }
+    const report = (kind: StatusKind, text: string) => {
+      setRowStatus(id, kind, text);
+      if (inbox) setInboxStatus({ id, text, at: Date.now() });
+    };
+    setSessionRefreshing(true);
+    report("busy", "restarting");
+    void (async () => {
+      const result = await restartSession(id, config);
+      const park = await parkRestartedSupervisor(id, config);
+      const summary = describeRestart(result);
+      const kind = result.failedAgents.length ? "error" : "ok";
+      if (park.parked) report(kind, `${summary} · parked in tmux · enter to attach`);
+      else if (park.reason === "no-resume-ref") report(kind, `${summary} · no resume handle yet — it never got far enough to follow up on`);
+      else if (park.reason === "no-tmux") report(kind, `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
+      else report("error", `${summary} · could not park in tmux · enter to resume`);
+    })().catch(err => report("error", `restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
   };
 
   useInput((input, key) => {
@@ -1060,25 +1079,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           setConfirm(null);
           return exit();
         } else if (confirm.action === "restart") {
-          // Runs in the background and keeps the dashboard open: the replacement
-          // supervisor is parked in tmux rather than launched in the foreground,
-          // so enter attaches when the user wants the conversation. The busy flag
-          // covers stopping the old TUI, which can take a couple of seconds.
           const id = confirm.id;
           setConfirm(null);
-          if (!config) { setGlobal("error", "config is unavailable"); return; }
-          setSessionRefreshing(true);
-          setRowStatus(id, "busy", "restarting");
-          void (async () => {
-            const result = await restartSession(id, config);
-            const park = await parkRestartedSupervisor(id, config);
-            const summary = describeRestart(result);
-            const kind = result.failedAgents.length ? "error" : "ok";
-            if (park.parked) setRowStatus(id, kind, `${summary} · parked in tmux · enter to attach`);
-            else if (park.reason === "no-resume-ref") setRowStatus(id, kind, `${summary} · no resume handle yet — it never got far enough to follow up on`);
-            else if (park.reason === "no-tmux") setRowStatus(id, kind, `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
-            else setRowStatus(id, "error", `${summary} · could not park in tmux · enter to resume`);
-          })().catch(err => setRowStatus(id, "error", `restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
+          restartFromDashboard(id);
           return;
         } else if (confirm.action === "archive" || confirm.action === "delete") {
           const { action, id, count } = confirm;
@@ -1394,6 +1397,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (key.ctrl && (input === "d" || input === "u")) { if (inboxExpandedId === session.id) setInboxScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
       const detail = inboxDetail(session);
       if (input === "n" && session.awaiting_reason === "plan") { setInboxTyping("feedback"); return; }
+      if (input === "r" && (session.awaiting_reason === "error" || detail?.kind === "error")) { restartFromDashboard(session.id, true); return; }
       if (input === "r" && detail?.kind === "text") { setInboxTyping("reply"); return; }
       let answer: SessionAnswer | null = null;
       if (input === "y" && session.awaiting_reason === "plan") answer = { kind: "plan", accept: true };
@@ -1500,10 +1504,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
   const frontendCount = config && sessionPickView ? bootedFrontends(config, sessionPickView.session.id).length : 0;
-  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/w/h/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
+  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/w/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
-    const label = a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
-    const disabled = (a.key === "w" && !frontendCount) || (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h") && sessionPickView.session.status === "archived");
+    const label = a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "f" ? `PR auto-fix: ${sessionPickView.session.pr_fix_enabled ? "on → turn off" : "off → turn on"}` : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
+    const disabled = (a.key === "w" && !frontendCount) || (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h" || a.key === "f") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
   })}</Picker>;
   if (ticketPick) return <Picker hint="j/k move · enter select · o/t/p · esc/q cancel"><Text bold>Ticket actions{selected ? ` · ${selected.session.id}` : ""}</Text>{TICKET_ACTIONS.map((a, i) => {
@@ -1638,7 +1642,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     const holdExpanded = activeHold ? sessionRowLines(activeHold, true, frame, config, contentWidth, sessionStatus.get(activeHold.session.id)) : [];
     const holdContent = activeHold ? hold.length - 1 + holdExpanded.length : hold.length;
     const sessionsChrome = 3 + Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) + statusRows;
-    const heights = boardTileHeights(height, boardPrs.length + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), holdContent, boardFocus, sessionsChrome + 1);
+    const heights = boardTileHeights(height, boardPrs.length + (boardPr?.pr.url ? 1 : 0) + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), holdContent, boardFocus, sessionsChrome + 1);
     const renderSessions = (items: View[], tile: "sessions" | "hold", available: number) => {
       const index = Math.max(0, items.findIndex(v => v.session.id === cursorId));
       const active = boardFocus === tile ? items[index] : undefined;
@@ -1653,15 +1657,16 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       }
       return <>{window.above > 0 && <Text dimColor>↑ {window.above} more</Text>}{lines.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}{window.below > 0 && <Text dimColor>↓ {window.below} more</Text>}</>;
     };
-    const prCounts = boardPrs.map((x, i) => i === prCursor && sessionStatus.has(x.view.session.id) ? 2 : 1);
+    const prCounts = boardPrs.map((x, i) => i === prCursor ? 1 + (x.pr.url ? 1 : 0) + (sessionStatus.has(x.view.session.id) ? 1 : 0) : 1);
     const prWindow = windowSessionLines(prCounts, prCursor, heights[1] - 3);
     let prOffset = 0;
     const prLines = boardPrs.flatMap((entry, i) => {
       const offset = prOffset; prOffset += prCounts[i]!;
       if (offset >= prWindow.end || prOffset <= prWindow.start) return [];
-      const { pr, view } = entry, state = prStateDisplay(pr.state), ci = prCiDisplay(pr.ci_status), review = prReviewDisplay(pr.review_status), watch = view.prWatch[pr.id];
+      const { pr, view } = entry;
       const status = sessionStatus.get(view.session.id);
-      const lines = [<Text key={pr.id} wrap="truncate" color={i === prCursor ? "cyan" : undefined}>{i === prCursor ? "› " : "  "}#{pr.number ?? "?"} {pr.title ?? ""} · {pr.project_name ?? "?"} · {view.session.id} <Text color={state.color}>{state.glyph} {state.label}</Text>{ci && <Text color={ci.color}> CI {ci.glyph} {ci.label}</Text>}{review && <Text color={review.color}> {review.glyph} {review.label}</Text>}{prHasConflicts(pr) && <Text color="red"> ⚠ conflicts</Text>}{watch && watch.openFeedback > 0 && <Text color="yellow"> {watch.openFeedback} comments</Text>}{watch?.fixing && <Text color="cyan"> fixing…</Text>}{!pr.pr_fix_enabled && <Text color="yellow"> pr-fix off</Text>}{watch?.dependency && <Text color="yellow"> ⏳ {watch.dependency} release</Text>}</Text>];
+      const lines = [<Text key={pr.id} wrap="truncate" color={i === prCursor ? "cyan" : undefined}>{i === prCursor ? "› " : "  "}#{pr.number ?? "?"} <PrBadges pr={pr} watch={view.prWatch[pr.id]} /> · {pr.project_name ?? "?"} · {view.session.id} {pr.title ?? ""}</Text>];
+      if (i === prCursor && pr.url) lines.push(<Text key={`${pr.id}-url`}>    <Text underline>{pr.url}</Text></Text>);
       if (i === prCursor && status) lines.push(<StatusLine key={`${pr.id}-status`} status={status} frame={frame} />);
       return lines.slice(Math.max(0, prWindow.start - offset), prWindow.end - offset);
     });

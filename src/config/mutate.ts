@@ -34,13 +34,13 @@ export type ConfigChange = z.infer<typeof ConfigChangeSchema>;
  * Keys a session may never change, at any depth, because each one can run or
  * widen something: `supervisorMcpServers` are arbitrary commands whose tools are
  * auto-allowed, a runtime's `bin` is an arbitrary executable, `readAllowlist`
- * widens what the supervisor can read, boot recipes are shell commands, and
- * `agentSandbox` widens what agent shell commands can reach. These stay with the
- * human, in their editor.
+ * widens what the supervisor can read, and `agentSandbox` widens what agent
+ * shell commands can reach. These stay with the human, in their editor.
  */
-export const CONFIG_DENYLIST = ["supervisorMcpServers", "runtimes", "readAllowlist", "bootRecipes", "agentSandbox", "projects.<name>.boot", "projects.<name>.agentSandbox"];
-const DENIED_TOP = new Set(["supervisorMcpServers", "runtimes", "readAllowlist", "bootRecipes", "agentSandbox"]);
-const DENIED_PROJECT = ["boot", "agentSandbox"] as const;
+export const CONFIG_DENYLIST = ["supervisorMcpServers", "runtimes", "readAllowlist", "agentSandbox", "projects.<name>.agentSandbox"];
+const DENIED_TOP = new Set(["supervisorMcpServers", "runtimes", "readAllowlist", "agentSandbox"]);
+const DENIED_PROJECT = ["agentSandbox"] as const;
+const KEPT_PROJECT_ON_REPLACE = ["boot", "agentSandbox"] as const;
 
 /** Arrays addressed by an element identifier rather than an index. */
 const IDENTIFIED: Record<string, string> = { projects: "name", personas: "name", models: "key" };
@@ -53,6 +53,7 @@ export interface PreparedConfigChange {
   diff: string;
   /** Display form of each change's path, e.g. `models["gpt-5.1"].effort`. */
   changedPaths: string[];
+  changesBoot: boolean;
   /** SHA-256 of `before`; commit aborts if the file no longer hashes to this. */
   hash: string;
 }
@@ -73,7 +74,7 @@ function denied(path: string[]): never {
 /**
  * Refuses denylisted paths up front, for a clear error naming what was asked.
  * `checkDenylistInvariant` re-checks the outcome, so an indirect route (setting
- * the whole `projects` array, renaming a project onto another's boot) can't slip by.
+ * the whole `projects` array, renaming a project with an agentSandbox) can't slip by.
  */
 function checkDeniedPath(change: ConfigChange): void {
   const { path } = change;
@@ -141,9 +142,8 @@ function applyChange(root: Record<string, unknown>, change: ConfigChange): void 
         }
         const value = structuredClone(change.value);
         const existing = idx >= 0 ? arr[idx] : undefined;
-        // Replacing a project keeps its human-only blocks (which the session can't author).
-        for (const key of DENIED_PROJECT)
-          if (isObject(existing) && existing[key] !== undefined && value[key] === undefined) value[key] = existing[key];
+        for (const key of KEPT_PROJECT_ON_REPLACE)
+          if (path[0] === "projects" && isObject(existing) && existing[key] !== undefined && value[key] === undefined) value[key] = existing[key];
         if (idx >= 0) arr[idx] = value;
         else arr.push(value);
         return;
@@ -283,7 +283,14 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   if (!intended.success || !isDeepStrictEqual(ConfigSchema.parse(raw), intended.data)) {
     throw new Error("The rewritten config doesn't load back to the requested values (is the edited key spread or computed?). Edit it with `tack config edit`.");
   }
-  return { configPath, before, after, diff: unifiedDiff(before, after, basename(configPath)), changedPaths: changes.map((c) => formatConfigPath(c.path)), hash };
+  const bootBlocks = (config: Record<string, unknown>) => new Map(
+    (Array.isArray(config.projects) ? config.projects : [])
+      .filter((project): project is Record<string, unknown> => isObject(project) && project.boot !== undefined)
+      .map((project) => [String(project.name), project.boot]),
+  );
+  const changesBoot = !isDeepStrictEqual(original.bootRecipes, next.bootRecipes) ||
+    !isDeepStrictEqual(bootBlocks(original), bootBlocks(next));
+  return { configPath, before, after, diff: unifiedDiff(before, after, basename(configPath)), changedPaths: changes.map((c) => formatConfigPath(c.path)), changesBoot, hash };
 }
 
 /**

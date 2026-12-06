@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
-import { opsContext, opsDecision, opsLaunchPlan, opsStale, opsState } from './launch';
+import { opsContext, opsDecision, opsLaunchPlan, opsRunOptions, opsStale, opsState } from './launch';
 import { statusHintText } from '../session/tmux';
+import { TACK_HOME } from '../paths';
+import { ClaudeRuntime } from '../runtimes/claude';
+import type { Model } from '../config/schema';
 
 test('ops attaches to a live TUI and otherwise resumes a stored conversation', () => {
   expect(opsDecision(true, 'ref', false)).toBe('attach');
@@ -48,4 +51,21 @@ test('ops context uses documentation tools and preserves human plan approval', (
   const context = opsContext();
   for (const tool of ['tack_cli_help', 'search_tack_docs', 'read_tack_docs', 'read_config', 'update_config', 'operational_cost']) expect(context).toContain(tool);
   expect(context).toContain('Never approve plans');
+  expect(context).toContain('read files under the Tack home directly with Read, Grep and Glob');
+  expect(context).toContain('never edit them');
+});
+
+test('ops can read the Tack home while Claude retains its write restrictions', () => {
+  const model = { key: 'test', provider: 'anthropic', name: 'Test', version: '1', runtime: 'claude', id: 'claude-test' } as Model;
+  const cwd = '/tmp/ops';
+  const opts = opsRunOptions({ cwd, model, bin: 'claude', prompt: '', resume: false, contextFile: '/tmp/context.md', mcp: { command: 'tack', args: [] } });
+  expect(opts.addDirs).toEqual([TACK_HOME]);
+  expect(opts.trustedDirs).toEqual([cwd, TACK_HOME]);
+  expect(opts.readOnly).toBe(true);
+  expect(opts.disallowShell).toBe(true);
+  const { args } = new ClaudeRuntime().interactiveCommand(opts);
+  expect(args[args.indexOf('--add-dir') + 1]).toBe(TACK_HOME);
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1]!);
+  expect(settings.permissions.deny).toContain('Edit');
+  expect(settings.permissions.deny).toContain('Write');
 });

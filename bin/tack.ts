@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { openUrl } from "../src/cli/open-url";
-import { parseAwaitingDetail } from "../src/session/inbox";
+import { readmePublishedDecision } from "../src/supervisor/readme-link-hook";
+import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
 import { launchOps } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
 import { bootSession, unbootSession, bootStatus, bootedFrontends } from "../src/boot";
@@ -2006,6 +2007,7 @@ if (hidden === "__mcp") {
       // The human replied, so an open question is answered. A pending plan keeps
       // its own lifecycle (elicitation / /approve), so only "question" clears here.
       clearSessionAwaitingInputFor(sessionId, "question");
+      clearSessionAwaitingInputFor(sessionId, "error");
       // A typed prompt after a dialog means the human said No or pressed Esc.
       try { clearPermissionPrompt(sessionId); } catch { /* best-effort */ }
     }
@@ -2055,6 +2057,14 @@ if (hidden === "__mcp") {
     }));
   }
   process.exit(0);
+} else if (hidden === "__turn-error") {
+  const sessionId = process.argv[3];
+  try { if (sessionId) setSupervisorTurnStartedAt(sessionId, null); } catch {}
+  try {
+    const message = turnErrorMessage(await Bun.stdin.text());
+    if (sessionId) setSessionAwaitingInputIfFree(sessionId, "error", { kind: "error", message });
+  } catch {}
+  process.exit(0);
 } else if (hidden === "__turn-end") {
   // Stop / idle_prompt hook. Always clears the turn flag; on Stop, a final message
   // that ends in a question also marks the session awaiting the human's answer.
@@ -2068,6 +2078,7 @@ if (hidden === "__mcp") {
     // the human is still reading, and must not clear a question or plan.
     if (sessionId && input?.hook_event_name === "Stop") {
       clearPermissionPrompt(sessionId);
+      clearSessionAwaitingInputFor(sessionId, "error");
       const text = finalAssistantText(input);
       if (text && endsWithQuestion(text)) {
         setSessionAwaitingInputIfFree(sessionId, "question", { kind: "text", message: text.slice(0, 20000) });
@@ -2096,6 +2107,12 @@ if (hidden === "__mcp") {
       }
     }
   } catch { /* best-effort hook; never block the question */ }
+  process.exit(0);
+} else if (hidden === "__readme-published") {
+  try {
+    const result = readmePublishedDecision(await Bun.stdin.text(), process.argv[3]!, process.argv[4]!);
+    if (result.additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: result.additionalContext } }));
+  } catch {}
   process.exit(0);
 } else if (hidden === "__guard-write") {
   let raw = "";

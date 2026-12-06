@@ -276,3 +276,18 @@ describe("permission dialogs", () => {
     hook(["__await-input", "../x", "permission"]);
   });
 });
+
+test("turn failures surface silently and successful Stop or submitted prompt clears the error", () => {
+  const session = createSession({});
+  setSupervisorTurnStartedAt(session.id, new Date().toISOString());
+  hook(["__turn-error", session.id], JSON.stringify({ error: "server_error", error_details: "unavailable" }));
+  expect(getSession(session.id)).toMatchObject({ supervisor_turn_started_at: null, awaiting_reason: "error" });
+  expect(JSON.parse(getSession(session.id)!.awaiting_detail!)).toEqual({ kind: "error", message: "API error (server_error): unavailable" });
+  turnEnd(session.id, { hook_event_name: "Notification" });
+  expect(getSession(session.id)!.awaiting_reason).toBe("error");
+  turnEnd(session.id, { hook_event_name: "Stop" });
+  expect(getSession(session.id)!.awaiting_input_at).toBeNull();
+  hook(["__turn-error", session.id], "{");
+  submit(session.id, JSON.stringify({ prompt: "continue" }));
+  expect(getSession(session.id)!.awaiting_input_at).toBeNull();
+});

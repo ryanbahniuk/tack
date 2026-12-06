@@ -250,10 +250,12 @@ test("turn callbacks preserve permission hooks and wire prompt-submit, Stop and 
   const settings = settingsOf({
     onUserPrompt: { command: "/path with spaces/tack", args: ["__approve-prompt", "ses_test"] },
     onTurnEnd: { command: "/path with spaces/tack", args: ["__turn-end", "ses_test"] },
+    onTurnError: { command: "/path with spaces/tack", args: ["__turn-error", "ses_test"] },
   });
   expect(settings.hooks.PreToolUse.length).toBeGreaterThan(0);
   expect(settings.hooks.UserPromptSubmit[0].hooks[0].command).toContain("__approve-prompt");
   expect(settings.hooks.Stop[0].hooks[0].command).toContain("__turn-end");
+  expect(settings.hooks.StopFailure[0].hooks[0].command).toContain("__turn-error");
   expect(settings.hooks.Notification).toEqual([
     { matcher: "idle_prompt", hooks: [{ type: "command", command: settings.hooks.Stop[0].hooks[0].command }] },
   ]);
@@ -319,6 +321,15 @@ describe("ClaudeRuntime.interactiveCommand question hooks", () => {
     for (const key of ["PreToolUse", "UserPromptSubmit", "Stop"])
       expect(settings.hooks[key]).toEqual(base.hooks[key]);
     expect(settings.permissions).toEqual(base.permissions);
+  });
+
+  test("page publication hook follows existing PostToolUse hooks without changing PreToolUse", () => {
+    const base = settingsOf({ ...gates, ...question, ...permission });
+    const settings = settingsOf({ ...gates, ...question, ...permission, onPagePublished: { command: "tack", args: ["__readme-published", "ses_x", "/tmp/pages"] } });
+    expect(settings.hooks.PreToolUse).toEqual(base.hooks.PreToolUse);
+    expect(settings.hooks.PostToolUse).toEqual([...base.hooks.PostToolUse, {
+      matcher: "Artifact", hooks: [{ type: "command", command: "'tack' '__readme-published' 'ses_x' '/tmp/pages'" }],
+    }]);
   });
 
   test("permission hooks stand alone when no other Notification or PostToolUse hook is requested", () => {

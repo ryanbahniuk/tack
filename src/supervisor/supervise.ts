@@ -322,12 +322,14 @@ export async function superviseInteractive(opts: {
     // Claude only (like the plan hook): flag native questions as needing input.
     onQuestionAsked: usesPlanHook ? selfCommand(awaitQuestionHookArgs(session.id)) : undefined,
     onQuestionAnswered: usesPlanHook ? selfCommand(answeredQuestionHookArgs(session.id)) : undefined,
+    onPagePublished: usesPlanHook ? selfCommand(["__readme-published", session.id, artifactsDir]) : undefined,
     onPermissionPrompt: usesPlanHook ? selfCommand(permissionPromptHookArgs(session.id)) : undefined,
     onPermissionResolved: usesPlanHook
       ? guardOnPermissionMarker(session.id, selfCommand(permissionResolvedHookArgs(session.id)))
       : undefined,
     onUserPrompt: selfCommand(["__approve-prompt", session.id]),
     onTurnEnd: selfCommand(["__turn-end", session.id]),
+    onTurnError: selfCommand(["__turn-error", session.id]),
     // With auto-open off, keep opening a PR behind an explicit per-call human ok even
     // after plan approval. With it on (default), open_pr rides the server-wide allow.
     ...(config.autoOpenPrs
