@@ -1,5 +1,5 @@
 import { boardFocusMove, boardTileHeights, orderBoardPrs, type BoardFocus } from "./board";
-import { Inbox, inboxItems, inboxDetail, nextLayout, type Layout } from "./inbox";
+import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxItems, inboxDetail, nextLayout, pruneInboxAnswered, type InboxAnswered, type Layout } from "./inbox";
 import { answerSession, type SessionAnswer } from "../session/answer";
 import { tmuxCapturePane, tmuxPaneNavKeys, installDashboardPaneNav, setDashboardPaneMarker, uninstallDashboardPaneNav } from "../session/tmux";
 import { dashboardFooterHint, boardFooterHint, PR_ACTIONS, paneNavInput, prefixToInk } from "./dashboard-focus";
@@ -539,7 +539,15 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [inboxTyping, setInboxTyping] = useState<"feedback" | "reply" | null>(null);
   const [inboxText, setInboxText] = useState("");
   const [inboxStatus, setInboxStatus] = useState<{ id: string; text: string; at: number } | null>(null);
-  useEffect(() => { if (!inboxStatus || inboxStatus.text !== "sent") return; const timer = setTimeout(() => setInboxStatus(v => v ? { ...v } : v), 3000); return () => clearTimeout(timer); }, [inboxStatus?.at]);
+  const [inboxAnswered, setInboxAnswered] = useState<InboxAnswered>(() => new Map());
+  const [, setInboxAnsweredTick] = useState(0);
+  const lastInboxAnswerAt = Math.max(0, ...[...inboxAnswered.values()].map(entry => entry.at));
+  useEffect(() => { if (!lastInboxAnswerAt) return; const timer = setTimeout(() => setInboxAnsweredTick(n => n + 1), Math.max(0, lastInboxAnswerAt + 3000 - Date.now())); return () => clearTimeout(timer); }, [lastInboxAnswerAt]);
+  const recordInboxAnswer = (id: string, awaitingAt: string, result: ReturnType<typeof answerSession>) => {
+    if (!result.ok) { setInboxStatus({ id, text: result.reason, at: Date.now() }); return; }
+    setInboxStatus(v => v?.id === id ? null : v);
+    setInboxAnswered(prev => new Map(prev).set(id, { awaitingAt, at: Date.now() }));
+  };
   const [inboxScroll, setInboxScroll] = useState(0);
   const [inboxExpandedId, setInboxExpandedId] = useState<string | null>(null);
   const [inboxCapture, setInboxCapture] = useState("");
@@ -547,6 +555,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   useEffect(() => { if (layout !== "inbox" && layout !== "board") return; const timer = setInterval(() => setInboxClock(v => v + 1), 60000); return () => clearInterval(timer); }, [layout]);
   const pendingInbox = inboxItems(rows);
   const inboxSelected = pendingInbox.find(v => v.session.id === inboxId) ?? pendingInbox[0];
+  const inboxAnsweredIdSet = inboxAnsweredIds(inboxAnswered, pendingInbox.map(v => v.session));
+  const inboxSelectedAnsweredAt = inboxSelected ? inboxAnsweredAt(inboxAnswered, inboxSelected.session) : null;
+  useEffect(() => { setInboxAnswered(prev => pruneInboxAnswered(prev, pendingInbox.map(v => v.session))); }, [rows]);
   useEffect(() => { if ((layout !== "inbox" && layout !== "board") || (inboxExpandedId && !pendingInbox.some(v => v.session.id === inboxExpandedId))) { setInboxExpandedId(null); setInboxScroll(0); } }, [layout, inboxExpandedId, rows]);
   useEffect(() => { if (layout === "inbox" && (inboxFocus || !inboxSplit) && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSplit, inboxSelected?.session.id]);
   useEffect(() => {
@@ -1341,7 +1352,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           const session = inboxSelected.session;
           const answer: SessionAnswer = inboxTyping === "feedback" ? { kind: "plan", accept: false, feedback: inboxText } : { kind: "text", text: inboxText };
           const result = answerSession(session.id, { reason: session.awaiting_reason!, awaitingAt: session.awaiting_input_at! }, answer);
-          setInboxStatus({ id: session.id, text: result.ok ? "sent" : result.reason, at: Date.now() });
+          recordInboxAnswer(session.id, session.awaiting_input_at!, result);
         }
         setInboxTyping(null); setInboxText(""); return;
       }
@@ -1385,7 +1396,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (input === "y" && session.awaiting_reason === "plan") answer = { kind: "plan", accept: true };
       if (/^[1-9]$/.test(input) && session.awaiting_reason === "permission") answer = { kind: "permission", option: Number(input) };
       if (/^[1-9]$/.test(input) && detail?.kind === "ask") answer = { kind: "ask", option: Number(input) };
-      if (answer) { const result = answerSession(session.id, { reason: session.awaiting_reason!, awaitingAt: session.awaiting_input_at }, answer); setInboxStatus({ id: session.id, text: result.ok ? "sent" : result.reason, at: Date.now() }); }
+      if (answer) { const result = answerSession(session.id, { reason: session.awaiting_reason!, awaitingAt: session.awaiting_input_at }, answer); recordInboxAnswer(session.id, session.awaiting_input_at, result); }
       return;
     }
     if (effectiveLayout === "board" && boardFocus === "prs" && input !== "s" && input !== "q") {
@@ -1656,7 +1667,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           <Pane focused={boardFocus === "prs"} height={heights[1]}><Text bold>Open PRs</Text>{boardPrs.length === 0 && <Text dimColor>No open PRs.</Text>}{prWindow.above > 0 && <Text dimColor>↑ {prWindow.above} more</Text>}{prLines}{prWindow.below > 0 && <Text dimColor>↓ {prWindow.below} more</Text>}</Pane>
           <Pane focused={boardFocus === "hold"} height={heights[2]}><Text bold>On hold</Text>{hold.length ? renderSessions(hold, "hold", heights[2] - 3) : <Text dimColor>No sessions on hold.</Text>}</Pane>
         </Box>
-        {boardWide && <Pane focused={boardFocus === "inbox"} width={insightWidth} height={height}><Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={height - 2} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} /></Pane>}
+        {boardWide && <Pane focused={boardFocus === "inbox"} width={insightWidth} height={height}><Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={height - 2} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} answeredIds={inboxAnsweredIdSet} /></Pane>}
       </Box>
       <Box marginTop={1} flexDirection="column" flexShrink={0}>{footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirmText ? "yellow" : undefined} dimColor={!confirmText}>{line}</Text>)}</Box>
     </Box>;
@@ -1678,7 +1689,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           </Pane>
         )}
         {effectiveLayout === "inbox" && <Pane focused={!inboxSplit || inboxFocus} width={insightWidth} height={paneHeight}>
-          <Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={Math.max(0, paneHeight - 2)} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? (inboxStatus.text === "sent" && Date.now() - inboxStatus.at >= 3000 ? "still waiting · o to open" : inboxStatus.text) : ""} typing={inboxTyping ? inboxText : null} />
+          <Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={Math.max(0, paneHeight - 2)} capture={inboxCapture} scroll={inboxScroll} status={inboxSelectedAnsweredAt !== null && Date.now() - inboxSelectedAnsweredAt >= 3000 ? "still waiting · o to open" : inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} answeredIds={inboxAnsweredIdSet} />
         </Pane>}
         {(effectiveLayout === "split" || effectiveLayout === "insights") && (
           <Pane focused={effectiveLayout === "insights"} width={insightWidth} height={paneHeight}>

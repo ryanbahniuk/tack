@@ -105,7 +105,27 @@ export function inboxWindowStart(rowCounts: number[], selectedIndex: number, hei
   return selectedIndex;
 }
 
-export function Inbox({ items, selectedId, width, height, capture, scroll, status, typing, expanded = false }: { items: SessionRow[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null; expanded?: boolean }) {
+export function inboxBorderColor(selected: boolean, answered: boolean): "green" | "cyan" | "gray" {
+  return answered ? "green" : selected ? "cyan" : "gray";
+}
+
+export type InboxAnswered = ReadonlyMap<string, { awaitingAt: string; at: number }>;
+type AwaitingSession = Pick<SessionRow, "id" | "awaiting_input_at">;
+export function inboxAnsweredAt(answered: InboxAnswered, session: AwaitingSession): number | null {
+  const entry = answered.get(session.id);
+  return entry && session.awaiting_input_at && entry.awaitingAt === session.awaiting_input_at ? entry.at : null;
+}
+export function inboxAnsweredIds(answered: InboxAnswered, sessions: AwaitingSession[]): Set<string> {
+  return new Set(sessions.filter(session => inboxAnsweredAt(answered, session) !== null).map(session => session.id));
+}
+export function pruneInboxAnswered(answered: InboxAnswered, sessions: AwaitingSession[]): InboxAnswered {
+  const live = inboxAnsweredIds(answered, sessions);
+  return live.size === answered.size ? answered : new Map([...answered].filter(([id]) => live.has(id)));
+}
+
+const NO_ANSWERED: ReadonlySet<string> = new Set();
+
+export function Inbox({ items, selectedId, width, height, capture, scroll, status, typing, expanded = false, answeredIds = NO_ANSWERED }: { items: SessionRow[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null; expanded?: boolean; answeredIds?: ReadonlySet<string> }) {
   const inner = Math.max(1, width - 2);
   const selectedIndex = items.findIndex(session => session.id === selectedId);
   const details = items.map(inboxDetail);
@@ -136,7 +156,8 @@ export function Inbox({ items, selectedId, width, height, capture, scroll, statu
       const lines = selected && expanded ? inboxBody(detail, capture, inner, bodyRows, scroll)
         : selected && previews[i]!.length > bodyRows ? (session.awaiting_summary && detail?.kind !== "permission" ? previews[i]!.slice(0, bodyRows) : inboxBody(detail, capture, inner, bodyRows, 0))
         : previews[i]!;
-      return <Box key={session.id} flexDirection="column" flexShrink={0} borderStyle="round" borderColor={selected ? "cyan" : "gray"} borderDimColor={!selected}>
+      const borderColor = inboxBorderColor(selected, answeredIds.has(session.id));
+      return <Box key={session.id} flexDirection="column" flexShrink={0} borderStyle="round" borderColor={borderColor} borderDimColor={borderColor === "gray"}>
         <Text color={selected ? "cyan" : undefined} wrap="truncate">{selected ? "›" : " "} <Text color={session.awaiting_reason === "error" ? "red" : undefined}>{inboxReasonLabel(session.awaiting_reason)}</Text>{header}</Text>
         {lines.map((line, j) => <Text key={j} wrap="truncate">{BODY_INDENT}{line}</Text>)}
         {selected && <>

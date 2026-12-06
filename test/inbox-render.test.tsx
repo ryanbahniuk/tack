@@ -3,7 +3,7 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Inbox } from "../src/cli/inbox";
+import { Inbox, inboxAnsweredIds, inboxBorderColor, pruneInboxAnswered } from "../src/cli/inbox";
 import type { AwaitingDetail, SessionRow } from "../src/db/repositories";
 
 const WIDTH = 60;
@@ -14,14 +14,14 @@ function session(id: string, reason: string, detail: AwaitingDetail | null, titl
   return { id, title, status: "active", awaiting_reason: reason, awaiting_detail: detail ? JSON.stringify(detail) : null, awaiting_input_at: new Date(Date.now() - minutesAgo * 60000 - 1000).toISOString() } as SessionRow;
 }
 
-async function rawFrame(items: SessionRow[], { height = 20, scroll = 0, expanded = false, capture = "", selectedId = items[0]?.id ?? null } = {}): Promise<string[]> {
+async function rawFrame(items: SessionRow[], { height = 20, scroll = 0, expanded = false, capture = "", selectedId = items[0]?.id ?? null, answeredIds = new Set<string>() } = {}): Promise<string[]> {
   const output = new PassThrough();
   Object.assign(output, { columns: WIDTH, rows: height + 5, isTTY: false });
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   let text = "";
   output.on("data", chunk => { text = stripVTControlCharacters(chunk.toString()); });
-  const app = render(<Inbox expanded={expanded} items={items} selectedId={selectedId} width={WIDTH} height={height} capture={capture} scroll={scroll} status="" typing={null} />, {
+  const app = render(<Inbox expanded={expanded} items={items} selectedId={selectedId} width={WIDTH} height={height} capture={capture} scroll={scroll} status="" typing={null} answeredIds={answeredIds} />, {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   unmount = () => app.unmount();
@@ -192,4 +192,34 @@ test("collapsed summaries replace raw text while expansion retains it", async ()
   const expanded = await frame([item], { expanded: true });
   expect(expanded).toContain("  Raw plan details");
   expect(expanded).not.toContain("  Approve the plan.");
+});
+
+test("an answered item's border is green whether or not it is selected", () => {
+  expect(inboxBorderColor(false, true)).toBe("green");
+  expect(inboxBorderColor(true, true)).toBe("green");
+});
+
+test("a selected unanswered item's border is cyan and any other item's is gray", () => {
+  expect(inboxBorderColor(true, false)).toBe("cyan");
+  expect(inboxBorderColor(false, false)).toBe("gray");
+});
+
+test("answered items keep the same rounded frame and layout", async () => {
+  const items = [session("answered", "question", { kind: "text", message: "hi" }), session("other", "question", { kind: "text", message: "yo" })];
+  const raw = await rawFrame(items, { selectedId: "other", answeredIds: new Set(["answered"]) });
+  expect(raw.filter(line => line.startsWith("╭") && line.endsWith("╮"))).toHaveLength(2);
+  expect(unframe(raw)).toContain("  hi");
+});
+
+test("a session counts as answered only while it still awaits the prompt that was answered", () => {
+  const answered = new Map([["ses_a", { awaitingAt: "2026-12-06T10:00:00.000Z", at: 1 }], ["ses_b", { awaitingAt: "2026-12-06T10:00:00.000Z", at: 1 }]]);
+  const sessions = [{ id: "ses_a", awaiting_input_at: "2026-12-06T10:00:00.000Z" }, { id: "ses_b", awaiting_input_at: "2026-12-06T10:05:00.000Z" }, { id: "ses_c", awaiting_input_at: "2026-12-06T10:00:00.000Z" }];
+  expect([...inboxAnsweredIds(answered, sessions)]).toEqual(["ses_a"]);
+});
+
+test("pruning drops answers for prompts that are gone or superseded and keeps the map when nothing changed", () => {
+  const answered = new Map([["ses_a", { awaitingAt: "t1", at: 1 }], ["ses_b", { awaitingAt: "t1", at: 1 }], ["ses_gone", { awaitingAt: "t1", at: 1 }]]);
+  const pruned = pruneInboxAnswered(answered, [{ id: "ses_a", awaiting_input_at: "t1" }, { id: "ses_b", awaiting_input_at: "t2" }]);
+  expect([...pruned.keys()]).toEqual(["ses_a"]);
+  expect(pruneInboxAnswered(pruned, [{ id: "ses_a", awaiting_input_at: "t1" }])).toBe(pruned);
 });
