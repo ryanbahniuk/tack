@@ -90,6 +90,24 @@ interface View {
   prWatch: Record<string, { openFeedback: number; fixing: boolean; dependency?: string }>;
 }
 
+function PrBadges({ pr, watch }: { pr: SessionPrRow; watch?: View["prWatch"][string] }) {
+  const { glyph, color, label } = prStateDisplay(pr.state);
+  const live = pr.state === "open" || pr.state === "draft";
+  const ci = live ? prCiDisplay(pr.ci_status) : null;
+  const review = live ? prReviewDisplay(pr.review_status) : null;
+  return <>
+    <Text color={color}>{glyph} {label}</Text>
+    {ci ? <Text color={ci.color} dimColor={ci.dim}>{" CI "}{ci.glyph} {ci.label}</Text> : null}
+    {review ? <Text color={review.color} dimColor={review.dim}>{" "}{review.glyph} {review.label}</Text> : null}
+    {pr.linked_at ? <Text dimColor> linked</Text> : null}
+    {prHasConflicts(pr) ? <Text color="red"> ⚠ conflicts</Text> : null}
+    {watch && watch.openFeedback > 0 ? <Text color="yellow"> {watch.openFeedback} comment{watch.openFeedback === 1 ? "" : "s"}</Text> : null}
+    {watch?.dependency ? <Text color="yellow"> ⏳ {watch.dependency} release</Text> : null}
+    {watch?.fixing ? <Text color="cyan"> fixing…</Text> : null}
+    {!pr.pr_fix_enabled ? <Text color="yellow"> pr-fix off</Text> : null}
+  </>;
+}
+
 /** Sort weight: sessions waiting on the human float to the top, then live ones, so
  * the state that actually needs you is never scrolled off. Equal weights keep the
  * `listSessions` order (created_at DESC), which `Array.prototype.sort` preserves. */
@@ -425,44 +443,13 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
           );
         })}
       {selected &&
-        v.prs.map((pr) => {
-          const { glyph, color, label } = prStateDisplay(pr.state);
-          const live = pr.state === "open" || pr.state === "draft";
-          const ci = live ? prCiDisplay(pr.ci_status) : null;
-          const review = live ? prReviewDisplay(pr.review_status) : null;
-          const w = v.prWatch[pr.id];
-          return (
-            <Text key={pr.id}>
-              {"    └─ PR "}
-              {pr.number ?? "?"}{" "}
-              <Text color={color}>
-                {glyph} {label}
-              </Text>
-              {ci ? (
-                <Text color={ci.color} dimColor={ci.dim}>
-                  {" CI "}{ci.glyph} {ci.label}
-                </Text>
-              ) : null}
-              {review ? (
-                <Text color={review.color} dimColor={review.dim}>
-                  {" "}{review.glyph} {review.label}
-                </Text>
-              ) : null}
-              {pr.linked_at ? <Text dimColor> linked</Text> : null}
-              {prHasConflicts(pr) ? <Text color="red"> ⚠ conflicts</Text> : null}
-              {w && w.openFeedback > 0 ? (
-                <Text color="yellow">
-                  {" "}
-                  {w.openFeedback} comment{w.openFeedback === 1 ? "" : "s"}
-                </Text>
-              ) : null}
-              {w?.dependency ? <Text color="yellow"> ⏳ {w.dependency} release</Text> : null}
-              {w?.fixing ? <Text color="cyan"> fixing…</Text> : null}
-              {!pr.pr_fix_enabled ? <Text color="yellow"> pr-fix off</Text> : null}{" "}
-              <Text underline>{pr.url}</Text>
-            </Text>
-          );
-        })}
+        v.prs.map((pr) => (
+          <Text key={pr.id}>
+            {"    └─ PR "}{pr.number ?? "?"}{" "}
+            <PrBadges pr={pr} watch={v.prWatch[pr.id]} />{" "}
+            <Text underline>{pr.url}</Text>
+          </Text>
+        ))}
       {selected &&
         v.tickets.map((t) => {
           const { glyph, color } = ticketStatusDisplay(t.status_category);
@@ -1634,7 +1621,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     const holdExpanded = activeHold ? sessionRowLines(activeHold, true, frame, config, contentWidth, sessionStatus.get(activeHold.session.id)) : [];
     const holdContent = activeHold ? hold.length - 1 + holdExpanded.length : hold.length;
     const sessionsChrome = 3 + Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) + statusRows;
-    const heights = boardTileHeights(height, boardPrs.length + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), holdContent, boardFocus, sessionsChrome + 1);
+    const heights = boardTileHeights(height, boardPrs.length + (boardPr?.pr.url ? 1 : 0) + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), holdContent, boardFocus, sessionsChrome + 1);
     const renderSessions = (items: View[], tile: "sessions" | "hold", available: number) => {
       const index = Math.max(0, items.findIndex(v => v.session.id === cursorId));
       const active = boardFocus === tile ? items[index] : undefined;
@@ -1649,15 +1636,16 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       }
       return <>{window.above > 0 && <Text dimColor>↑ {window.above} more</Text>}{lines.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}{window.below > 0 && <Text dimColor>↓ {window.below} more</Text>}</>;
     };
-    const prCounts = boardPrs.map((x, i) => i === prCursor && sessionStatus.has(x.view.session.id) ? 2 : 1);
+    const prCounts = boardPrs.map((x, i) => i === prCursor ? 1 + (x.pr.url ? 1 : 0) + (sessionStatus.has(x.view.session.id) ? 1 : 0) : 1);
     const prWindow = windowSessionLines(prCounts, prCursor, heights[1] - 3);
     let prOffset = 0;
     const prLines = boardPrs.flatMap((entry, i) => {
       const offset = prOffset; prOffset += prCounts[i]!;
       if (offset >= prWindow.end || prOffset <= prWindow.start) return [];
-      const { pr, view } = entry, state = prStateDisplay(pr.state), ci = prCiDisplay(pr.ci_status), review = prReviewDisplay(pr.review_status), watch = view.prWatch[pr.id];
+      const { pr, view } = entry;
       const status = sessionStatus.get(view.session.id);
-      const lines = [<Text key={pr.id} wrap="truncate" color={i === prCursor ? "cyan" : undefined}>{i === prCursor ? "› " : "  "}#{pr.number ?? "?"} {pr.title ?? ""} · {pr.project_name ?? "?"} · {view.session.id} <Text color={state.color}>{state.glyph} {state.label}</Text>{ci && <Text color={ci.color}> CI {ci.glyph} {ci.label}</Text>}{review && <Text color={review.color}> {review.glyph} {review.label}</Text>}{prHasConflicts(pr) && <Text color="red"> ⚠ conflicts</Text>}{watch && watch.openFeedback > 0 && <Text color="yellow"> {watch.openFeedback} comments</Text>}{watch?.fixing && <Text color="cyan"> fixing…</Text>}{!pr.pr_fix_enabled && <Text color="yellow"> pr-fix off</Text>}{watch?.dependency && <Text color="yellow"> ⏳ {watch.dependency} release</Text>}</Text>];
+      const lines = [<Text key={pr.id} wrap="truncate" color={i === prCursor ? "cyan" : undefined}>{i === prCursor ? "› " : "  "}#{pr.number ?? "?"} <PrBadges pr={pr} watch={view.prWatch[pr.id]} /> · {pr.project_name ?? "?"} · {view.session.id} {pr.title ?? ""}</Text>];
+      if (i === prCursor && pr.url) lines.push(<Text key={`${pr.id}-url`}>    <Text underline>{pr.url}</Text></Text>);
       if (i === prCursor && status) lines.push(<StatusLine key={`${pr.id}-status`} status={status} frame={frame} />);
       return lines.slice(Math.max(0, prWindow.start - offset), prWindow.end - offset);
     });

@@ -14,12 +14,16 @@ import * as prwatch from "../src/prwatch/watch";
 import * as tmux from "../src/session/tmux";
 import * as prfix from "../src/session/pr-fix";
 
-async function mount(columns: number, rows: number, secondPr = false) {
+async function mount(columns: number, rows: number, secondPr = false, feedback = 0) {
   const active = createSession({}), held = createSession({});
   setSessionStatus(held.id, "on_hold");
   const url = "https://github.com/acme/app/pull/42";
   upsertSessionPr({ sessionId: active.id, url, number: 42, title: "Board change", state: "open", projectName: "app", headBranch: "feature", baseBranch: "main" });
   const pr = listSessionPrs(active.id)[0]!;
+  if (feedback) {
+    getDb().prepare("UPDATE session_prs SET title = ?, mergeable = ?, ci_status = ? WHERE id = ?").run("Long title ".repeat(30), "CONFLICTING", "failing", pr.id);
+    for (let i = 0; i < feedback; i++) getDb().prepare("INSERT INTO pr_feedback (id, session_pr_id, source_id, source_kind, created_at) VALUES (?, ?, ?, 'issue_comment', ?)").run(`feedback-${pr.id}-${i}`, pr.id, `${i}`, new Date().toISOString());
+  }
   upsertSessionPr({ sessionId: held.id, url: "https://github.com/acme/app/pull/44", number: 44, title: "Held change", state: "open", projectName: "app" });
   if (secondPr) {
     upsertSessionPr({ sessionId: active.id, url: "https://github.com/acme/app/pull/43", number: 43, title: "Other change", state: "open", projectName: "app" });
@@ -72,10 +76,10 @@ for (const [columns, rows] of [[80, 24], [140, 40], [200, 50]] as const) {
       expect(sessions).toBeLessThan(prs); expect(prs).toBeLessThan(hold);
       expect(lines.slice(sessions, prs).join("\n")).toContain(ui.active.id);
       expect(lines.slice(sessions, prs).join("\n")).not.toContain(ui.held.id);
-      expect(lines.slice(prs, hold).join("\n")).toContain("#42 Board change");
+      expect(lines.slice(prs, hold).join("\n")).toContain("#42");
       expect(lines.slice(hold).join("\n")).toContain(ui.held.id);
-      expect(lines.slice(hold).join("\n")).not.toContain("#42 Board change");
-      expect(frame).not.toContain("#44 Held change");
+      expect(lines.slice(hold).join("\n")).not.toContain("#42");
+      expect(frame).not.toContain("#44");
       expect(ui.colors()[0]![0]).toBe("cyan");
       await ui.press("\x01j");
       expect(ui.colors()[1]![0]).toBe("cyan");
@@ -99,7 +103,7 @@ test("board PR shortcuts target the selected PR's session", async () => {
   try {
     await ui.press("\t");
     await ui.press("j");
-    expect(ui.text()).toContain("› #42 Board change");
+    expect(ui.text()).toContain("› #42");
     await ui.press("o"); expect(ui.spies.open).toHaveBeenCalledWith(ui.url);
     await ui.press("c"); expect(ui.spies.copy).toHaveBeenCalledWith(ui.url);
     await ui.press("p"); expect(ui.spies.poll).toHaveBeenCalledWith(ui.active.id, expect.anything(), undefined, { prId: ui.pr.id });
@@ -125,16 +129,38 @@ test("board Open PRs follow hold changes on the next refresh", async () => {
   const ui = await mount(200, 50);
   const refreshed = async () => { await Bun.sleep(1100); await ui.press(""); };
   try {
-    expect(ui.text()).not.toContain("#44 Held change");
+    expect(ui.text()).not.toContain("#44");
     setSessionStatus(ui.held.id, "active");
     await refreshed();
-    expect(ui.text()).toContain("#44 Held change");
+    expect(ui.text()).toContain("#44");
     setSessionStatus(ui.active.id, "on_hold");
     await refreshed();
-    expect(ui.text()).not.toContain("#42 Board change");
-    expect(ui.text()).toContain("#44 Held change");
+    expect(ui.text()).not.toContain("#42");
+    expect(ui.text()).toContain("#44");
     setSessionStatus(ui.held.id, "on_hold");
     await refreshed();
-    expect(ui.text()).not.toContain("#44 Held change");
+    expect(ui.text()).not.toContain("#44");
+  } finally { ui.cleanup(); }
+});
+
+test("board keeps PR badges visible before a truncated long title and shows the selected URL below", async () => {
+  const ui = await mount(140, 40, false, 2);
+  try {
+    const lines = ui.text().split("\n");
+    const row = lines.findIndex(line => line.includes("› #42"));
+    expect(lines[row]).toContain("⚠ conflicts");
+    expect(lines[row]).toContain("CI ✖ failing");
+    expect(lines[row]).toContain("2 comments");
+    expect(lines[row]).not.toContain("Long title ".repeat(30));
+    expect(lines[row + 1]).toContain(ui.url);
+  } finally { ui.cleanup(); }
+});
+
+test("board pluralizes a single open PR comment", async () => {
+  const ui = await mount(140, 40, false, 1);
+  try {
+    const row = ui.text().split("\n").find(line => line.includes("› #42"))!;
+    expect(row).toContain("1 comment");
+    expect(row).not.toContain("1 comments");
   } finally { ui.cleanup(); }
 });
