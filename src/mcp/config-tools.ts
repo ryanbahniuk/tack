@@ -51,7 +51,7 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
 
 const CONFIG_ELICITATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
-export function configUpdateMessage(reason: string, changedPaths: string[], diff: string): string {
+export function configUpdateMessage(reason: string, changedPaths: string[], diff: string, changes: ConfigChange[]): string {
   return [
     "The Tack ops agent wants to change your Tack config. Accept to write it; decline to leave the config as it is.",
     "",
@@ -60,6 +60,8 @@ export function configUpdateMessage(reason: string, changedPaths: string[], diff
     "Changes:",
     ...changedPaths.map((p) => `- ${p}`),
     "",
+    ...(changes.some(({ path }) => path[0] === "bootRecipes" || (path[0] === "projects" && path[2] === "boot"))
+      ? ["This change sets shell commands Tack runs when booting session apps, so review them before accepting.", ""] : []),
     diff,
   ].join("\n");
 }
@@ -89,7 +91,7 @@ export async function requestConfigUpdate(
       return { written: false, changedPaths, diff, note: `Confirmation prompt unavailable in this session. ${fallback}` };
     }
     const result = await client.elicitInput({
-      message: configUpdateMessage(reason, changedPaths, diff),
+      message: configUpdateMessage(reason, changedPaths, diff, changes),
       requestedSchema: {
         type: "object",
         properties: {
