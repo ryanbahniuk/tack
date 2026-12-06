@@ -197,7 +197,7 @@ const SESSION_ACTIONS = [
   { key: "c", label: "New session" }, { key: "m", label: "View amendments" },
   { key: "D", label: "README actions…" }, { key: "r", label: "Restart" },
   { key: "b", label: "Boot" }, { key: "B", label: "Unboot" },
-  { key: "h", label: "Hold" }, { key: "x", label: "Stop" },
+  { key: "h", label: "Hold" }, { key: "f", label: "PR auto-fix" }, { key: "x", label: "Stop" },
   { key: "a", label: "Archive" }, { key: "d", label: "Delete" },
 ] as const;
 type SessionAction = (typeof SESSION_ACTIONS)[number]["key"];
@@ -919,6 +919,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         refresh();
       }
       break; }
+    case "f": {
+      const id = view.session.id;
+      if (view.session.status === "archived") return setRowStatus(id, "info", "archived · a to unarchive");
+      if (!config) return setGlobal("error", "config is unavailable");
+      const enabled = !view.session.pr_fix_enabled;
+      void setPrFix(id, enabled, config).then(() => setRowStatus(id, "ok", `PR auto-fix ${enabled ? "on" : "off"}`))
+        .catch(err => setRowStatus(id, "error", `PR auto-fix failed: ${(err as Error).message}`)).finally(refresh);
+      break; }
     case "a":
       if (view.session.status === "archived") {
         setConfirm({ action: "unarchive", id: view.session.id, count: listInterruptedAgents(view.session.id).length });
@@ -1479,10 +1487,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   if (personaPick) return <Picker hint="j/k move · enter review · esc/q cancel"><Text bold>Review {personaPick.sessionId}{personaPick.prId ? ` · #${rows.find(r => r.session.id === personaPick.sessionId)?.prs.find(p => p.id === personaPick.prId)?.number ?? "?"}` : ""} · choose a persona</Text>{personaPick.options.map((p, i) => <Text key={p} color={i === personaPick.cursor ? "cyan" : undefined}>{i === personaPick.cursor ? "❯ " : "  "}{p}</Text>)}</Picker>;
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
-  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/h/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
+  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
-    const label = a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
-    const disabled = (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h") && sessionPickView.session.status === "archived");
+    const label = a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "f" ? `PR auto-fix: ${sessionPickView.session.pr_fix_enabled ? "on → turn off" : "off → turn on"}` : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
+    const disabled = (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h" || a.key === "f") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
   })}</Picker>;
   if (ticketPick) return <Picker hint="j/k move · enter select · o/t/p · esc/q cancel"><Text bold>Ticket actions{selected ? ` · ${selected.session.id}` : ""}</Text>{TICKET_ACTIONS.map((a, i) => {
