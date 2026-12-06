@@ -51,6 +51,9 @@ test('dashboard launches ops through the CLI handoff', () => {
 
 test('ops context uses documentation tools and preserves human plan approval', () => {
   const context = opsContext();
+  expect(context).toContain("Never read a Tack project checkout or snapshot for Tack's own code");
+  expect(context).toContain("Cite path:line");
+  expect(context).toContain("tests in test/ capture intent");
   for (const tool of ['tack_cli_help', 'search_tack_docs', 'read_tack_docs', 'read_config', 'update_config', 'operational_cost']) expect(context).toContain(tool);
   expect(context).toContain('Never approve plans');
   expect(context).toContain('read files under the Tack home directly with Read, Grep and Glob');

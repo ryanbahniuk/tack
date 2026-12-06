@@ -1,3 +1,4 @@
+import { currentTackSource, listTackSource, searchTackSource, readTackSource } from '../ops/source';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -61,6 +62,9 @@ export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<voi
   server.registerTool('tack_docs_index', { description: 'List built-in Tack documentation sections.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result(docsIndex()));
   server.registerTool('read_tack_docs', { description: 'Read a built-in Tack documentation section.', inputSchema: { doc: z.enum(['readme', 'spec']), section: sid, tailChars: tail }, annotations: { readOnlyHint: true } }, async ({ doc, section, tailChars }) => result(reportExcerpt(findSection(doc, section).text, tailChars ?? 50000, tailChars !== undefined)));
   server.registerTool('search_tack_docs', { description: 'Search built-in Tack documentation.', inputSchema: { query: sid, limit: z.number().int().min(1).max(25).optional() }, annotations: { readOnlyHint: true } }, async ({ query, limit }) => result(searchDocs(query, limit ?? 8)));
+  server.registerTool('list_tack_source', { description: 'List source files of the running Tack build, embedded in the binary or read from the install.', inputSchema: { dir: z.string().optional() }, annotations: { readOnlyHint: true } }, async args => result(listTackSource(await currentTackSource(), args)));
+  server.registerTool('search_tack_source', { description: 'Search source of the running Tack build, embedded in the binary or read from the install.', inputSchema: { query: sid, regex: z.boolean().optional(), path: z.string().optional(), limit: z.number().int().min(1).max(500).optional() }, annotations: { readOnlyHint: true } }, async args => result(searchTackSource(await currentTackSource(), args)));
+  server.registerTool('read_tack_source', { description: 'Read source of the running Tack build, embedded in the binary or read from the install.', inputSchema: { path: sid, startLine: z.number().int().min(1).optional(), endLine: z.number().int().min(1).optional() }, annotations: { readOnlyHint: true } }, async args => result(readTackSource(await currentTackSource(), args)));
   server.registerTool('tack_cli_help', { description: 'Show Tack command usage and flags.', inputSchema: { command: z.array(z.string()).optional() }, annotations: { readOnlyHint: true } }, async ({ command }) => result(reportExcerpt(await cliHelp(opts.cli, command ?? []), 50000)));
   server.registerTool('read_config', { description: 'Read the redacted Tack config.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result(await readConfigView(undefined, { canWrite: true })));
   server.registerTool('update_config', {
