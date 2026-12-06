@@ -134,6 +134,8 @@ export interface RunOptions {
   onPermissionResolved?: { command: string; args: string[] };
   /** Best-effort notification when an attended turn finishes; unsupported runtimes ignore it. */
   onTurnEnd?: { command: string; args: string[] };
+  /** Best-effort notification when an attended turn fails; unsupported runtimes ignore it. */
+  onTurnError?: { command: string; args: string[] };
   /** Raw runtime stdout is teed here for the dashboard's log view. */
   logPath: string;
   signal?: AbortSignal;

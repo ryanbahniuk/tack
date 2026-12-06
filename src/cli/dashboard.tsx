@@ -197,7 +197,7 @@ const SESSION_ACTIONS = [
   { key: "c", label: "New session" }, { key: "m", label: "View amendments" },
   { key: "D", label: "README actions…" }, { key: "r", label: "Restart" },
   { key: "b", label: "Boot" }, { key: "B", label: "Unboot" },
-  { key: "h", label: "Hold" }, { key: "x", label: "Stop" },
+  { key: "h", label: "Hold" }, { key: "f", label: "PR auto-fix" }, { key: "x", label: "Stop" },
   { key: "a", label: "Archive" }, { key: "d", label: "Delete" },
 ] as const;
 type SessionAction = (typeof SESSION_ACTIONS)[number]["key"];
@@ -564,7 +564,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   useEffect(() => { if (layout === "inbox" && (inboxFocus || !inboxSplit) && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSplit, inboxSelected?.session.id]);
   useEffect(() => {
     const session = inboxSelected?.session;
-    if ((layout !== "inbox" && layout !== "board") || !session || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
+    if ((layout !== "inbox" && layout !== "board") || !session || session.awaiting_reason === "error" || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
     const capture = () => setInboxCapture(tmuxCapturePane(session.id, 15).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").slice(-15).join("\n"));
     capture(); const timer = setInterval(capture, 5000); return () => clearInterval(timer);
   }, [layout, inboxSelected?.session.id, inboxSelected?.session.awaiting_detail]);
@@ -919,6 +919,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         refresh();
       }
       break; }
+    case "f": {
+      const id = view.session.id;
+      if (view.session.status === "archived") return setRowStatus(id, "info", "archived · a to unarchive");
+      if (!config) return setGlobal("error", "config is unavailable");
+      const enabled = !view.session.pr_fix_enabled;
+      void setPrFix(id, enabled, config).then(() => setRowStatus(id, "ok", `PR auto-fix ${enabled ? "on" : "off"}`))
+        .catch(err => setRowStatus(id, "error", `PR auto-fix failed: ${(err as Error).message}`)).finally(refresh);
+      break; }
     case "a":
       if (view.session.status === "archived") {
         setConfirm({ action: "unarchive", id: view.session.id, count: listInterruptedAgents(view.session.id).length });
@@ -976,6 +984,30 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       for (const url of urls) openUrl(url);
       const skipped = total - urls.length;
       setRowStatus(id, "ok", `opened ${urls.length} ticket${urls.length === 1 ? "" : "s"} in browser${skipped ? ` · ${skipped} without a link (no jira siteUrl)` : ""}`);
+  };
+
+  const restartFromDashboard = (id: string, inbox = false) => {
+    if (!config) {
+      if (inbox) setInboxStatus({ id, text: "config is unavailable", at: Date.now() });
+      else setGlobal("error", "config is unavailable");
+      return;
+    }
+    const report = (kind: StatusKind, text: string) => {
+      setRowStatus(id, kind, text);
+      if (inbox) setInboxStatus({ id, text, at: Date.now() });
+    };
+    setSessionRefreshing(true);
+    report("busy", "restarting");
+    void (async () => {
+      const result = await restartSession(id, config);
+      const park = await parkRestartedSupervisor(id, config);
+      const summary = describeRestart(result);
+      const kind = result.failedAgents.length ? "error" : "ok";
+      if (park.parked) report(kind, `${summary} · parked in tmux · enter to attach`);
+      else if (park.reason === "no-resume-ref") report(kind, `${summary} · no resume handle yet — it never got far enough to follow up on`);
+      else if (park.reason === "no-tmux") report(kind, `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
+      else report("error", `${summary} · could not park in tmux · enter to resume`);
+    })().catch(err => report("error", `restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
   };
 
   useInput((input, key) => {
@@ -1042,25 +1074,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           setConfirm(null);
           return exit();
         } else if (confirm.action === "restart") {
-          // Runs in the background and keeps the dashboard open: the replacement
-          // supervisor is parked in tmux rather than launched in the foreground,
-          // so enter attaches when the user wants the conversation. The busy flag
-          // covers stopping the old TUI, which can take a couple of seconds.
           const id = confirm.id;
           setConfirm(null);
-          if (!config) { setGlobal("error", "config is unavailable"); return; }
-          setSessionRefreshing(true);
-          setRowStatus(id, "busy", "restarting");
-          void (async () => {
-            const result = await restartSession(id, config);
-            const park = await parkRestartedSupervisor(id, config);
-            const summary = describeRestart(result);
-            const kind = result.failedAgents.length ? "error" : "ok";
-            if (park.parked) setRowStatus(id, kind, `${summary} · parked in tmux · enter to attach`);
-            else if (park.reason === "no-resume-ref") setRowStatus(id, kind, `${summary} · no resume handle yet — it never got far enough to follow up on`);
-            else if (park.reason === "no-tmux") setRowStatus(id, kind, `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
-            else setRowStatus(id, "error", `${summary} · could not park in tmux · enter to resume`);
-          })().catch(err => setRowStatus(id, "error", `restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
+          restartFromDashboard(id);
           return;
         } else if (confirm.action === "archive" || confirm.action === "delete") {
           const { action, id, count } = confirm;
@@ -1376,6 +1392,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (key.ctrl && (input === "d" || input === "u")) { if (inboxExpandedId === session.id) setInboxScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
       const detail = inboxDetail(session);
       if (input === "n" && session.awaiting_reason === "plan") { setInboxTyping("feedback"); return; }
+      if (input === "r" && (session.awaiting_reason === "error" || detail?.kind === "error")) { restartFromDashboard(session.id, true); return; }
       if (input === "r" && detail?.kind === "text") { setInboxTyping("reply"); return; }
       let answer: SessionAnswer | null = null;
       if (input === "y" && session.awaiting_reason === "plan") answer = { kind: "plan", accept: true };
@@ -1479,10 +1496,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   if (personaPick) return <Picker hint="j/k move · enter review · esc/q cancel"><Text bold>Review {personaPick.sessionId}{personaPick.prId ? ` · #${rows.find(r => r.session.id === personaPick.sessionId)?.prs.find(p => p.id === personaPick.prId)?.number ?? "?"}` : ""} · choose a persona</Text>{personaPick.options.map((p, i) => <Text key={p} color={i === personaPick.cursor ? "cyan" : undefined}>{i === personaPick.cursor ? "❯ " : "  "}{p}</Text>)}</Picker>;
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
-  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/h/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
+  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
-    const label = a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
-    const disabled = (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h") && sessionPickView.session.status === "archived");
+    const label = a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "f" ? `PR auto-fix: ${sessionPickView.session.pr_fix_enabled ? "on → turn off" : "off → turn on"}` : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
+    const disabled = (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h" || a.key === "f") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
   })}</Picker>;
   if (ticketPick) return <Picker hint="j/k move · enter select · o/t/p · esc/q cancel"><Text bold>Ticket actions{selected ? ` · ${selected.session.id}` : ""}</Text>{TICKET_ACTIONS.map((a, i) => {

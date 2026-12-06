@@ -301,6 +301,7 @@ export class ClaudeRuntime implements Runtime {
     if (opts.onPermissionResolved) addHook("PostToolUse", opts.onPermissionResolved);
     if (opts.onPagePublished) addHook("PostToolUse", opts.onPagePublished, "Artifact");
     if (opts.onUserPrompt) addHook("UserPromptSubmit", opts.onUserPrompt);
+    if (opts.onTurnError) addHook("StopFailure", opts.onTurnError);
     if (opts.onTurnEnd) {
       // Esc interrupts don't fire Stop. Clear the turn flag on idle_prompt too,
       // so an interrupted supervisor doesn't look busy forever in the dashboard.

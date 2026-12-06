@@ -329,6 +329,7 @@ export async function superviseInteractive(opts: {
       : undefined,
     onUserPrompt: selfCommand(["__approve-prompt", session.id]),
     onTurnEnd: selfCommand(["__turn-end", session.id]),
+    onTurnError: selfCommand(["__turn-error", session.id]),
     // With auto-open off, keep opening a PR behind an explicit per-call human ok even
     // after plan approval. With it on (default), open_pr rides the server-wide allow.
     ...(config.autoOpenPrs
