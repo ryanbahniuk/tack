@@ -857,7 +857,7 @@ uncommitted edits, or executable size/mtime for compiled Tack. Missing stamps on
 live legacy processes count as stale; `unknown` versions never do. Watchers stamp
 their own code and config versions at startup. Config versions are SHA-256 hashes
 of `CONFIG_PATH` contents, read fresh on every check. A live component is stale when
-either code or config differs; missing/unreadable config returns `unknown`. Ops stamps code and config versions in its state.json; `tack ops` refreshes a stale live ops session by resuming its conversation with a restart notice.
+either code or config differs; missing/unreadable config returns `unknown`. Ops stamps code and config versions in its state.json; `tack ops` resumes a stale conversation with a restart notice, whether the previous ops process is live or stopped.
 
 Ops has read-only, prompt-free access to all of `TACK_HOME`.
 

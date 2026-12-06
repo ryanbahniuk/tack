@@ -120,6 +120,16 @@ test("update_config writes only on accept, after showing the diff", async () => 
   expect(config.models.find((m) => m.key === "gpt-6.1-sol")!.effort).toBe("high");
 });
 
+test("update_config writes a Google Doc folder while preserving the README publisher", async () => {
+  const path = configFile(STARTER_CONFIG.replace("  // readme: {\n  //   publisher: \"confluence\",", "  readme: {\n    publisher: \"confluence\",\n  },\n  // readme: {\n  //   publisher: \"confluence\","));
+  const c = client({ action: "accept", content: { confirm: true } });
+  const result = await requestConfigUpdate(c, [{ op: "set", path: ["readme", "googleDoc"], value: { folderId: "abc" } }], "Set the Google Doc folder", path);
+  expect(result.written).toBe(true);
+  const config = await loadConfig(path);
+  expect(config.readme.googleDoc.folderId).toBe("abc");
+  expect(config.readme.publisher).toBe("confluence");
+});
+
 for (const [label, c] of [
   ["decline", client({ action: "decline" })],
   ["cancel", client({ action: "cancel" })],
