@@ -23,6 +23,8 @@ import {
   getDb,
   insertPrFeedback,
   insertPrFixRun,
+  latestPrFixRun,
+  setPrFixRunLineage,
   listAgentPrFeedback,
   listPrFeedback,
   listPrFixAgents,
@@ -49,6 +51,7 @@ import {
   type AgentStatus,
   type PrFeedbackRow,
   type PrFixReuseSnapshot,
+  type PrFixRunLineage,
   type PrMergeable,
   type SessionPrRow,
   type SessionRow,
@@ -82,7 +85,7 @@ import {
   type PrFeedbackItem,
   type PrStatus,
 } from "../projects/prs";
-import { ensureSignedCommits, commitWorktreeAsync, fastForwardPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, fastForwardPrWorktree, resetPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
 import { buildPrFixPrompt } from "./prompt";
 import { probeCommitCi, scanReleases } from "./dependency";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
@@ -521,7 +524,7 @@ export async function watchPr(session: SessionRow, pr: SessionPrRow, config: Tac
     );
   }
 
-  const { agent, items, lineage, continued, fallbackReason, reuseFallbackReason } = await spawnPrFixAgent(session, pr, project, config, {
+  const spawned = await spawnPrFixAgent(session, pr, project, config, {
     origin: dependencyPending ? "dependency" : "auto",
     conflict: dependencyPending ? false : conflict,
     baseBranch: status.baseRefName,
@@ -530,7 +533,7 @@ export async function watchPr(session: SessionRow, pr: SessionPrRow, config: Tac
   });
   const ciCount = fresh.filter((f) => f.kind === "ci_check").length +
     released.filter((f) => f.source_kind === "ci_check").length;
-  log(`${tag}: ${lineage === "reused" ? "requeued" : "spawned"} fix agent ${agent.id} (${items} item(s), ${ciCount} CI item(s)${conflict ? ", merge conflict" : ""}); ${prFixLineageLabel({ agent, lineage, continued, fallbackReason, reuseFallbackReason })}`);
+  log(`${tag}: ${spawned.requeued ? "requeued" : "spawned"} fix agent ${spawned.agent.id} (${spawned.items} item(s), ${ciCount} CI item(s)${conflict ? ", merge conflict" : ""}); ${prFixLineageLabel(spawned)}`);
 }
 
 export interface PrPoll {
@@ -604,14 +607,16 @@ export function prFixCapReached(sessionPrId: string, config: TackConfig): { reac
 }
 
 /** Post-fix outcomes that mean nothing usable reached the PR: such a run never
- * becomes a lineage head, and its row is never reused for the next run. */
+ * makes its record a lineage head, and the record's next run doesn't resume that
+ * conversation (it continues a head or starts fresh instead). */
 const UNUSABLE_FIX_OUTCOMES: ReadonlySet<string> = new Set(["failed", "stopped", "push_rejected", "awaiting_signature"]);
 
 /** Failed fixes never become a lineage head, including successful runtime runs
- * whose push was rejected. Legacy successful rows have no post-fix outcome. */
-export function prLineageHead(pr: SessionPrRow): AgentRow | null {
+ * whose push was rejected. Legacy successful rows have no post-fix outcome.
+ * `asOf` stands in for its record's current row (a requeued record's pre-claim state). */
+export function prLineageHead(pr: SessionPrRow, asOf?: AgentRow): AgentRow | null {
   const author = pr.agent_id ? getAgent(pr.agent_id) : null;
-  return listPrFixAgents(pr.id).reverse().find(a =>
+  return listPrFixAgents(pr.id).map(a => a.id === asOf?.id ? asOf : a).reverse().find(a =>
     a.status === "done" && !UNUSABLE_FIX_OUTCOMES.has(a.fix_outcome ?? "")
   ) ?? (author?.kind === "manual" ? null : author);
 }
@@ -625,10 +630,10 @@ function conversationReuseGate(config: TackConfig, fresh: boolean): string | nul
 
 /**
  * Whether `a`'s conversation and worktree can carry the next fix run — the
- * guarantees shared by reusing a `pr_fix` row in place and by continuing a lineage
- * head in a new row: done, resumable, same runtime as the chosen model, recent
- * enough (`agentReuse.maxIdleHours`), and its worktree still on disk. The caller
- * still has to fast-forward that worktree onto the PR head. Null = eligible.
+ * guarantees shared by a `pr_fix` record resuming its own conversation and by
+ * continuing a lineage head: done, resumable, same runtime as the chosen model,
+ * recent enough (`agentReuse.maxIdleHours`), and its worktree still on disk. The
+ * caller still has to fast-forward that worktree onto the PR head. Null = eligible.
  */
 function conversationIneligibility(a: AgentRow, pr: SessionPrRow, model: Model, config: TackConfig): string | null {
   if (a.status !== "done") return "head is not done";
@@ -643,39 +648,33 @@ function conversationIneligibility(a: AgentRow, pr: SessionPrRow, model: Model, 
 }
 
 /**
- * The PR's latest `pr_fix` row, when the next run can requeue it in place instead
- * of inserting a new row: post-fixed with a usable outcome and passing the same
- * conversation checks as a lineage head (see `conversationIneligibility`). Pure DB
- * and filesystem checks; `spawnPrFixAgent` claims the row, then fast-forwards.
+ * Why a PR's `pr_fix` record can't resume its OWN conversation on its next run
+ * (null = it can, lineage `reused`): its last run's outcome must be usable and it
+ * must pass the same conversation checks as a lineage head. The record is requeued
+ * either way; this only picks the conversation. Pure DB and filesystem checks;
+ * `spawnPrFixAgent` still fast-forwards the worktree.
  */
-export function prFixReuseCandidate(pr: SessionPrRow, model: Model, config: TackConfig, fresh = false):
-  { agent: AgentRow } | { agent: null; reason: string } {
-  const no = (reason: string) => ({ agent: null, reason } as const);
+export function prFixReuseIneligibility(record: AgentRow, pr: SessionPrRow, model: Model, config: TackConfig, fresh = false): string | null {
   const gate = conversationReuseGate(config, fresh);
-  if (gate) return no(gate);
-  const latest = listPrFixAgents(pr.id).at(-1);
-  if (!latest) return no("no previous fix agent");
-  if (latest.kind !== "pr_fix") return no("not a fix agent");
-  if (latest.status === "done" && !latest.post_fixed_at) return no("previous fix not post-fixed");
-  if (UNUSABLE_FIX_OUTCOMES.has(latest.fix_outcome ?? "")) return no(`previous fix ${latest.fix_outcome}`);
-  const why = conversationIneligibility(latest, pr, model, config);
-  if (why) return no(why);
-  return { agent: latest };
+  if (gate) return gate;
+  if (UNUSABLE_FIX_OUTCOMES.has(record.fix_outcome ?? "")) return `previous fix ${record.fix_outcome}`;
+  return conversationIneligibility(record, pr, model, config);
 }
 
 /**
- * Whether a NEW fix row can continue the PR's lineage head (the author, or the
- * latest usable fix) and from which fast-forwarded base. `known` carries a
- * fast-forward the caller already attempted on that same head (a rolled-back
- * reuse), so its result is reported instead of fetching again.
+ * Whether a fix run can continue the PR's lineage head (the author, or the latest
+ * usable fix) and from which fast-forwarded base. `known` carries a fast-forward
+ * the caller already attempted on that same head (a record whose own reuse
+ * failed), so its result is reported instead of fetching again. `asOf` is passed
+ * through to `prLineageHead`.
  */
 export async function prContinuationDecision(pr: SessionPrRow, model: Model, config: TackConfig, fresh = false,
-  known?: { agentId: string; reason: string }):
+  known?: { agentId: string; reason: string }, asOf?: AgentRow):
   Promise<{ head: AgentRow; base: string } | { head: null; reason: string }> {
   const fallback = (reason: string) => ({ head: null, reason } as const);
   const gate = conversationReuseGate(config, fresh);
   if (gate) return fallback(gate);
-  const head = prLineageHead(pr);
+  const head = prLineageHead(pr, asOf);
   if (!head) return fallback(pr.agent_id && getAgent(pr.agent_id)?.kind === "manual" ? "manual workspace has no conversation" : "no lineage head");
   // A PR opened from a human's manual workspace has no conversation to resume.
   if (head.kind === "manual") return fallback("manual workspace has no conversation");
@@ -687,20 +686,22 @@ export async function prContinuationDecision(pr: SessionPrRow, model: Model, con
   return { head, base: result.base };
 }
 
-/** How a fix run got its conversation: its own row requeued, a new row forking a
- * lineage head, or a new row starting cold. */
-export type PrFixLineage = "reused" | "continued" | "fresh";
+/** Which conversation a fix run got: the record's own (resumed), a lineage head's
+ * (forked), or a brand-new one. */
+export type PrFixLineage = PrFixRunLineage;
 
-/** One-line account of a spawn's lineage for logs and tool results:
- * "reused agt_x", "continued agt_y in new row agt_z (not reused: …)", "fresh: …". */
+/** One-line account of a spawn's record and conversation for logs and tool results,
+ * e.g. "requeued agt_x, resuming its own conversation" or
+ * "requeued agt_x, fresh conversation: … (not reused: …)". */
 export function prFixLineageLabel(r: {
-  agent: Pick<AgentRow, "id">; lineage: PrFixLineage; continued: string | null;
+  agent: Pick<AgentRow, "id">; lineage: PrFixLineage; continued: string | null; requeued?: boolean;
   fallbackReason?: string; reuseFallbackReason?: string;
 }): string {
+  const record = `${r.requeued === false ? "new record" : "requeued"} ${r.agent.id}`;
   const why = r.reuseFallbackReason ? ` (not reused: ${r.reuseFallbackReason})` : "";
-  if (r.lineage === "reused") return `reused ${r.agent.id}`;
-  if (r.lineage === "continued") return `continued ${r.continued} in new row ${r.agent.id}${why}`;
-  return `fresh: ${r.fallbackReason ?? "no lineage"}${why}`;
+  if (r.lineage === "reused") return `${record}, resuming its own conversation`;
+  if (r.lineage === "continued") return `${record}, continuing ${r.continued}${why}`;
+  return `${record}, fresh conversation: ${r.fallbackReason ?? "no lineage"}${why}`;
 }
 
 /**
@@ -710,30 +711,30 @@ export function prFixLineageLabel(r: {
  * pending), builds its prompt, and launches it detached. The watcher's post-fix
  * step later pushes and replies for it regardless of who spawned it.
  *
- * Where the run lives, in order of preference:
- *  1. **Reused** — the PR's latest `pr_fix` row, requeued in place when
- *     `prFixReuseCandidate` allows it and its worktree fast-forwards onto the PR
- *     head. It resumes its own `resume_ref` with the prompt as a continuation turn;
- *     cost and tokens keep accumulating on the row.
- *  2. **Continued** — a new `pr_fix` row forking the lineage head's conversation
- *     (`prContinuationDecision`).
- *  3. **Fresh** — a new row on a cold worktree off the PR head.
- * Every spawn records a `pr_fix_runs` row (the daily cap counts those).
+ * Each PR has ONE `pr_fix` record: the first run creates it (`prepareAgent`), and
+ * every later run requeues it however its last run ended (done, failed, stopped,
+ * push rejected, …). Cost and tokens keep accumulating on it; per-run history is in
+ * `pr_fix_runs` (the daily cap counts those). The run's conversation, in order of
+ * preference (`lineage`):
+ *  1. **reused** — the record's own conversation, when `prFixReuseIneligibility`
+ *     allows it and its worktree fast-forwards onto the PR head.
+ *  2. **continued** — a fork of the lineage head's conversation in the head's
+ *     worktree (`prContinuationDecision`).
+ *  3. **fresh** — a brand-new conversation in the record's OWN worktree, reset to
+ *     the PR head after backing up its prior state (`resetPrWorktree`).
  *
  * Concurrency: the busy slot is claimed atomically (one IMMEDIATE transaction)
- * before any async git work, for a reused row as for a new one — the claim makes
- * the row pending with this process's pid, so other launchers see the PR busy and
- * watchers see a live preparer. If the reused row's fast-forward (or its launch)
- * then fails, the row is restored to its exact prior terminal state, the feedback
- * handed to it is released and its run deleted, and only then is a new row
- * claimed — a failed reuse never leaves the old row pending/failed or loses its
- * outcome.
+ * before any async git work — the claim makes the record pending with this
+ * process's pid, so other launchers see the PR busy and watchers see a live
+ * preparer. If anything after the claim fails, a requeued record is restored to its
+ * exact prior state, the feedback handed to it released and its run deleted, and
+ * the error is thrown; a new record is marked failed.
  *
  * Callers poll first and own the automatic-cap guard; this also refuses stored
  * merged/closed PRs. `baseBranch`/`title` are the freshly polled values, falling
  * back to the row's. `continued` is the agent whose conversation carries on (the
- * reused row itself when reused); `fallbackReason` says why a run started fresh and
- * `reuseFallbackReason` why the previous fix row wasn't reused.
+ * record itself when reused); `fallbackReason` says why a run started fresh and
+ * `reuseFallbackReason` why the record's own conversation wasn't resumed.
  */
 export async function spawnPrFixAgent(
   session: SessionRow,
@@ -753,42 +754,35 @@ export async function spawnPrFixAgent(
     forceFresh?: boolean;
   },
 ): Promise<{
-  agent: AgentRow; items: number; continued: string | null; lineage: PrFixLineage;
+  agent: AgentRow; items: number; continued: string | null; lineage: PrFixLineage; requeued: boolean;
   fallbackReason?: string; reuseFallbackReason?: string; reopenedExisting: number;
 }> {
   if (prFixBusy(pr.id)) throw new Error("A PR fix is already running or awaiting post-fix.");
   const model = opts.model ?? modelForRole(config, "agent");
   const forceFresh = opts.forceFresh ?? false;
-  let feedbackRecorded = false;
   let description = "";
   try { if (pr.number !== null) description = await fetchPrBody(project.path, pr.number); }
   catch { description = readArtifact(pr.body_ref); }
 
-
-  /** One atomic claim of the PR's busy slot: guards, feedback, prompt, and either a
-   * requeued row (when `reuse` allows it) or a new one. */
-  const claim = (reuse: boolean) => getDb().transaction(() => {
+  const first = getDb().transaction(() => {
     const current = getSessionPr(pr.id);
     if (current?.state === "merged" || current?.state === "closed") {
       throw new Error(`PR #${current.number} is ${current.state}; nothing to fix.`);
     }
     if (prFixBusy(pr.id)) throw new Error("A PR fix is already running or awaiting post-fix.");
-    if (!feedbackRecorded) {
-      for (const item of opts.fresh ?? []) {
-        insertPrFeedback({
-          sessionPrId: pr.id,
-          sourceId: item.sourceId,
-          sourceKind: item.kind,
-          author: item.author,
-          authorIsBot: item.isBot,
-          url: item.url,
-          path: item.path ?? null,
-          line: item.line ?? null,
-          inReplyTo: item.inReplyTo ?? null,
-          bodyRef: writePrFeedbackArtifact(session.id, pr.id, item.sourceId, "body", item.body),
-        });
-      }
-      feedbackRecorded = true;
+    for (const item of opts.fresh ?? []) {
+      insertPrFeedback({
+        sessionPrId: pr.id,
+        sourceId: item.sourceId,
+        sourceKind: item.kind,
+        author: item.author,
+        authorIsBot: item.isBot,
+        url: item.url,
+        path: item.path ?? null,
+        line: item.line ?? null,
+        inReplyTo: item.inReplyTo ?? null,
+        bodyRef: writePrFeedbackArtifact(session.id, pr.id, item.sourceId, "body", item.body),
+      });
     }
     const reopened = reopenBaselinedPrFeedback(pr.id, opts.origin === "supervisor" ? opts.reopen ?? [] : []);
     const rows = listUnassignedPrFeedback(pr.id).filter(r => opts.origin === "dependency" ? r.source_kind === "dependency_release" : r.source_kind !== "dependency_release");
@@ -801,16 +795,17 @@ export async function spawnPrFixAgent(
       guidance: opts.guidance,
       description: description || undefined,
     });
-    const candidate = reuse ? prFixReuseCandidate(pr, model, config, forceFresh) : null;
-    let reused: { snapshot: PrFixReuseSnapshot; runId: string } | null = null;
+    const latest = listPrFixAgents(pr.id).at(-1);
+    let requeued: { snapshot: PrFixReuseSnapshot; prior: AgentRow; runId: string } | null = null;
     let agentId: string;
-    if (candidate?.agent) {
-      const id = candidate.agent.id;
-      const ref = writeContinuationPrompt(session.id, id, uuid(), prompt);
-      const snapshot = claimPrFixAgentForReuse(id, { continuationPromptRef: ref, model: model.key, origin: opts.origin });
+    if (latest) {
+      const ref = writeContinuationPrompt(session.id, latest.id, uuid(), prompt);
+      const snapshot = claimPrFixAgentForReuse(latest.id,
+        { continuationPromptRef: ref, model: model.key, runtime: model.runtime, origin: opts.origin });
       if (!snapshot) throw new Error("A PR fix is already running or awaiting post-fix.");
-      reused = { snapshot, runId: insertPrFixRun(id, pr.id, opts.origin).id };
-      agentId = id;
+      const runId = insertPrFixRun(latest.id, pr.id, opts.origin, undefined, { runtime: model.runtime, model: model.key }).id;
+      requeued = { snapshot, prior: latest, runId };
+      agentId = latest.id;
     } else {
       agentId = prepareAgent({
         session,
@@ -829,74 +824,90 @@ export async function spawnPrFixAgent(
     // The launcher owns this pending row during the bounded fetch. Watchers use
     // this pid to distinguish preparation from a dead detached runner.
     setAgentPid(agentId, process.pid);
-    return { agentId, rows, reopened, reused, notReused: candidate && !candidate.agent ? candidate.reason : undefined };
+    return { agentId, rows, reopened, requeued };
   }).immediate();
 
+  const agentId = first.agentId;
   const launch = () => {
     let preflight;
     try { preflight = computePreflight(config, model); } catch { /* runner reports the failure */ }
-    spawnAgentRunner(session.id, first.agentId, { preflight });
+    spawnAgentRunner(session.id, agentId, { preflight });
   };
+  const counts = { items: first.rows.length, reopenedExisting: first.reopened.length };
+  const update = (sql: string, ...args: (string | null)[]) =>
+    getDb().prepare(`UPDATE agents SET ${sql} WHERE id = ?`).run(...args, agentId);
 
-  // 1. Try to requeue the PR's latest fix row.
-  let first = claim(true);
-  let reuseFallbackReason = first.notReused;
-  let known: { agentId: string; reason: string } | undefined;
-  if (first.reused) {
-    const { snapshot, runId } = first.reused;
-    const rollback = () => getDb().transaction(() => {
+  if (!first.requeued) {
+    try {
+      const decision = await prContinuationDecision(pr, model, config, forceFresh);
+      if (decision.head) {
+        update(`continues_agent_id = ?, worktree_path = ?, branch = ?, resume_ref = ?, diff_base = ?`,
+          decision.head.id, decision.head.worktree_path, decision.head.branch, decision.head.resume_ref, decision.base);
+        const run = latestPrFixRun(agentId);
+        if (run) setPrFixRunLineage(run.id, "continued");
+      }
+      launch();
+      return {
+        agent: getAgent(agentId)!, ...counts, requeued: false, continued: decision.head?.id ?? null,
+        lineage: decision.head ? "continued" : "fresh",
+        ...(decision.head ? {} : { fallbackReason: decision.reason }),
+        reuseFallbackReason: "no previous fix agent",
+      };
+    } catch (err) {
+      getDb().transaction(() => {
+        unassignPrFeedback(first.rows.map(r => r.id), agentId);
+        rebaselinePrFeedback(first.reopened);
+      }).immediate();
+      setAgentError(agentId, (err as Error).message);
+      setAgentStatus(agentId, "failed");
+      throw err;
+    }
+  }
+
+  const { snapshot, prior, runId } = first.requeued;
+  try {
+    let reuseFallbackReason = prFixReuseIneligibility(prior, pr, model, config, forceFresh);
+    let known: { agentId: string; reason: string } | undefined;
+    if (!reuseFallbackReason) {
+      let ff: { base: string } | { reason: string };
+      try { ff = await fastForwardPrWorktree(prior.worktree_path!, pr.head_branch!); }
+      catch (err) { ff = { reason: (err as Error).message }; }
+      if ("base" in ff) {
+        // This run's diff (and post-fix's "anything new?") starts at the PR head.
+        update(`diff_base = ?`, ff.base);
+        setPrFixRunLineage(runId, "reused");
+        launch();
+        return { agent: getAgent(agentId)!, ...counts, requeued: true, continued: agentId, lineage: "reused" };
+      }
+      reuseFallbackReason = ff.reason;
+      known = { agentId, reason: ff.reason };
+    }
+    const decision = await prContinuationDecision(pr, model, config, forceFresh, known, prior);
+    if (decision.head) {
+      update(`continues_agent_id = ?, worktree_path = ?, branch = ?, resume_ref = ?, diff_base = ?, continuation_started_at = NULL`,
+        decision.head.id, decision.head.worktree_path, decision.head.branch, decision.head.resume_ref, decision.base);
+    } else {
+      if (!pr.head_branch) throw new Error(`PR #${pr.number ?? "?"} has no head branch to fix`);
+      const reset = await resetPrWorktree(project.path, session.id, agentId, pr.head_branch, runId);
+      if ("reason" in reset) throw new Error(`Preparing a fresh worktree for ${agentId} failed: ${reset.reason}`);
+      update(`resume_ref = NULL, continues_agent_id = NULL, continuation_started_at = NULL, worktree_path = ?, branch = ?, diff_base = ?`,
+        reset.path, reset.branch, reset.base);
+    }
+    const lineage: PrFixLineage = decision.head ? "continued" : "fresh";
+    setPrFixRunLineage(runId, lineage);
+    launch();
+    return {
+      agent: getAgent(agentId)!, ...counts, requeued: true, continued: decision.head?.id ?? null, lineage,
+      ...(decision.head ? {} : { fallbackReason: decision.reason }),
+      reuseFallbackReason: reuseFallbackReason ?? undefined,
+    };
+  } catch (err) {
+    getDb().transaction(() => {
       restorePrFixAgent(snapshot);
       unassignPrFeedback(first.rows.map((r) => r.id), snapshot.id);
       rebaselinePrFeedback(first.reopened);
       deletePrFixRun(runId);
     }).immediate();
-    const row = getAgent(snapshot.id)!;
-    let ff: { base: string } | { reason: string };
-    try {
-      ff = await fastForwardPrWorktree(row.worktree_path!, pr.head_branch!);
-    } catch (err) {
-      ff = { reason: (err as Error).message };
-    }
-    if ("base" in ff) {
-      try {
-        // This run's diff (and post-fix's "anything new?") starts at the PR head.
-        getDb().prepare(`UPDATE agents SET diff_base = ? WHERE id = ?`).run(ff.base, snapshot.id);
-        launch();
-      } catch (err) {
-        rollback();
-        throw err;
-      }
-      return { agent: getAgent(snapshot.id)!, items: first.rows.length, continued: snapshot.id, lineage: "reused", reopenedExisting: first.reopened.length };
-    }
-    rollback();
-    reuseFallbackReason = ff.reason;
-    known = { agentId: snapshot.id, reason: ff.reason };
-    // 2. Reuse fell through: claim a new row (re-checking busy/state atomically).
-    first = claim(false);
-  }
-
-  // A new row: continue the lineage head's conversation or start fresh.
-  const agentId = first.agentId;
-  try {
-    const decision = await prContinuationDecision(pr, model, config, forceFresh, known);
-    if (decision.head) {
-      getDb().prepare(`UPDATE agents SET continues_agent_id = ?, worktree_path = ?, branch = ?, resume_ref = ?, diff_base = ? WHERE id = ?`)
-        .run(decision.head.id, decision.head.worktree_path, decision.head.branch, decision.head.resume_ref, decision.base, agentId);
-    }
-    launch();
-    return {
-      agent: getAgent(agentId)!, items: first.rows.length, reopenedExisting: first.reopened.length, continued: decision.head?.id ?? null,
-      lineage: decision.head ? "continued" : "fresh",
-      ...(decision.head ? {} : { fallbackReason: decision.reason }),
-      ...(reuseFallbackReason ? { reuseFallbackReason } : {}),
-    };
-  } catch (err) {
-    getDb().transaction(() => {
-      unassignPrFeedback(first.rows.map(r => r.id), agentId);
-      rebaselinePrFeedback(first.reopened);
-    }).immediate();
-    setAgentError(agentId, (err as Error).message);
-    setAgentStatus(agentId, "failed");
     throw err;
   }
 }
@@ -950,7 +961,7 @@ export async function postFix(
   log: Log,
 ): Promise<void> {
   const tag = `PR #${pr.number ?? "?"} fix ${agent.id}`;
-  // A reused fix row keeps its earlier runs' items, already handled (and replied
+  // A requeued fix record keeps its earlier runs' items, already handled (and replied
   // to); only the unhandled ones belong to the run being post-fixed.
   const items = listAgentPrFeedback(agent.id).filter((f) => !f.handled_at);
 

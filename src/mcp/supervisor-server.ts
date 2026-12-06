@@ -800,10 +800,11 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       description:
         "Update an existing session PR (opened by this session or adopted with link_pr): use this for any change to an open PR, including follow-ups the " +
         "human asked for (put them in `prompt`), a conflict that persists, or a failed fix run (pass `model` " +
-        "to choose another model). Reuses the PR's existing fix agent when its last run succeeded and is still " +
-        "resumable (same agent id, lineage: \"reused\"); otherwise starts a new fix agent that continues the " +
-        "eligible PR lineage (\"continued\") or starts fresh (\"fresh\", with fallbackReason). " +
-        "fresh: true forces a new agent and conversation. The PR watcher pushes " +
+        "to choose another model, even on another runtime). Each PR has one fix agent: every run after the first requeues it " +
+        "(same agent id) however its last run ended. Its conversation is its own when the last run succeeded and is still " +
+        "resumable (lineage: \"reused\"), else a fork of the eligible PR lineage (\"continued\"), else a new one " +
+        "(\"fresh\", with fallbackReason) on its own worktree reset to the PR head. " +
+        "fresh: true forces a new conversation. The PR watcher pushes " +
         "its commits non-force onto the same PR branch, refreshes an out-of-date description and replies to review feedback when it finishes. " +
         "Do not use spawn_agent + open_pr to change an existing PR: that creates a second PR. The agent " +
         "automatically gets a merge step if GitHub reports a conflict and any pending review feedback or failing CI checks. " +
@@ -812,7 +813,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "Existing comments are included automatically; name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. Returns immediately with the agent id.",
       inputSchema: {
         skipExisting: z.boolean().optional().describe("Leave comments from before the link out of this run; use for a change unrelated to them"),
-        fresh: z.boolean().optional().describe("Force a new conversation instead of continuing the eligible PR lineage"),
+        fresh: z.boolean().optional().describe("Force a new conversation on the PR's fix agent instead of reusing or continuing the PR lineage"),
         pr: z
           .union([z.number().int(), z.string()])
           .describe("The session PR to fix: its number (18 or \"#18\") or its URL — see check_prs"),
@@ -915,6 +916,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         reopenedExisting: spawned.reopenedExisting,
         referencedContext: context.length,
         lineage: spawned.lineage,
+        requeued: spawned.requeued,
         lineageNote: prFixLineageLabel(spawned),
         continued: spawned.continued,
         fallbackReason: spawned.fallbackReason,
@@ -1017,7 +1019,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
               postFixed: Boolean(a.post_fixed_at),
               outcome: a.fix_outcome,
               pushedSha: a.fix_pushed_sha,
-              // A fix agent is reused across runs; its per-run history, newest last.
+              // A PR's fix agent is requeued for every run; its per-run history, newest last.
               runs: (() => {
                 const runs = listPrFixRuns(a.id);
                 return {
@@ -1025,6 +1027,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
                   recent: runs.slice(-5).map((r) => ({
                     origin: r.origin, startedAt: r.created_at, finishedAt: r.finished_at,
                     outcome: r.outcome, pushedSha: r.pushed_sha,
+                    runtime: r.runtime, model: r.model, lineage: r.lineage, error: r.error,
                   })),
                 };
               })(),

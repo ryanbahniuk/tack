@@ -204,7 +204,8 @@ export async function* runAgent(
     // Claude and grok adopt a pre-assigned UUID; codex ignores it and reports its own.
     sessionRef: resume ? agent.resume_ref! : uuid(),
     resume,
-    fork: continuation && !agent.continuation_started_at,
+    // A fresh pr_fix run carries a continuation prompt but no conversation to fork.
+    fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
     contextFile,
     mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args }],
     logPath,
@@ -276,8 +277,10 @@ export async function* runAgent(
  * `pr_fix` agent forks off its PR's current remote head (looked up via
  * `session_pr_id`), so its commits land on top of what reviewers see and can be
  * pushed onto the PR branch as a fast-forward. Both reuse an existing worktree on
- * resume/retry, and a continuation (a lineage fork or a requeued row, including a
- * reused `pr_fix` row) always runs in the conversation's own worktree.
+ * resume/retry, and a continuation (a lineage fork or a requeued row) always runs in
+ * its recorded worktree. A requeued `pr_fix` record's worktree is chosen per run by
+ * `spawnPrFixAgent`: the conversation's own (reused), the lineage head's (continued)
+ * or its own reset to the PR head (fresh), each with that run's `diff_base`.
  */
 function agentWorktree(agent: AgentRow, repoPath: string, project: string, config: TackConfig, onPhase: (label: string) => void): Worktree {
   // Never replace a disappeared lineage cwd with a cold checkout: the runtime
@@ -294,7 +297,7 @@ function agentWorktree(agent: AgentRow, repoPath: string, project: string, confi
   if (agent.continuation_prompt_ref && agent.worktree_path && agent.branch) {
     onPhase("reusing worktree");
     const existing = existingWorktree(repoPath, agent.worktree_path, agent.branch);
-    // A requeued pr_fix row gets a fresh `diff_base` (the fast-forwarded PR head) per
+    // A requeued pr_fix record gets a new `diff_base` (the PR head it starts from) per
     // run, so its diff is only that run's work; workers keep their cumulative base.
     return agent.kind === "pr_fix" && agent.diff_base ? { ...existing, base: agent.diff_base } : existing;
   }

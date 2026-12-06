@@ -745,3 +745,67 @@ export function ensureReviewWorktree(repo: string, sessionId: string, agentId: s
   reviewedBranch: string, diffBase: string): Worktree {
   return reuseWorktree(repo, sessionId, agentId) ?? createReviewWorktree(repo, sessionId, agentId, reviewedBranch, diffBase);
 }
+
+/** Where a fresh pr_fix run saves a worktree's prior state before resetting it. */
+export function prFixBackupRef(agentId: string, tag: string): string {
+  return `refs/tack/backup/${agentId}/${tag}`;
+}
+
+/**
+ * Points a `pr_fix` record's OWN worktree (`<root>/<agentId>` on
+ * `tack/<session>/<agentId>`) at the PR's current remote head for a fresh run,
+ * creating it when missing. Prior state is saved under `prFixBackupRef` first (HEAD,
+ * plus `-wip` for uncommitted and untracked changes) so a reset never loses work.
+ * Only ever touches the path derived from `agentId`, so another agent's worktree
+ * (a lineage head's) is never reset.
+ */
+export async function resetPrWorktree(repo: string, sessionId: string, agentId: string, headBranch: string, backupTag: string):
+  Promise<{ path: string; branch: string; base: string } | { reason: string }> {
+  const path = join(sessionWorktreesRoot(sessionId), agentId);
+  const branch = `tack/${sessionId}/${agentId}`;
+  const remote = `refs/remotes/origin/${headBranch}`;
+  const fail = (step: string, r: { err: string; out: string }) => ({ reason: `${step} failed: ${(r.err || r.out).trim()}` });
+  const fetch = await gitAsync(["fetch", "origin", `+refs/heads/${headBranch}:${remote}`], repo,
+    { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  if (fetch.code !== 0 || fetch.timedOut) return { reason: "remote head fetch failed" };
+  const head = await gitAsync(["rev-parse", "--verify", `${remote}^{commit}`], repo);
+  if (head.code !== 0) return fail("resolve remote head", head);
+  const base = head.out;
+  const backup = prFixBackupRef(agentId, backupTag);
+
+  if (existsSync(path)) {
+    const current = await gitAsync(["rev-parse", "--verify", "HEAD"], path);
+    if (current.code !== 0) return fail("read worktree HEAD", current);
+    const saved = await gitAsync(["update-ref", backup, current.out], path);
+    if (saved.code !== 0) return fail("backup HEAD", saved);
+    const status = await gitAsync(["status", "--porcelain"], path);
+    if (status.code !== 0) return fail("status", status);
+    if (status.out) {
+      const added = await gitAsync(["add", "-A"], path);
+      if (added.code !== 0) return fail("stage wip", added);
+      const stash = await gitAsync(["stash", "create"], path);
+      if (stash.code !== 0 || !stash.out) return fail("stash create", stash);
+      const wip = await gitAsync(["update-ref", `${backup}-wip`, stash.out], path);
+      if (wip.code !== 0) return fail("backup wip", wip);
+    }
+    const checkout = await gitAsync(["checkout", "--force", "--no-track", "-B", branch, base], path);
+    if (checkout.code !== 0) return fail("reset", checkout);
+    const reset = await gitAsync(["reset", "--hard", base], path);
+    if (reset.code !== 0) return fail("reset", reset);
+    const clean = await gitAsync(["clean", "-fd"], path);
+    if (clean.code !== 0) return fail("clean", clean);
+  } else {
+    mkdirSync(sessionWorktreesRoot(sessionId), { recursive: true });
+    await gitAsync(["worktree", "prune"], repo);
+    const existing = await gitAsync(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], repo);
+    if (existing.code === 0 && existing.out) {
+      const saved = await gitAsync(["update-ref", backup, existing.out], repo);
+      if (saved.code !== 0) return fail("backup branch", saved);
+    }
+    const add = await gitAsync(["worktree", "add", "--no-track", "-B", branch, path, base], repo);
+    if (add.code !== 0) return fail("worktree add", add);
+  }
+  const pinned = await gitAsync(["update-ref", baseRef(branch), base], repo);
+  if (pinned.code !== 0) return fail("pin base", pinned);
+  return { path, branch, base };
+}
