@@ -21,6 +21,7 @@ const READ_ONLY_TOOLS = [
   "read_agent_output",
   "check_conflicts",
   "list_amendments",
+  "list_documents",
 ];
 
 async function listSupervisorTools() {

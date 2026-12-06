@@ -117,6 +117,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     agentReuse: parsed.agentReuse,
     autoOpenPrs: parsed.autoOpenPrs,
     autoLinkPrs: parsed.autoLinkPrs,
+    autoLinkDocuments: parsed.autoLinkDocuments,
     draftPrs: parsed.draftPrs,
     jira: parsed.jira,
   };

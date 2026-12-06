@@ -41,6 +41,7 @@ import {
   listAgents,
   listPendingAmendments,
   listSessionJiraTickets,
+  listSessionDocuments,
   listSessionPrs,
   listSessions,
   listSharedContext,
@@ -72,6 +73,8 @@ import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, r
 import { resolveShellTarget, runWorkspaceShell, shellExitNotice, workspaceLabel } from "../src/session/shell";
 import { isApprovePrompt } from "../src/supervisor/approve-prompt";
 import { PERMISSION_REASON, clearPermissionPrompt, markPermissionPrompt } from "../src/supervisor/permission-prompt";
+import { checkDocumentInput, documentLabel, documentLocation, linkSessionDocument, promptDocumentsNote, runSessionDocs } from "../src/session/documents";
+import { repeatedStringArg } from "../src/cli/args";
 import { AUTO_LINK_BUDGET_MS, autoLinkNote, autoLinkPromptPrs, autoLinkablePrompt, extractPrUrls } from "../src/session/auto-link-prs";
 import { summarizeProject } from "../src/projects/summarize";
 import {
@@ -1108,9 +1111,11 @@ const sessionCreate = defineCommand({
     "tack-bug-from-env": { type: "boolean", description: "Report a Tack bug from TACK_ATTACHED_SESSION (interactive even with -b)" },
     message: { type: "string", alias: "m", description: "Seed the first message inline (foreground) or the problem to solve (--background)" },
     background: { type: "boolean", alias: "b", description: "Run the supervisor headless & detached instead of interactively; watch it with `tack dashboard`" },
+    doc: { type: "string", description: "Link a document (URL or local file path) before the supervisor starts (repeatable)" },
   },
-  async run({ args }) {
+  async run({ args, rawArgs }) {
     await recoverAttachedSourceCost();
+    const docs = repeatedStringArg(rawArgs, "doc");
     const bugSourceId = args["tack-bug-from"] ?? (args["tack-bug-from-env"] ? process.env.TACK_ATTACHED_SESSION : undefined);
     if (args["tack-bug-from-env"] && !bugSourceId) throw new Error("TACK_ATTACHED_SESSION is not set");
     if (bugSourceId !== undefined) requireSession(String(bugSourceId));
@@ -1123,9 +1128,10 @@ const sessionCreate = defineCommand({
     // supervisor — no editor round-trip, real scrollback. `--background` runs the
     // headless autonomous runner, which needs a seed prompt up front (via `-m` or
     // the editor). Continuing an existing session lives in `tack session resume`.
-    if (background) return runBackground({ message });
+    if (background) return runBackground({ message, docs });
 
     const config = await ensureCwdProject(await loadConfig());
+    if (!checkCreateDocs(docs, config)) return process.exit(1);
     // A seed is optional interactively: `-m` sends the first message, otherwise you
     // land in an idle TUI and type it yourself.
     let prompt = message ?? "";
@@ -1147,6 +1153,7 @@ const sessionCreate = defineCommand({
     const model = resolveModel(config, session.supervisor_model!);
     if (bugSource) writeTackBugReport(session.id, bugSource);
     console.log(`${pc.dim("supervisor")} ${pc.bold(session.id)} ${pc.dim(`· ${model.key} (${model.runtime}:${model.id})`)}`);
+    linkCreateDocs(session.id, docs, config);
     // Title from the seed now — before superviseInteractive blocks on the TUI. With
     // no seed, the prompt-submit hook titles it from the first human ask.
     if (prompt) {
@@ -1304,7 +1311,25 @@ function reportInteractiveOutcome(id: string, detached: boolean, config: TackCon
  * has no human in the loop, so it needs a seed prompt up front — from `-m` or the
  * editor. It spawns the runner and hands the terminal straight back.
  */
-async function runBackground(opts: { resumeId?: string; message?: string }): Promise<void> {
+/** Validates `create --doc` inputs before a session exists, so a typo doesn't leave an orphan session. */
+function checkCreateDocs(docs: readonly string[], config: Awaited<ReturnType<typeof loadConfig>>): boolean {
+  let ok = true;
+  for (const doc of docs) {
+    try { checkDocumentInput(doc, config); } catch (err) { console.error(pc.red(`--doc ${doc}: ${(err as Error).message}`)); ok = false; }
+  }
+  return ok;
+}
+
+function linkCreateDocs(sessionId: string, docs: readonly string[], config: Awaited<ReturnType<typeof loadConfig>>): void {
+  for (const doc of docs) {
+    try {
+      const { document } = linkSessionDocument({ sessionId, input: doc, addedBy: "human", config });
+      console.log(`${pc.dim("document")} ${documentLabel(document)} ${pc.dim(documentLocation(document))}`);
+    } catch (err) { console.error(pc.red(`--doc ${doc}: ${(err as Error).message}`)); }
+  }
+}
+
+async function runBackground(opts: { resumeId?: string; message?: string; docs?: readonly string[] }): Promise<void> {
   const { resumeId, message } = opts;
   let problem: string;
   if (message !== undefined) {
@@ -1328,6 +1353,7 @@ async function runBackground(opts: { resumeId?: string; message?: string }): Pro
   }
 
   const config = await ensureCwdProject(await loadConfig());
+  if (!checkCreateDocs(opts.docs ?? [], config)) return process.exit(1);
   if (resumeId) {
     const existing = getSession(resumeId);
     if (!existing) {
@@ -1347,6 +1373,7 @@ async function runBackground(opts: { resumeId?: string; message?: string }): Pro
   const session = createSupervisorSession(problem, config);
   const model = resolveModel(config, session.supervisor_model!);
   console.log(`${pc.dim("supervisor")} ${pc.dim(`· ${model.key} (${model.runtime}:${model.id})`)}`);
+  linkCreateDocs(session.id, opts.docs ?? [], config);
   // Headless: no human to approve the plan, so open the gate up front.
   approveSessionPlan(session.id);
   writeSupervisorPrompt(session.id, problem);
@@ -1397,7 +1424,7 @@ function ticketStatusLabel(status: string | null, category: string | null): stri
 const sessionShow = defineCommand({
   meta: {
     name: "show",
-    description: "Show one session's agents, PRs, JIRA tickets, and cost (a scriptable, non-interactive view)",
+    description: "Show one session's agents, PRs, JIRA tickets, documents, and cost (a scriptable, non-interactive view)",
   },
   args: { session: { type: "positional", description: "Session id" } },
   async run({ args }) {
@@ -1456,6 +1483,11 @@ const sessionShow = defineCommand({
       if (t.url) parts.push(pc.dim(t.url));
       console.log(`  ${parts.join("  ")}`);
     }
+
+    const documents = listSessionDocuments(id);
+    console.log(pc.bold(`\nDocuments (${documents.length})`));
+    if (documents.length === 0) console.log(pc.dim("  none linked"));
+    for (const d of documents) console.log(`  ${pc.cyan(d.id)}  ${d.kind.padEnd(10)} ${documentLabel(d)}  ${pc.dim(documentLocation(d))}`);
 
     const pending = listPendingAmendments(id);
     if (pending.length > 0) {
@@ -1549,6 +1581,27 @@ const sessionReadme = defineCommand({
       if (result.warning) console.log(pc.yellow(`  ! ${result.warning}`));
       if (args.open) execFileSync(process.platform === "darwin" ? "open" : "xdg-open", [result.url ?? result.file]);
     } catch (err) { spin.fail("failed"); console.error(pc.red((err as Error).message)); process.exit(1); }
+  },
+});
+
+const sessionDocs = defineCommand({
+  meta: { name: "docs", description: "List, link (--add, repeatable) or unlink (--remove) a session's documents" },
+  args: {
+    session: { type: "positional", required: true, description: "Session id" },
+    add: { type: "string", description: "Link a document: a URL or a local file path (repeatable)" },
+    remove: { type: "string", description: "Unlink a document by id or source (repeatable)" },
+  },
+  async run({ args, rawArgs }) {
+    const id = String(args.session);
+    requireSession(id);
+    const add = repeatedStringArg(rawArgs, "add");
+    const remove = repeatedStringArg(rawArgs, "remove");
+    let config: Awaited<ReturnType<typeof loadConfig>> | undefined;
+    if (add.length) try { config = await loadConfig(); } catch { /* classification falls back to built-in hosts */ }
+    const result = runSessionDocs({ sessionId: id, add, remove, config });
+    for (const line of result.lines) console.log(`  ${line}`);
+    for (const error of result.errors) console.error(pc.red(error));
+    if (result.errors.length) process.exitCode = 1;
   },
 });
 
@@ -1830,7 +1883,7 @@ const session = defineCommand({
     alias: "sessions",
     description: "Create sessions and manage them (resume, restart, show, boot, unboot, boot-status, open-app, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
   },
-  subCommands: { boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
+  subCommands: { boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, docs: sessionDocs, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
   default: "list",
 });
 
@@ -2054,6 +2107,13 @@ if (hidden === "__mcp") {
           if (note) context.push(note);
         }
       } catch { /* best-effort; the supervisor can still call link_pr */ }
+    }
+    if (sessionId && prompt !== null && getSession(sessionId)) {
+      const scan = autoLinkablePrompt(prompt) && /https?:\/\//i.test(prompt);
+      let config: Awaited<ReturnType<typeof loadConfig>> | null = null;
+      if (scan) try { config = await loadConfig(); } catch { /* auto-linking needs config; announcing doesn't */ }
+      const note = promptDocumentsNote({ sessionId, config: config ?? { autoLinkDocuments: false }, prompt: config ? prompt : null });
+      if (note) context.push(note);
     }
   } catch {
     // Approval and titling are best-effort; never block the human's prompt.

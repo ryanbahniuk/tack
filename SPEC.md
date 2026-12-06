@@ -289,6 +289,7 @@ only; all large text lives on the filesystem, referenced by path.**
   artifacts/<sessionId>/<agentId>/{prompt,output,diff}.…   # DB *_ref targets
   artifacts/<sessionId>/shared-context/vN.md
   supervisor/<sessionId>/         # supervisor scratch cwd
+  documents/<sessionId>/<docId>/<file>  # local files linked as session documents (copies)
   logs/<sessionId>/…              # normalized per-agent / supervisor logs
   runtimes/<kind>/<version>/      # Tack-managed pinned runtime installs
 ```
@@ -331,6 +332,10 @@ pr_feedback(id, session_pr_id→session_prs, source_id,
 session_jira_tickets(id, session_id→sessions, agent_id, key, url, title, status,
                      status_category[new|indeterminate|done], created_at,
                      updated_at, UNIQUE(session_id, key))
+
+session_documents(id, session_id→sessions, kind[confluence|google|url|file], source,
+                  title, mime, size_bytes, local_ref, added_by[human|supervisor],
+                  announced_at, created_at, updated_at, UNIQUE(session_id, source))
 ```
 
 `operational_runs(id, kind[title|inbox_summary|project_summary|jira_check|readme|publish|ops],
@@ -605,6 +610,7 @@ export default ({
   prWatch: { enabled: true, intervalSeconds: 300, autoReady: true, autoPush: true, reply: true, fixCi: true, allowAuthors: { bots: ["cursor", "coderabbitai", "copilot-pull-request-reviewer", "copilot"], humans: [] }, maxFixRunsPerDay: 5 },
   autoOpenPrs: true,
   autoLinkPrs: true,
+  autoLinkDocuments: true,
   draftPrs: true,
   jira: { mcpServer: "Atlassian", siteUrl: "https://chime.atlassian.net", cloudId? },
 });
@@ -745,6 +751,21 @@ refresh tick. Projects marked `frontend: true` must specify `boot.url` or a URL 
   prompt before launch and append the note. The supervisor calls `link_pr` only for
   URLs that weren't auto-linked. Project matching parses each project's `origin`
   remote locally before falling back to `gh repo view`.
+- **Documents** — session context in `session_documents`, linked through
+  `src/session/documents.ts` (the single entry point): `tack session create --doc`,
+  `tack session docs <session> --add/--remove`, dashboard `S` → `L` (`a` add, `o` open,
+  `x` remove), the supervisor's `link_document` / `unlink_document` / `list_documents`,
+  and, with `autoLinkDocuments` (default `true`), Confluence and Google URLs in the
+  human's messages (never PR URLs). Remote links are references only: no fetch, no
+  cache. Local files (pdf, images, md/txt/csv/json, ≤ 25 MB, symlinks resolved) are
+  copied to `documents/<sessionId>/<docId>/<basename>`; unlinking deletes the copy and
+  session delete removes the directory. Each human prompt (the `__approve-prompt` hook,
+  or `promptWithAutoLinks` for headless/hookless runs) appends a note listing documents
+  with no `announced_at` and stamps them. The supervisor gets the documents directory in
+  its read grants, reads stored files directly, and fetches remote ones live with its own
+  MCP servers or WebFetch; it carries what matters into the shared contract and spawn
+  prompts. Agents get no document access. The dashboard shows a `📄 N docs` rollup and a
+  `DOC` line per document under the selected session (list and board layouts).
 - **JIRA tickets** — linked by the supervisor (`link_jira_ticket`/`unlink_jira_ticket`),
   stored in `session_jira_tickets`, and shown under the session's PRs (collapsed
   roll-up + per-ticket rows colored by status category) in `tack dashboard` and in
@@ -859,7 +880,7 @@ from. `supervisorMcpServers`, `runtimes`, `readAllowlist`, `agentSandbox` and pr
 changes include a shell-command warning in the confirmation. Replacing a project
 keeps its `boot` and `agentSandbox` when omitted. A write changes the config hash, so every live session is
 marked stale; this is not restamped. Launch-time settings (`autoOpenPrs`,
-`autoLinkPrs`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.
+`autoLinkPrs`, `autoLinkDocuments`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.
 Dashboard `C` opens config in `$VISUAL` / `$EDITOR` (fallback `vim`, else `vi`) in every layout,
 even with no sessions. Unchanged config shows a notice; invalid edits retain the
 previous config without refreshing sessions. Valid changes reload dashboard config

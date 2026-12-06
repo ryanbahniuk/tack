@@ -59,4 +59,9 @@ export function supervisorArtifactsDir(sessionId: string): string {
   return join(supervisorCwd(sessionId), "artifacts");
 }
 
+/** Local files linked to a session as documents, copied in as `<docId>/<basename>`. */
+export function sessionDocumentsDir(sessionId: string): string {
+  return join(TACK_HOME, "documents", sessionId);
+}
+
 export function opsDir(): string { return join(TACK_HOME, "ops"); }

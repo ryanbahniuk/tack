@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LOGS_DIR, supervisorCwd, supervisorArtifactsDir } from "../paths";
+import { LOGS_DIR, sessionDocumentsDir, supervisorCwd, supervisorArtifactsDir } from "../paths";
 import type { TackConfig } from "../config/schema";
 import type { RunOptions } from "../runtimes/types";
 import { modelForRole, resolveModel } from "../config/load";
@@ -151,9 +151,7 @@ async function* runSupervisor(opts: {
   // `sync_projects` tool with each project's fresh default branch) — never the
   // user's own checkouts, which may be stale or on an unrelated branch. The root is
   // created up front so the grant is valid before the first sync.
-  const snapshots = sessionSnapshotsRoot(session.id);
-  mkdirSync(snapshots, { recursive: true });
-  const addDirs = [snapshots, ...config.readAllowlist];
+  const addDirs = supervisorAddDirs(session.id, config);
   // Fresh claude (and grok) runs pre-assign a session id to adopt; resumed runs
   // pass the stored one back through. Codex can't pre-assign, so a fresh run has none.
   const sessionRef = resume ? opts.sessionRef : model.runtime !== "codex" ? uuid() : undefined;
@@ -195,6 +193,15 @@ async function* runSupervisor(opts: {
   }
 
   return getSession(session.id)!;
+}
+
+/** Session snapshots and stored documents, created up front so the read grants are valid before first use. */
+export function supervisorAddDirs(sessionId: string, config: Pick<TackConfig, "readAllowlist">): string[] {
+  const snapshots = sessionSnapshotsRoot(sessionId);
+  const documents = sessionDocumentsDir(sessionId);
+  mkdirSync(snapshots, { recursive: true });
+  mkdirSync(documents, { recursive: true });
+  return [snapshots, documents, ...config.readAllowlist];
 }
 
 /** Arguments for the silent hook that marks a presented plan as awaiting input. */
@@ -286,9 +293,7 @@ export async function superviseInteractive(opts: {
   // Read access is limited to this session's snapshot worktrees (fresh default-branch
   // checkouts made by `sync_projects`), not the user's possibly-stale checkouts; see
   // `runSupervisor`.
-  const snapshots = sessionSnapshotsRoot(session.id);
-  mkdirSync(snapshots, { recursive: true });
-  const addDirs = [snapshots, ...config.readAllowlist];
+  const addDirs = supervisorAddDirs(session.id, config);
   // Fresh claude runs pre-assign a session id so the resume handle + transcript
   // path are known before launch; resumed runs pass the stored one back. Codex
   // can't pre-assign, so a fresh run has none (its id is recovered afterwards).
@@ -305,7 +310,7 @@ export async function superviseInteractive(opts: {
     readOnly: true,
     disallowShell: true,
     addDirs,
-    trustedDirs: [snapshots],
+    trustedDirs: [sessionSnapshotsRoot(session.id)],
     writableDirs: [artifactsDir],
     writeGuard: selfCommand(["__guard-write", artifactsDir]),
     resume,

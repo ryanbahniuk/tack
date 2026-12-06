@@ -332,6 +332,11 @@ export const ConfigSchema = z.object({
    * Local bookkeeping plus read-only `gh`; never writes to GitHub.
    */
   autoLinkPrs: z.boolean().default(true),
+  /**
+   * Link Confluence and Google document URLs found in the human's messages to the
+   * session as documents. References only: nothing is fetched or stored.
+   */
+  autoLinkDocuments: z.boolean().default(true),
   /** Force new PRs to draft; the watcher promotes addressed, green PRs. */
   draftPrs: z.boolean().default(true),
   /** Optional JIRA ticket tracking via one of `supervisorMcpServers` (see `JiraConfigSchema`). */
@@ -363,6 +368,7 @@ export interface TackConfig {
   agentReuse: { enabled: boolean; maxIdleHours: number };
   autoOpenPrs: boolean;
   autoLinkPrs: boolean;
+  autoLinkDocuments: boolean;
   draftPrs: boolean;
   jira?: JiraConfig;
 }

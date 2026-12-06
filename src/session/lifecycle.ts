@@ -1,13 +1,14 @@
 import { unbootSession } from "../boot";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR } from "../paths";
+import { ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR, sessionDocumentsDir } from "../paths";
 import {
   deleteSession as dbDeleteSession,
   getAgent,
   getSession,
   listAgents,
   listSessionJiraTickets,
+  listSessionDocuments,
   listSessionPrs,
   setSessionPrState,
   type SessionRow,
@@ -146,6 +147,7 @@ export function deleteSession(sessionId: string, config?: TackConfig | null): vo
   for (const dir of [ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR]) {
     rmSync(join(dir, sessionId), { recursive: true, force: true });
   }
+  rmSync(sessionDocumentsDir(sessionId), { recursive: true, force: true });
 }
 
 /** Without the prompt hook `first_prompt_at` is never stamped, so such runtimes are never eligible. */
@@ -157,7 +159,8 @@ export function isDiscardableEmptySession(session: SessionRow, runtimeSupportsPr
     && !hasStashedPrompt(session.id)
     && listAgents(session.id).length === 0
     && listSessionPrs(session.id).length === 0
-    && listSessionJiraTickets(session.id).length === 0;
+    && listSessionJiraTickets(session.id).length === 0
+    && listSessionDocuments(session.id).length === 0;
 }
 
 function hasStashedPrompt(sessionId: string): boolean {

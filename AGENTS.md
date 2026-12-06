@@ -55,6 +55,7 @@ src/session/review.ts    human-requested persona review startup
 src/session/pr-fix.ts    session and per-PR auto-fix toggles
 src/session/link-pr.ts   link_pr / unlink_pr: adopt an existing GitHub PR (baseline its feedback (fix_pr reopens live comments automatically; sourceId or URL in prompt revisits one, skipExisting skips unrelated comments), latch readiness)
 src/session/auto-link-prs.ts  autoLinkPrs: link PR URLs from the human's messages (prompt hook / before launch)
+src/session/documents.ts session documents: classify/link/unlink (URLs as refs, files copied to documents/<session>/), autoLinkDocuments + announcement note
 src/session/refresh.ts   stale detection, refresh guards + supervisor/watcher restart
 src/session/restart.ts user-initiated process restart + agent revive
 src/process/version.ts   memoized identity of the running Tack source or binary
@@ -179,3 +180,14 @@ refresh of stale processes without reviving agents. Logic lives in
 Release-gated dependencies use `open_pr` with `awaitsRelease` after opening the upstream PR, or `await_release` when the upstream PR opens after the downstream one (it also restarts a timed-out, failed or abandoned link). PR watch waits for a containing GitHub release or tag. If none appears and the upstream merge commit's GitHub CI (check runs plus commit statuses) is settled green, it queues an unversioned bump to the newest published version: right away for repos without version tags, or after 30 minutes for repos that tag. Failed merge-commit CI fails the link. Dependency fixes are uncapped and block draft promotion while they wait. No package registry or configuration setting determines publication; `probeCommitCi` and `scanReleases` (`src/prwatch/dependency.ts`) take an injectable `GhRunner`.
 
 Session READMEs can be linked or unlinked with `tack session readme <id> --link <url>` / `--unlink` or supervisor tools `link_readme` / `unlink_readme`. Regeneration republishes into and overwrites the linked URL when the chosen destination owns it; `--no-publish` keeps the link. `readme.publisher` sets the default destination (`claude-artifact`, `confluence`, `google-doc`, `local`); `--to <kind>` or the dashboard `S` → `D` → `p` picker overrides it for one run, and a plain refresh keeps the destination that owns the current URL. Confluence and Google Docs publishing need the claude runtime plus the user's Atlassian MCP / Google Drive connector (`claude mcp list` shows server names): the publish run sets `inheritUserMcp` (drops `--strict-mcp-config`) but stays read-only and shell-less, allowing only `Read` and the listed connector tools. Every other run keeps strict MCP isolation. Tests inject runners; never make live publish calls. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
+
+## Session documents
+
+Sessions link documents through `src/session/documents.ts` only (CLI `session create --doc`,
+`session docs`, dashboard `S` → `L`, supervisor `link_document` / `unlink_document` /
+`list_documents`, and `autoLinkDocuments` for Confluence/Google URLs in the human's messages).
+Remote URLs are references only; never add fetching or caching. Local files are copied to
+`<TACK_HOME>/documents/<sessionId>/<docId>/<basename>`, which is in the supervisor's
+`addDirs`. Each human prompt announces documents with no `announced_at` and stamps them. The
+supervisor fetches remote documents live with its own tools and passes what matters to agents
+via the shared contract and spawn prompts; agents get no document context or read paths.

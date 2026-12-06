@@ -139,6 +139,10 @@ export default ({
   // automatically (read-only gh; follow-ups go onto that PR). false = leave it to
   // the supervisor's link_pr.
   autoLinkPrs: true,
+  // Confluence and Google document URLs you paste into a supervisor prompt are
+  // linked to the session as documents (references only; the supervisor fetches
+  // them live). false = leave it to the supervisor's link_document.
+  autoLinkDocuments: true,
   // Force drafts even if open_pr requests ready; PR watch promotes when ready.
   draftPrs: true,
 
