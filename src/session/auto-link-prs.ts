@@ -3,6 +3,7 @@ import { listSessionPrs } from "../db";
 import { parseGithubPrUrl } from "../projects/prs";
 import { isApprovePrompt } from "../supervisor/approve-prompt";
 import { parseSupervisorCommand } from "../supervisor/command-prompt";
+import { promptDocumentsNote } from "./documents";
 import { linkSessionPr } from "./link-pr";
 import { RESTART_MESSAGE } from "./refresh-message";
 
@@ -173,20 +174,24 @@ export function autoLinkNote(outcomes: AutoLinkOutcome[]): string | null {
 /**
  * For runs with no UserPromptSubmit hook (headless/background supervisors and
  * attended non-claude TUIs): auto-links the prompt's PR URLs when `autoLinkPrs` is
- * on and returns the prompt with the note appended, so the supervisor learns what
- * was linked. Returns the prompt unchanged when there's nothing to do. Never throws.
+ * on and its document URLs when `autoLinkDocuments` is on, then returns the prompt
+ * with the notes appended (including newly linked documents the supervisor hasn't
+ * been told about). Returns the prompt unchanged when there's nothing to do. Never throws.
  */
 export async function promptWithAutoLinks(input: {
   sessionId: string;
-  config: Pick<TackConfig, "projects" | "autoLinkPrs">;
+  config: Pick<TackConfig, "projects" | "autoLinkPrs"> & Partial<Pick<TackConfig, "autoLinkDocuments" | "readme">>;
   prompt: string;
   link?: typeof linkSessionPr;
 }): Promise<string> {
+  let out = input.prompt;
+  const linkable = autoLinkablePrompt(input.prompt);
   try {
-    if (!input.config.autoLinkPrs || !autoLinkablePrompt(input.prompt) || !extractPrUrls(input.prompt).length) return input.prompt;
-    const note = autoLinkNote(await autoLinkPromptPrs({ ...input, deadlineMs: Date.now() + AUTO_LINK_BUDGET_MS }));
-    return note ? `${input.prompt}\n\n(${note})` : input.prompt;
-  } catch {
-    return input.prompt;
-  }
+    if (input.config.autoLinkPrs && linkable && extractPrUrls(input.prompt).length) {
+      const note = autoLinkNote(await autoLinkPromptPrs({ ...input, deadlineMs: Date.now() + AUTO_LINK_BUDGET_MS }));
+      if (note) out = `${out}\n\n(${note})`;
+    }
+  } catch { /* best-effort */ }
+  const docs = promptDocumentsNote({ sessionId: input.sessionId, config: input.config, prompt: linkable ? input.prompt : null });
+  return docs ? `${out}\n\n(${docs})` : out;
 }

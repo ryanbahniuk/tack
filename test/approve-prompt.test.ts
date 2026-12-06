@@ -300,3 +300,15 @@ test("turn failures surface silently and successful Stop or submitted prompt cle
   submit(session.id, JSON.stringify({ prompt: "continue" }));
   expect(getSession(session.id)!.awaiting_input_at).toBeNull();
 });
+
+describe("__approve-prompt document announcements", () => {
+  test("announces documents linked since the last prompt once, alongside other context", async () => {
+    const { linkSessionDocument } = await import("../src/session/documents");
+    const session = createSession({ title: "docs" });
+    const doc = linkSessionDocument({ sessionId: session.id, input: "https://example.com/brief", addedBy: "human" }).document;
+    const output = JSON.parse(submit(session.id, JSON.stringify({ prompt: "/approve" })));
+    expect(output.hookSpecificOutput.additionalContext).toContain("The human approved the plan via /approve");
+    expect(output.hookSpecificOutput.additionalContext).toContain(`[url] "example.com" (${doc.id}) — https://example.com/brief`);
+    expect(submit(session.id, JSON.stringify({ prompt: "carry on" }))).toBe("");
+  });
+});

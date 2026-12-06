@@ -28,7 +28,7 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
     const denies = claudeReadDenies(opts.claudePolicy);
     effective = {
       prWatch: c.prWatch, baseCache: c.baseCache, agentReuse: c.agentReuse, dashboard: c.dashboard,
-      autoOpenPrs: c.autoOpenPrs, autoLinkPrs: c.autoLinkPrs, draftPrs: c.draftPrs, roles: c.roles,
+      autoOpenPrs: c.autoOpenPrs, autoLinkPrs: c.autoLinkPrs, autoLinkDocuments: c.autoLinkDocuments, draftPrs: c.draftPrs, roles: c.roles,
       agentSandbox: {
         ...resolvedAgentSandbox(c.agentSandbox),
         claudeReadDenies: denies,
@@ -68,7 +68,7 @@ export function configUpdateMessage(reason: string, changedPaths: string[], diff
 
 const CONFIG_WRITTEN_NOTE =
   "Config written. Every live session (supervisors and PR watchers) is now marked stale. " +
-  "autoOpenPrs, autoLinkPrs, draftPrs, roles.supervisor, personas and jira take full effect in a session only after " +
+  "autoOpenPrs, autoLinkPrs, autoLinkDocuments, draftPrs, roles.supervisor, personas and jira take full effect in a session only after " +
   "`tack session restart <id>` (or `--all`, or dashboard `S` → `r`). roles.agent, projects and models apply " +
   "on a session's next tool call. Ops reloads onto the new config the next time it is opened with `tack ops` or dashboard `O`; `tack ops --restart` forces a reload now. Tell the human which of their changes need a restart.";
 

@@ -472,6 +472,24 @@ const migrations: Migration[] = [
     { table: "pr_fix_runs", column: "lineage", type: "TEXT" },
     { table: "pr_fix_runs", column: "error", type: "TEXT" },
   ] },
+  { version: 33, name: "session_documents", sql: `
+    CREATE TABLE IF NOT EXISTS session_documents (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      source TEXT NOT NULL,
+      title TEXT,
+      mime TEXT,
+      size_bytes INTEGER,
+      local_ref TEXT,
+      added_by TEXT NOT NULL,
+      announced_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(session_id, source)
+    );
+    CREATE INDEX IF NOT EXISTS session_documents_session ON session_documents(session_id);
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

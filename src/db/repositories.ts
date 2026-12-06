@@ -257,6 +257,26 @@ export interface SessionJiraTicketRow {
   updated_at: string;
 }
 
+export type SessionDocumentKind = "confluence" | "google" | "url" | "file";
+export type SessionDocumentAddedBy = "human" | "supervisor";
+
+/** A document linked to a session (see migration v33). Remote kinds are references
+ * only; `file` rows point at a copy under `sessionDocumentsDir` via `local_ref`. */
+export interface SessionDocumentRow {
+  id: string;
+  session_id: string;
+  kind: SessionDocumentKind;
+  source: string;
+  title: string | null;
+  mime: string | null;
+  size_bytes: number | null;
+  local_ref: string | null;
+  added_by: SessionDocumentAddedBy;
+  announced_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // ---------------------------------------------------------------------------
 // Sessions
 // ---------------------------------------------------------------------------
@@ -1467,6 +1487,77 @@ export function unlinkSessionJiraTicket(sessionId: string, key: string): boolean
   return res.changes > 0;
 }
 
+export function upsertSessionDocument(input: {
+  id?: string;
+  sessionId: string;
+  kind: SessionDocumentKind;
+  source: string;
+  title?: string | null;
+  mime?: string | null;
+  sizeBytes?: number | null;
+  localRef?: string | null;
+  addedBy: SessionDocumentAddedBy;
+}): SessionDocumentRow {
+  const db = getDb();
+  const now = nowIso();
+  db.prepare(
+    `INSERT INTO session_documents
+       (id, session_id, kind, source, title, mime, size_bytes, local_ref, added_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (session_id, source) DO UPDATE SET
+       title      = COALESCE(excluded.title, title),
+       updated_at = CASE WHEN excluded.title IS NOT NULL AND excluded.title IS NOT title THEN excluded.updated_at ELSE updated_at END`,
+  ).run(
+    input.id ?? shortId("doc"),
+    input.sessionId,
+    input.kind,
+    input.source,
+    input.title ?? null,
+    input.mime ?? null,
+    input.sizeBytes ?? null,
+    input.localRef ?? null,
+    input.addedBy,
+    now,
+    now,
+  );
+  return db
+    .prepare(`SELECT * FROM session_documents WHERE session_id = ? AND source = ?`)
+    .get(input.sessionId, input.source) as SessionDocumentRow;
+}
+
+export function getSessionDocument(id: string): SessionDocumentRow | null {
+  return (getDb().prepare(`SELECT * FROM session_documents WHERE id = ?`).get(id) as SessionDocumentRow | null) ?? null;
+}
+
+export function findSessionDocumentBySource(sessionId: string, source: string): SessionDocumentRow | null {
+  return (getDb()
+    .prepare(`SELECT * FROM session_documents WHERE session_id = ? AND source = ?`)
+    .get(sessionId, source) as SessionDocumentRow | null) ?? null;
+}
+
+export function listSessionDocuments(sessionId: string): SessionDocumentRow[] {
+  return getDb()
+    .prepare(`SELECT * FROM session_documents WHERE session_id = ? ORDER BY created_at ASC, rowid ASC`)
+    .all(sessionId) as SessionDocumentRow[];
+}
+
+export function removeSessionDocument(id: string): boolean {
+  return getDb().prepare(`DELETE FROM session_documents WHERE id = ?`).run(id).changes > 0;
+}
+
+export function listUnannouncedSessionDocuments(sessionId: string): SessionDocumentRow[] {
+  return getDb()
+    .prepare(`SELECT * FROM session_documents WHERE session_id = ? AND announced_at IS NULL ORDER BY created_at ASC, rowid ASC`)
+    .all(sessionId) as SessionDocumentRow[];
+}
+
+export function markSessionDocumentsAnnounced(ids: readonly string[], at: string = nowIso()): void {
+  if (!ids.length) return;
+  getDb()
+    .prepare(`UPDATE session_documents SET announced_at = ? WHERE announced_at IS NULL AND id IN (SELECT value FROM json_each(?))`)
+    .run(at, JSON.stringify(ids));
+}
+
 export type InsightMetric = "sessions" | "agents" | "prFix" | "prs" | "merged" | "tickets" | "done" | "cost" | "tokens" | "opsCost";
 export interface InsightEvent {
   model: string | null;
@@ -1560,6 +1651,13 @@ export function listSessionJiraTicketsBySession(sessionIds: readonly string[]): 
   return groupBySession(getDb()
     .prepare(`SELECT * FROM session_jira_tickets WHERE session_id ${IN_IDS} ORDER BY created_at ASC, key ASC, rowid ASC`)
     .all(JSON.stringify(sessionIds)) as SessionJiraTicketRow[]);
+}
+
+/** `listSessionDocuments` for many sessions at once. */
+export function listSessionDocumentsBySession(sessionIds: readonly string[]): Map<string, SessionDocumentRow[]> {
+  return groupBySession(getDb()
+    .prepare(`SELECT * FROM session_documents WHERE session_id ${IN_IDS} ORDER BY created_at ASC, rowid ASC`)
+    .all(JSON.stringify(sessionIds)) as SessionDocumentRow[]);
 }
 
 /** `listPendingAmendments` for many sessions at once. */

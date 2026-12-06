@@ -181,7 +181,7 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | `O` | Open the global ops agent (`tack ops`); detach and reopen to continue and refresh stale code or config. Use `tack ops --restart` to force a reload |
 | `v` | Agents picker: `enter`/`o`/`v` shows output (a live follow for running agents), `e` edits a worktree, `n` opens the `T` shell picker |
 | `T` | Shell picker for the selected session: one row per open/draft PR (`PR #N <title> · <project>`, reusing its PR workspace when one exists), then existing scratch workspaces, then `New scratch · <project>`. `enter` opens `$SHELL` in it (creating it first if needed), `e` opens your editor instead, `D` discards the workspace after a `y` confirmation that names any uncommitted or unpushed work; `j`/`k` move, `esc`/`q` cancel |
-| `S` | Session actions: `c` new, `m` view amendments, `D` README actions, `r` restart, `b` boot, `B` unboot, `h` hold/unhold, `f` session PR auto-fix on/off (independent of hold), `x` stop, `a` archive/unarchive, `d` delete. Restart asks first, parks the supervisor in tmux, revives dropped agents and restarts a dead or stale PR watcher. README actions offer `r` refresh (regenerate and republish to the current destination, or the default; asks first and names it), `o` open, `c` copy and `p` publish to… (pick Claude Artifact / Confluence / Google Doc / local, then confirm); open and copy need an existing README |
+| `S` | Session actions: `c` new, `m` view amendments, `D` README actions, `L` documents (`a` add a URL or file path, `o` open, `x` remove after a confirm), `r` restart, `b` boot, `B` unboot, `h` hold/unhold, `f` session PR auto-fix on/off (independent of hold), `x` stop, `a` archive/unarchive, `d` delete. Restart asks first, parks the supervisor in tmux, revives dropped agents and restarts a dead or stale PR watcher. README actions offer `r` refresh (regenerate and republish to the current destination, or the default; asks first and names it), `o` open, `c` copy and `p` publish to… (pick Claude Artifact / Confluence / Google Doc / local, then confirm); open and copy need an existing README |
 | `t` | Ticket actions: `o` open this session's tickets, `t` browse all tickets, `c` check tickets now (refreshes Jira statuses for every listed session, then re-runs the completion check for the selected session). The tickets view: every Jira ticket linked to any session, archived ones included whatever `z` says (open work first, newest link first), with its session and state. `f` cycles the status filter (all, open, in progress, to do, done), `a` hides or shows archived sessions, `/` filters by ticket key or title and session id or title (`enter` keeps it, `esc` clears it). `enter`/`o` opens a ticket, `g` jumps to its session (showing archived sessions if needed), `P` polls the filtered tickets’ sessions; `esc`/`q` goes back |
 | `p` | PR actions menu. First pick the target: `All PRs (N)` or one PR (skipped when the session has a single PR; PRs with their own auto-fix off say `pr-fix off`). Then pick an action: `o` open in the browser (every PR for All PRs), `c` copy the link (single PR only), `p` poll now, `R` review with a persona, `s` squash and rebase a single PR onto its base, `f` toggle auto-fix (the session switch for All PRs, that PR's own switch otherwise). `j`/`k` + `enter` also work; `esc`/`q` cancels |
 | `a` | Archive, or unarchive (asks first); also in Session actions. Archiving asks first when it would close open PRs |
@@ -226,6 +226,7 @@ It also appears in Insights as the `Operational` KPI and the second bar of the C
 tack                                        # create a session (interactive supervisor chat)
 tack session create -m "Fix the flaky login test"   # seed the first message
 tack session create -b -m "…"               # --background: headless + detached, plan auto-approved
+tack session create --doc ~/spec.pdf --doc https://docs.google.com/document/d/…   # link documents first
 tack session resume <session>               # rejoin a live supervisor, or resume a stopped one
 tack session resume <session> -m "Also update the docs"   # resume with a message (-b for headless)
 ```
@@ -235,7 +236,8 @@ Bare `tack session` lists sessions. `sessions` is accepted as an alias.
 | Command | What it does |
 | --- | --- |
 | `tack session list [--all]` | Sessions, status and cost; `◆ needs input` flags ones waiting on you. `--all` includes archived sessions. |
-| `tack session show <session>` | Agents, PRs, Jira tickets, cost split and pending amendments. |
+| `tack session show <session>` | Agents, PRs, Jira tickets, documents, cost split and pending amendments. |
+| `tack session docs <session> [--add <url\|path>]… [--remove <docId\|source>]…` | List, link or unlink the session's documents (see [Documents](#documents)). |
 | `tack session context <session> [--all]` | The shared cross-agent contract (`--all` shows every version). |
 | `tack session approve <session>` | Approve a plan when the in-chat prompt didn't appear. |
 | `tack session follow <agentId>` | Stream an agent's live transcript. |
@@ -249,6 +251,17 @@ Bare `tack session` lists sessions. `sessions` is accepted as an alias.
 | `tack session unarchive <session>` | Restore it and resume the interrupted agents (then rejoin with `resume`). |
 | `tack session delete <session>` | Close its open Tack-opened PRs, then kill processes, remove its worktrees with their local `tack/...` branches and `refs/tack-base/...` refs, and purge snapshots, artifacts and DB rows. This can't be undone. |
 | `tack prune [--apply] [--include-unpushed]` | Clean up local `tack/<session>/...` and `tack/pr/<session>/...` branches and `refs/tack-base/...` refs that sessions deleted before this cleanup existed left in your project repos. Only sessions no longer in the Tack DB qualify. Dry run by default: lists what it would delete and what it keeps (checked out in a worktree, or `unpushed, kept` when the branch has commits on no remote). `--apply` deletes, then runs `git worktree prune`; `--include-unpushed` also drops unpushed branches. Never touches remote branches. |
+
+### Documents
+
+Link documents to a session as context for the supervisor:
+
+- **Remote links** (Confluence pages, Google Docs/Sheets/Slides/Drive files, any other http(s) URL) are stored as references only. Tack never fetches or caches them.
+- **Local files** (pdf, png, jpg, jpeg, gif, webp, md, txt, csv, json; up to 25 MB) are copied into `$TACK_HOME/documents/<session>/<docId>/`. Terminal drag-and-drop paths (quotes, `\ ` escapes) and `~` work.
+
+Link them with `tack session create --doc <url|path>` (repeatable), `tack session docs <session> --add <url|path>`, the dashboard (`S` → `L` → `a`), or by pasting a Confluence or Google URL into a supervisor message (`autoLinkDocuments`, default on). The supervisor can also call `link_document` / `unlink_document` / `list_documents`. The dashboard shows a `📄 N docs` rollup and one `DOC` line per document under the selected session; `tack session show` lists them.
+
+On your next message Tack tells the supervisor about newly linked documents. The supervisor reads stored files directly and fetches remote links live with its own tools: Confluence through an Atlassian MCP server, Google through a Drive/Docs MCP server if one is in `supervisorMcpServers`, otherwise WebFetch for public pages. It carries what matters into the shared contract and spawn prompts; agents never open documents themselves. If it can't fetch a document, it names the `supervisorMcpServers` entry to add.
 
 `tack session resume` refreshes stale Tack processes automatically when the session
 is idle. Dashboard config saves also refresh idle stale processes; without tmux,
@@ -417,6 +430,7 @@ export default ({
   prWatch: {},
   autoOpenPrs: true,
   autoLinkPrs: true,
+  autoLinkDocuments: true,
   draftPrs: true,
 });
 ```
@@ -438,6 +452,7 @@ export default ({
 | `baseCache` | `{ enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 }` | Background refresh of project default branches, so agents start fast. |
 | `autoOpenPrs` | `true` | Supervisor opens PRs without asking; `false` asks and confirms each one. |
 | `autoLinkPrs` | `true` | Adopt GitHub PR URLs from your messages into the session automatically; `false` leaves it to the supervisor's `link_pr`. |
+| `autoLinkDocuments` | `true` | Link Confluence and Google document URLs from your messages to the session as [documents](#documents) (references only); `false` leaves it to the supervisor's `link_document`. |
 | `draftPrs` | `true` | Force new PRs to draft; `false` honours `open_pr`'s `draft` argument. |
 | `jira` | unset | `{ mcpServer, siteUrl, cloudId?, watch? }`: ticket tracking and optional completion checks. |
 

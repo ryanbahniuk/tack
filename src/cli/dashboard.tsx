@@ -13,6 +13,7 @@ import { startBaseCacheRefresher } from "../worktree/base-cache";
 import { startRemoteReview } from "../session/review";
 import { setPrFix } from "../session/pr-fix";
 import { openUrl } from "./open-url";
+import { documentLabel, documentLocation, linkSessionDocument, unlinkSessionDocument } from "../session/documents";
 import { bootedFrontends } from "../boot";
 import { copyToClipboard } from "./clipboard";
 import React, { useEffect, useRef, useState } from "react";
@@ -31,6 +32,7 @@ import {
   listPendingAmendmentsBySession,
   listSessionJiraTickets,
   listSessionJiraTicketsBySession,
+  listSessionDocumentsBySession,
   listSessionPrs,
   getAgent,
   listSessionPrsBySession,
@@ -39,6 +41,7 @@ import {
   type AmendmentRow,
   type JiraTicketWithSessionRow,
   type SessionJiraTicketRow,
+  type SessionDocumentRow,
   type PrCiStatus,
   type PrReviewStatus,
   type SessionPrRow,
@@ -80,6 +83,7 @@ interface View {
   prs: SessionPrRow[];
   /** Jira tickets the supervisor linked to this session. */
   tickets: SessionJiraTicketRow[];
+  documents: SessionDocumentRow[];
   cost: number;
   /** Supervisor cost > 0 or any agent has a cost_source; until then `cost` is just column defaults. */
   costReported: boolean;
@@ -132,6 +136,7 @@ function snapshot(showArchived: boolean): View[] {
   const bootsBy = listBootProjectsBySession(ids);
   const prsBy = listSessionPrsBySession(ids);
   const ticketsBy = listSessionJiraTicketsBySession(ids);
+  const documentsBy = listSessionDocumentsBySession(ids);
   const amendmentsBy = listPendingAmendmentsBySession(ids);
   const agentCost = agentCostBySession(ids);
   const openFeedback = countOpenPrFeedbackByPr(ids);
@@ -149,6 +154,7 @@ function snapshot(showArchived: boolean): View[] {
         boots: bootsBy.get(session.id) ?? [],
         prs,
         tickets: ticketsBy.get(session.id) ?? [],
+        documents: documentsBy.get(session.id) ?? [],
         // Same sum as `sessionTotalCost`: the supervisor's own cost plus its agents'.
         cost: (session.cost ?? 0) + (agentCost.get(session.id) ?? 0),
         costReported: (session.cost ?? 0) > 0 || agents.some((a) => a.cost_source != null),
@@ -213,7 +219,9 @@ function signature(views: View[]): string {
           })
           .join(",") +
         ";" +
-        v.tickets.map((t) => `${t.key}/${t.status ?? ""}/${t.title ?? ""}/${t.check_result ?? ""}/${t.check_reason ?? ""}`).join(","),
+        v.tickets.map((t) => `${t.key}/${t.status ?? ""}/${t.title ?? ""}/${t.check_result ?? ""}/${t.check_reason ?? ""}`).join(",") +
+        ";" +
+        v.documents.map((d) => `${d.id}/${d.title ?? ""}/${d.local_ref ?? ""}`).join(","),
     )
     .join("|");
 }
@@ -232,7 +240,7 @@ const usd = (n: number) => `$${n.toFixed(4)}`;
 
 const SESSION_ACTIONS = [
   { key: "c", label: "New session" }, { key: "m", label: "View amendments" },
-  { key: "D", label: "README actions…" }, { key: "r", label: "Restart" },
+  { key: "D", label: "README actions…" }, { key: "L", label: "Documents…" }, { key: "r", label: "Restart" },
   { key: "b", label: "Boot" }, { key: "B", label: "Unboot" },
   { key: "w", label: "Open app in browser" },
   { key: "h", label: "Hold" }, { key: "f", label: "PR auto-fix" }, { key: "x", label: "Stop" },
@@ -312,6 +320,7 @@ type Confirm =
   | { action: "restart"; id: string; count: number; planPending: boolean; stale: boolean; midTurn: boolean }
   | { action: "readme"; id: string; label: string; local: boolean; publisher?: PublisherKind }
   | { action: "unboot"; id: string }
+  | { action: "document"; sessionId: string; docId: string; label: string }
   | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[] };
 
 
@@ -415,6 +424,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
         {v.boots.length > 0 ? <Text color="green"> booted: {v.boots.join(", ")}</Text> : null}
         {v.prs.length > 0 ? <Text> {prRollup(v.prs)}</Text> : null}
         {v.tickets.length > 0 ? <Text> {ticketRollup(v.tickets)}</Text> : null}
+        {v.documents.length > 0 ? <Text> 📄 {v.documents.length} doc{v.documents.length === 1 ? "" : "s"}</Text> : null}
         {v.amendments.length > 0 ? (
           <Text color="yellow"> ✎ {v.amendments.length} amendment{v.amendments.length === 1 ? "" : "s"}</Text>
         ) : null}
@@ -494,6 +504,13 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
             </Text>
           );
         })}
+      {selected &&
+        v.documents.map((d) => (
+          <Text key={d.id}>
+            {"    └─ DOC "}{d.kind}{" "}{documentLabel(d)}{"  "}
+            <Text dimColor underline={d.kind !== "file"}>{documentLocation(d)}</Text>
+          </Text>
+        ))}
     </Box>
   );
 }
@@ -617,6 +634,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [prPick, setPrPick] = useState<PrPick | null>(null);
   const [sessionPick, setSessionPick] = useState<{ sessionId: string; cursor: number } | null>(null);
   const [ticketPick, setTicketPick] = useState<{ cursor: number } | null>(null);
+  const [docPick, setDocPick] = useState<{ sessionId: string; cursor: number; adding: string | null } | null>(null);
   const [readmePick, setReadmePick] = useState<{ sessionId: string; url: string | null; cursor: number; step?: "action" | "destination" } | null>(null);
   /** The `T` shell picker (also `v` → `n`); null when closed. */
   const [shellPick, setShellPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
@@ -898,6 +916,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     if (!view) return;
     switch (action) {
     case "D": setReadmePick({ sessionId: view.session.id, url: view.session.readme_url, cursor: 0 }); break;
+    case "L": setDocPick({ sessionId: view.session.id, cursor: 0, adding: null }); break;
     case "b":
       if (!config) return setGlobal("error", "config is unavailable");
       if (bootBusy) return setRowStatus(view.session.id, "info", "boot operation already running");
@@ -1087,6 +1106,15 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
             else row("error", `squash failed for ${pending.label}: ${result.error}`);
           })().catch(err => row("error", `squash failed for ${pending.label}: ${String(err.message ?? err).split("\n")[0]}`)).finally(() => { refresh(); void triggerPrWatch(pending.sessionId, config, undefined, { prId: pending.prId }).catch(() => {}); });
           return;
+        } else if (confirm.action === "document") {
+          const { sessionId, docId, label } = confirm;
+          setConfirm(null);
+          try {
+            unlinkSessionDocument(sessionId, docId);
+            setRowStatus(sessionId, "ok", `removed document ${label}`);
+          } catch (err) { setRowStatus(sessionId, "error", (err as Error).message); }
+          refresh();
+          return;
         } else if (confirm.action === "readme") {
           if (confirm.publisher) spawnSessionReadmer(confirm.id, confirm.publisher);
           else spawnSessionReadmer(confirm.id);
@@ -1248,6 +1276,50 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (key.upArrow || input === "k") return setTicketPick({ cursor: Math.max(ticketPick.cursor - 1, 0) });
       const action = key.return ? TICKET_ACTIONS[ticketPick.cursor]!.key : TICKET_ACTIONS.find(a => a.key === input)?.key;
       if (action) { setTicketPick(null); runTicketAction(selected, action); }
+      return;
+    }
+
+    if (docPick) {
+      const view = rows.find(r => r.session.id === docPick.sessionId);
+      if (!view) { setDocPick(null); return; }
+      const id = docPick.sessionId;
+      if (docPick.adding !== null) {
+        if (key.escape) return setDocPick({ ...docPick, adding: null });
+        if (key.backspace || key.delete) return setDocPick({ ...docPick, adding: docPick.adding.slice(0, -1) });
+        if (key.return) {
+          const source = docPick.adding.trim();
+          if (!source) return setDocPick({ ...docPick, adding: null });
+          try {
+            const { document, created } = linkSessionDocument({ sessionId: id, input: source, addedBy: "human", config: config ?? undefined });
+            setRowStatus(id, "ok", `${created ? "linked" : "already linked"} ${documentLabel(document)}`);
+            refresh();
+            const index = listSessionDocumentsBySession([id]).get(id)?.findIndex(d => d.id === document.id) ?? 0;
+            return setDocPick({ sessionId: id, cursor: Math.max(0, index), adding: null });
+          } catch (err) {
+            setRowStatus(id, "error", (err as Error).message);
+            return setDocPick({ ...docPick, adding: null });
+          }
+        }
+        const text = key.ctrl || key.meta ? "" : input.replace(/[\u0000-\u001f\u007f]/g, "");
+        if (text) setDocPick({ ...docPick, adding: docPick.adding + text });
+        return;
+      }
+      const docs = view.documents;
+      const cursor = Math.max(0, Math.min(docPick.cursor, docs.length - 1));
+      const doc = docs[cursor];
+      if (input === "q" || key.escape) { setDocPick(null); return; }
+      if (key.downArrow || input === "j") return setDocPick({ ...docPick, cursor: Math.min(cursor + 1, Math.max(0, docs.length - 1)) });
+      if (key.upArrow || input === "k") return setDocPick({ ...docPick, cursor: Math.max(cursor - 1, 0) });
+      if (input === "a") return setDocPick({ ...docPick, adding: "" });
+      if (input === "o" || key.return) {
+        if (!doc) return setRowStatus(id, "info", "no documents · a to add one");
+        openUrl(documentLocation(doc));
+        return setRowStatus(id, "ok", `opened ${documentLabel(doc)}`);
+      }
+      if (input === "x") {
+        if (!doc) return setRowStatus(id, "info", "no documents to remove");
+        return setConfirm({ action: "document", sessionId: id, docId: doc.id, label: documentLabel(doc) });
+      }
       return;
     }
 
@@ -1517,6 +1589,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       ? `Unboot ${confirm.id}? (y/N)`
     : confirm.action === "steal"
       ? `Steal ${confirm.projects.join(", ")} from ${[...new Set(confirm.holders)].join(", ")}? (y/N)`
+    : confirm.action === "document"
+    ? `Remove document ${confirm.label} from ${confirm.sessionId}? (y/N)`
     : confirm.action === "delete"
     ? `Delete ${confirm.id} and its worktrees + artifacts${confirm.count ? `, and close ${confirm.count} open PR(s)` : ""}? This can't be undone. (y/N)`
     : confirm.action === "archive"
@@ -1535,9 +1609,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
   const frontendCount = config && sessionPickView ? bootedFrontends(config, sessionPickView.session.id).length : 0;
-  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/w/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
+  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/L/r/b/B/w/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
-    const label = a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "f" ? `PR auto-fix: ${sessionPickView.session.pr_fix_enabled ? "on → turn off" : "off → turn on"}` : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
+    const label = a.key === "L" ? `Documents… (${sessionPickView.documents.length})` : a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "f" ? `PR auto-fix: ${sessionPickView.session.pr_fix_enabled ? "on → turn off" : "off → turn on"}` : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
     const disabled = (a.key === "w" && !frontendCount) || (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h" || a.key === "f") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
   })}</Picker>;
@@ -1545,6 +1619,21 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     const current = i === ticketPick.cursor;
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.key === "o" && !selected?.tickets.length}>{current ? "❯ " : "  "}{a.key}  {a.label}{a.key === "o" ? ` (${selected?.tickets.length ?? 0})` : ""}</Text>;
   })}</Picker>;
+
+  const docPickView = docPick ? rows.find(r => r.session.id === docPick.sessionId) : undefined;
+  if (docPick && docPickView) {
+    const docs = docPickView.documents;
+    const cursor = Math.max(0, Math.min(docPick.cursor, docs.length - 1));
+    const status = sessionStatus.get(docPick.sessionId);
+    return <Picker hint={docPick.adding !== null ? "enter link · esc cancel" : "j/k move · a add · o/enter open · x remove · esc/q close"}>
+      <Text bold>Documents · {docPick.sessionId}</Text>
+      {docs.length === 0 ? <Text dimColor>No documents linked · a to add a URL or file path</Text> : null}
+      {docs.map((d, i) => <Text key={d.id} color={i === cursor ? "cyan" : undefined} wrap="truncate">{i === cursor ? "❯ " : "  "}{d.kind.padEnd(10)} {documentLabel(d)}  <Text dimColor>{documentLocation(d)}</Text></Text>)}
+      {docPick.adding !== null ? <Text>Add document (URL or file path): {docPick.adding}<Text inverse> </Text></Text> : null}
+      {status ? <StatusLine status={status} frame={frame} /> : null}
+      {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
+    </Picker>;
+  }
 
   if (readmePick?.step === "destination") return <Picker hint="j/k move · enter select · a/c/g/l · esc/q cancel"><Text bold>README actions · {readmePick.sessionId} · publish to</Text>{README_DESTINATIONS.map((d, i) => {
     const current = i === readmePick.cursor;

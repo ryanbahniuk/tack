@@ -14,7 +14,7 @@ import type { TackConfig } from "../config/schema";
 import { readConfigView } from "./config-tools";
 import { readDiffPage } from "./diff-pages";
 import { CONFIG_PATH } from "../paths";
-import { getSession, getSessionPr } from "../db";
+import { getSession, getSessionPr, markSessionDocumentsAnnounced } from "../db";
 import {
   addSharedContext,
   agentTouches,
@@ -82,6 +82,7 @@ import { startPersonaReview } from "../session/review";
 import { setPrFix } from "../session/pr-fix";
 import { JIRA_KEY_RE, jiraTicketUrl } from "../projects/jira";
 import { linkSessionPr, unlinkSessionPr } from "../session/link-pr";
+import { documentListing, linkSessionDocument, listDocumentsForSession, unlinkSessionDocument } from "../session/documents";
 import { linkSessionReadme, unlinkSessionReadme } from "../session/readme";
 
 /** Select untouched baselines still actionable in the current GitHub snapshot. */
@@ -1112,6 +1113,58 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       inputSchema: {},
     },
     async () => { requireSession(); return text({ ok: true, ...unlinkSessionReadme(sessionId) }); },
+  );
+
+  // Documents are local bookkeeping, neither plan-gated nor approval-gated.
+  server.registerTool(
+    "link_document",
+    {
+      title: "Link document",
+      description:
+        "Link a document to this session as context: a Confluence or Google URL, another http(s) URL, or a local file " +
+        "(pdf, png, jpg, jpeg, gif, webp, md, txt, csv, json; up to 25 MB) the human pointed you at. URLs are stored as " +
+        "references only (no fetch); files are copied into Tack storage. Idempotent: re-linking the same source updates " +
+        "its title, so call it with title after you read a document to record what it is.",
+      inputSchema: {
+        source: z.string().describe("URL or absolute file path"),
+        title: z.string().optional().describe("Human-readable title, e.g. the page title you saw while reading it"),
+      },
+    },
+    async ({ source, title }) => {
+      const config = await reloader.get();
+      requireSession();
+      const { document, created } = linkSessionDocument({ sessionId, input: source, title, addedBy: "supervisor", config });
+      if (created) markSessionDocumentsAnnounced([document.id]);
+      return text({ ok: true, created, ...documentListing(document) });
+    },
+  );
+  server.registerTool(
+    "unlink_document",
+    {
+      title: "Unlink document",
+      description: "Remove a linked document from this session (by id or source). A stored file copy is deleted. Local only.",
+      inputSchema: {
+        id: z.string().optional().describe("Document id from list_documents"),
+        source: z.string().optional().describe("The document's URL or original file path"),
+      },
+    },
+    async ({ id, source }) => {
+      requireSession();
+      const key = id?.trim() || source?.trim();
+      if (!key) throw new Error("Pass id or source");
+      return text({ ok: true, removed: documentListing(unlinkSessionDocument(sessionId, key)) });
+    },
+  );
+  server.registerTool(
+    "list_documents",
+    {
+      title: "List documents",
+      description:
+        "Documents linked to this session. Read file documents at localPath; fetch remote ones (source) live with your own tools.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    async () => { requireSession(); return text({ documents: listDocumentsForSession(sessionId) }); },
   );
 
   // Adopting an existing PR is local bookkeeping plus read-only `gh` calls — nothing
