@@ -564,7 +564,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   useEffect(() => { if (layout === "inbox" && (inboxFocus || !inboxSplit) && inboxSelected) setCursorId(inboxSelected.session.id); }, [layout, inboxFocus, inboxSplit, inboxSelected?.session.id]);
   useEffect(() => {
     const session = inboxSelected?.session;
-    if ((layout !== "inbox" && layout !== "board") || !session || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
+    if ((layout !== "inbox" && layout !== "board") || !session || session.awaiting_reason === "error" || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setInboxCapture(""); return; }
     const capture = () => setInboxCapture(tmuxCapturePane(session.id, 15).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").slice(-15).join("\n"));
     capture(); const timer = setInterval(capture, 5000); return () => clearInterval(timer);
   }, [layout, inboxSelected?.session.id, inboxSelected?.session.awaiting_detail]);
@@ -978,6 +978,30 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       setRowStatus(id, "ok", `opened ${urls.length} ticket${urls.length === 1 ? "" : "s"} in browser${skipped ? ` · ${skipped} without a link (no jira siteUrl)` : ""}`);
   };
 
+  const restartFromDashboard = (id: string, inbox = false) => {
+    if (!config) {
+      if (inbox) setInboxStatus({ id, text: "config is unavailable", at: Date.now() });
+      else setGlobal("error", "config is unavailable");
+      return;
+    }
+    const report = (kind: StatusKind, text: string) => {
+      setRowStatus(id, kind, text);
+      if (inbox) setInboxStatus({ id, text, at: Date.now() });
+    };
+    setSessionRefreshing(true);
+    report("busy", "restarting");
+    void (async () => {
+      const result = await restartSession(id, config);
+      const park = await parkRestartedSupervisor(id, config);
+      const summary = describeRestart(result);
+      const kind = result.failedAgents.length ? "error" : "ok";
+      if (park.parked) report(kind, `${summary} · parked in tmux · enter to attach`);
+      else if (park.reason === "no-resume-ref") report(kind, `${summary} · no resume handle yet — it never got far enough to follow up on`);
+      else if (park.reason === "no-tmux") report(kind, `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
+      else report("error", `${summary} · could not park in tmux · enter to resume`);
+    })().catch(err => report("error", `restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
+  };
+
   useInput((input, key) => {
     // Quit is the one gesture that works from everywhere.
     if (key.ctrl && input === "c" && !(layout === "inbox" && inboxTyping) && !(inboxSplit && prefixToInk(navKeys.prefix)?.input === "c")) return exit();
@@ -1042,25 +1066,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           setConfirm(null);
           return exit();
         } else if (confirm.action === "restart") {
-          // Runs in the background and keeps the dashboard open: the replacement
-          // supervisor is parked in tmux rather than launched in the foreground,
-          // so enter attaches when the user wants the conversation. The busy flag
-          // covers stopping the old TUI, which can take a couple of seconds.
           const id = confirm.id;
           setConfirm(null);
-          if (!config) { setGlobal("error", "config is unavailable"); return; }
-          setSessionRefreshing(true);
-          setRowStatus(id, "busy", "restarting");
-          void (async () => {
-            const result = await restartSession(id, config);
-            const park = await parkRestartedSupervisor(id, config);
-            const summary = describeRestart(result);
-            const kind = result.failedAgents.length ? "error" : "ok";
-            if (park.parked) setRowStatus(id, kind, `${summary} · parked in tmux · enter to attach`);
-            else if (park.reason === "no-resume-ref") setRowStatus(id, kind, `${summary} · no resume handle yet — it never got far enough to follow up on`);
-            else if (park.reason === "no-tmux") setRowStatus(id, kind, `${summary} · tmux unavailable, supervisor stopped · enter to resume`);
-            else setRowStatus(id, "error", `${summary} · could not park in tmux · enter to resume`);
-          })().catch(err => setRowStatus(id, "error", `restart failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
+          restartFromDashboard(id);
           return;
         } else if (confirm.action === "archive" || confirm.action === "delete") {
           const { action, id, count } = confirm;
@@ -1376,6 +1384,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (key.ctrl && (input === "d" || input === "u")) { if (inboxExpandedId === session.id) setInboxScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
       const detail = inboxDetail(session);
       if (input === "n" && session.awaiting_reason === "plan") { setInboxTyping("feedback"); return; }
+      if (input === "r" && (session.awaiting_reason === "error" || detail?.kind === "error")) { restartFromDashboard(session.id, true); return; }
       if (input === "r" && detail?.kind === "text") { setInboxTyping("reply"); return; }
       let answer: SessionAnswer | null = null;
       if (input === "y" && session.awaiting_reason === "plan") answer = { kind: "plan", accept: true };

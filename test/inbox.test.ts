@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { parseAwaitingDetail } from "../src/session/inbox";
-import { inboxItems, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
-import { createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan, setSessionAwaitingSummary } from "../src/db";
+import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
+import { inboxItems, inboxHint, inboxDetail, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
+import { createAgent, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan, setSessionAwaitingSummary } from "../src/db";
 
 test("hook details reject malformed input and preserve valid prompt shapes", () => {
   expect(parseAwaitingDetail("{", "ask")).toBeNull();
@@ -93,4 +93,30 @@ test("summaries follow awaiting writes and reject stale timestamps", () => {
     setSessionAwaitingInput(id, "plan"); setSummary(); approveSessionPlan(id);
     expect(getSession(id)!.awaiting_summary).toBeNull();
   } finally { deleteSession(id); }
+});
+
+test("turn failure payloads produce bounded API messages or a generic fallback", () => {
+  expect(turnErrorMessage(JSON.stringify({ error: "rate_limit", error_details: "retry later", last_assistant_message: "hello" }))).toBe("API error (rate_limit): retry later");
+  expect(turnErrorMessage('{"error":"server_error"}')).toBe("Supervisor turn ended with an API error");
+  expect(turnErrorMessage("{")).toBe("Supervisor turn ended with an API error");
+  expect(turnErrorMessage(JSON.stringify({ error: "x", error_details: "a".repeat(21000) })).length).toBe(20000);
+});
+
+test("inbox derives recoverable agent errors after the orphan grace period and preserves stored input", () => {
+  const session = createSession({});
+  try {
+    const agent = createAgent({ sessionId: session.id, projectName: "p" });
+    const now = Date.parse("2026-01-01T00:01:00Z");
+    const orphan = { ...agent, status: "running" as const, pid: null, updated_at: "2026-01-01T00:00:00Z" };
+    expect(inboxItems([{ session, agents: [orphan] }], now - 1)).toEqual([]);
+    const item = inboxItems([{ session, agents: [orphan] }], now)[0]!.session;
+    expect(item.awaiting_input_at).toBe(orphan.updated_at);
+    expect(inboxDetail(item)).toEqual({ kind: "error", message: `Agents stopped by a lost connection:\n${agent.id}: runner stopped` });
+    const failed = { ...orphan, status: "failed" as const, error: "fetch failed\nmore", finished_at: "2026-01-01T00:00:30Z" };
+    expect(inboxDetail(inboxItems([{ session, agents: [failed] }], now - 59000)[0]!.session)).toEqual({ kind: "error", message: `Agents stopped by a lost connection:\n${agent.id}: fetch failed` });
+    const stored = { ...session, awaiting_input_at: "2026-01-02", awaiting_reason: "plan" };
+    expect(inboxItems([{ session: stored, agents: [failed] }], now)[0]!.session).toEqual(stored);
+    expect(inboxItems([{ session: { ...session, status: "archived" }, agents: [failed] }, { session: { ...session, status: "on_hold" }, agents: [failed] }], now)).toEqual([]);
+    expect(inboxHint("error", null)).toBe("r restart · space expand · o open");
+  } finally { deleteSession(session.id); }
 });
