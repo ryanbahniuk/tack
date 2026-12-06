@@ -48,6 +48,7 @@ import {
   setSessionAwaitingInput,
   setSessionAwaitingInputIfFree,
   setSupervisorTurnStartedAt,
+  markSessionFirstPrompt,
 } from "../src/db";
 import { endsWithQuestion, finalAssistantText } from "../src/cli/question";
 import { readArtifact } from "../src/artifacts/store";
@@ -78,6 +79,7 @@ import {
   holdSession,
   unholdSession,
   deleteSession,
+  discardEmptySessionOnDetach,
   stopSession,
   unarchiveSession,
 } from "../src/session/lifecycle";
@@ -1152,7 +1154,7 @@ const sessionCreate = defineCommand({
     }
 
     const { detached } = await superviseInteractive({ session, prompt, resume: false, config });
-    reportInteractiveOutcome(session.id, detached);
+    reportInteractiveOutcome(session.id, detached, config);
   },
 });
 
@@ -1256,7 +1258,7 @@ const sessionResume = defineCommand({
     // you left it (e.g. a pending plan approval), which a transcript resume can't
     // reconstruct. Falls through when there's nothing live to rejoin.
     const attached = await attachSupervisor(id, config);
-    if (attached.alive) return reportInteractiveOutcome(id, attached.detached);
+    if (attached.alive) return reportInteractiveOutcome(id, attached.detached, config);
 
     // Nothing live to rejoin — resume the conversation from its transcript, which
     // reloads the plan/agents/context but starts a fresh turn.
@@ -1268,7 +1270,7 @@ const sessionResume = defineCommand({
     const prompt = refreshedSupervisor ? [RESTART_MESSAGE, message].filter(Boolean).join("\n\n") : message ?? "";
     console.log(`${pc.dim("supervisor")} ${pc.bold(existing.id)} ${pc.dim(`· ${existing.supervisor_model ?? "?"} (${existing.runtime ?? "?"})`)} ${pc.dim("· resuming")}`);
     const { detached } = await superviseInteractive({ session: existing, prompt, resume: true, config });
-    reportInteractiveOutcome(id, detached);
+    reportInteractiveOutcome(id, detached, config);
   },
 });
 
@@ -1277,8 +1279,12 @@ const sessionResume = defineCommand({
  * (rejoin with `resume`); a genuine exit reports final cost. Shared by `create`
  * (fresh) and `resume` (rejoin / transcript-resume) so their tails read identically.
  */
-function reportInteractiveOutcome(id: string, detached: boolean): void {
+function reportInteractiveOutcome(id: string, detached: boolean, config: TackConfig): void {
   if (detached) {
+    if (discardEmptySessionOnDetach(id, config)) {
+      console.log(`\n${pc.dim(`discarded empty session ${id}`)}`);
+      return;
+    }
     // Left running inside tmux — still on whatever it was doing (e.g. a pending plan
     // approval). Rejoin lands back exactly there; open another terminal to work in
     // parallel meanwhile.
@@ -1987,6 +1993,7 @@ if (hidden === "__mcp") {
     const input = JSON.parse(await Bun.stdin.text());
     const prompt: string | null = typeof input?.prompt === "string" ? input.prompt : null;
     if (sessionId && prompt !== null) {
+      try { markSessionFirstPrompt(sessionId); } catch { /* best-effort */ }
       setSupervisorTurnStartedAt(sessionId, new Date().toISOString());
       // The human replied, so an open question is answered. A pending plan keeps
       // its own lifecycle (elicitation / /approve), so only "question" clears here.

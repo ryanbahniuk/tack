@@ -598,13 +598,13 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     }
   });
 
-  test("v31 adds nullable runtime/model/lineage/error to pr_fix_runs, keeping existing runs", () => {
+  test("v32 adds nullable runtime/model/lineage/error to pr_fix_runs, keeping existing runs", () => {
     const db = new Database(":memory:");
     try {
       migrate(db);
       db.exec(`ALTER TABLE pr_fix_runs DROP COLUMN runtime; ALTER TABLE pr_fix_runs DROP COLUMN model;
         ALTER TABLE pr_fix_runs DROP COLUMN lineage; ALTER TABLE pr_fix_runs DROP COLUMN error;
-        DELETE FROM _migrations WHERE version >= 31;
+        DELETE FROM _migrations WHERE version >= 32;
         INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('s', 'active', 'then', 'then');
         INSERT INTO agents (id, session_id, project_name, status, kind, created_at, updated_at) VALUES ('f', 's', 'app', 'done', 'pr_fix', 'then', 'then');
         INSERT INTO pr_fix_runs (id, agent_id, created_at) VALUES ('fr_f', 'f', 'then');`);

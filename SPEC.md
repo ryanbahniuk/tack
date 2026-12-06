@@ -781,6 +781,15 @@ refresh tick.
   Without a handle they run the original prompt in the same worktree. Normal
   first runs stay fresh; continuation retries keep resuming the active conversation. Unarchive does not launch the
   supervisor: rejoin via `tack session resume <id>` or dashboard `enter/o`.
+  Empty sessions are discarded on detach: when the human detaches from an attended
+  `session create` / `session resume` (including tmux prefix N/B/R, which return
+  through the outer process), `discardEmptySessionOnDetach` deletes the session if
+  `isDiscardableEmptySession` holds — the runtime supports the prompt hook (which
+  stamps `sessions.first_prompt_at` on any submitted prompt), no prompt was ever
+  submitted, no title, no stashed seed prompt, no agents, PRs or Jira tickets, and
+  not archived. The migration backfills `first_prompt_at` for existing sessions so
+  they are never eligible. `stopSession` never signals the current process, since
+  an attended session's pid is the create/resume process itself.
   Hold sets the status and turns PR auto-fix (`pr_fix_enabled`) off; unhold returns it to active and turns auto-fix back on, even if it was off before the hold. Neither stops running processes; on-hold sessions remain open and sort below other dashboard sessions. Dashboard `h` toggles hold.
   Archive and delete first close the session's PRs that Tack opened and that are
   still open (`closeSessionPrs`): `gh pr close` with a comment naming the session,
@@ -830,6 +839,8 @@ live legacy processes count as stale; `unknown` versions never do. Watchers stam
 their own code and config versions at startup. Config versions are SHA-256 hashes
 of `CONFIG_PATH` contents, read fresh on every check. A live component is stale when
 either code or config differs; missing/unreadable config returns `unknown`. Ops stamps code and config versions in its state.json; `tack ops` refreshes a stale live ops session by resuming its conversation with a restart notice.
+
+Ops has read-only, prompt-free access to all of `TACK_HOME`.
 
 Ops config edits: `read_config` returns the raw authored config (with
 `supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings, and

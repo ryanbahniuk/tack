@@ -461,9 +461,12 @@ const migrations: Migration[] = [
     CREATE INDEX IF NOT EXISTS operational_runs_created ON operational_runs(created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS operational_runs_ref ON operational_runs(kind, ref) WHERE ref IS NOT NULL;
   ` },
+  { version: 31, name: "session_first_prompt_at", sql: ``, addColumns: [
+    { table: "sessions", column: "first_prompt_at", type: "TEXT" },
+  ], postSql: `UPDATE sessions SET first_prompt_at = created_at WHERE first_prompt_at IS NULL;` },
   // One pr_fix record per PR now carries every run, so per-run runtime/model/lineage
   // and the run's error live on the run row. NULL = recorded before this existed.
-  { version: 31, name: "pr_fix_run_details", sql: ``, addColumns: [
+  { version: 32, name: "pr_fix_run_details", sql: ``, addColumns: [
     { table: "pr_fix_runs", column: "runtime", type: "TEXT" },
     { table: "pr_fix_runs", column: "model", type: "TEXT" },
     { table: "pr_fix_runs", column: "lineage", type: "TEXT" },

@@ -80,6 +80,8 @@ export interface SessionRow {
   summary_ref: string | null;
   /** When `summary_ref` was last (re)written. */
   summary_at: string | null;
+  /** When the human first submitted a prompt; null = never prompted (see `isDiscardableEmptySession`). */
+  first_prompt_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -331,6 +333,10 @@ export function clearSessionReadme(id: string): void {
 /** Replaces the session's display title (set by the auto-titler, `src/session/title.ts`). */
 export function setSessionTitle(id: string, title: string): void {
   getDb().prepare(`UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`).run(title, nowIso(), id);
+}
+
+export function markSessionFirstPrompt(id: string): void {
+  getDb().prepare(`UPDATE sessions SET first_prompt_at = ? WHERE id = ? AND first_prompt_at IS NULL`).run(nowIso(), id);
 }
 
 export function setSessionResumeRef(id: string, ref: string): void {
