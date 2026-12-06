@@ -8,7 +8,7 @@
   },
   "scripts": {
     "tack": "bun run ./bin/tack.ts",
-    "compile": "bun build --compile ./bin/tack.ts --outfile dist/tack --external react-devtools-core",
+    "compile": "bun run scripts/compile.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },
