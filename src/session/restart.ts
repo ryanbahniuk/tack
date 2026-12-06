@@ -1,7 +1,7 @@
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
 import { hasUnresolvedDependencies, isSessionOpen } from "../db";
 import type { TackConfig } from "../config/schema";
-import { getSession, listAgents, listSessionPrs, listSessions, resetAgentAttempt, setAgentError, setAgentStatus, setSessionPrWatchPid, type AgentRow, type SessionRow } from "../db";
+import { clearSessionAwaitingInputFor, getSession, listAgents, listSessionPrs, listSessions, resetAgentAttempt, setAgentError, setAgentStatus, setSessionPrWatchPid, type AgentRow, type SessionRow } from "../db";
 import { isTransientError, spawnAgentRunner } from "../agent/detached";
 import { isAlive } from "../process/self";
 import { isWatchablePr, spawnPrWatcher } from "../prwatch/watch";
@@ -60,6 +60,7 @@ export async function restartSession(id: string, config: TackConfig): Promise<Re
   const session = getSession(id);
   if (!session) throw new Error(`Unknown session ${id}`);
   if (session.status === "archived") throw new Error(`Session ${id} is archived; unarchive it instead`);
+  clearSessionAwaitingInputFor(id, "error");
   const stale = isSessionStale(session);
   const wasMidTurn = Boolean(session.supervisor_turn_started_at);
   const planPending = Boolean(session.awaiting_input_at && session.awaiting_reason === "plan");

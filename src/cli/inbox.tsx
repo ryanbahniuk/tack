@@ -1,25 +1,36 @@
 import React from "react";
 import { Box, Text } from "ink";
-import type { AwaitingDetail, SessionRow } from "../db/repositories";
+import { selectAgentsToRevive } from "../session/restart";
+import type { AgentRow, AwaitingDetail, SessionRow } from "../db/repositories";
 
 export type Layout = "board" | "split" | "inbox" | "list" | "insights";
 export function nextLayout(layout: Layout): Layout {
   return ({ inbox: "board", board: "split", split: "list", list: "insights", insights: "inbox" } as const)[layout];
 }
-export function inboxItems<T extends { session: SessionRow }>(rows: T[]): T[] {
-  return rows.filter(v => v.session.status !== "archived" && v.session.status !== "on_hold" && v.session.awaiting_input_at).sort((a, b) => a.session.awaiting_input_at!.localeCompare(b.session.awaiting_input_at!));
+export function inboxItems<T extends { session: SessionRow; agents?: AgentRow[] }>(rows: T[], now = Date.now()): T[] {
+  return rows.flatMap(row => {
+    const session = row.session;
+    if (session.status === "archived" || session.status === "on_hold") return [];
+    if (session.awaiting_input_at) return [row];
+    const agents = selectAgentsToRevive(row.agents ?? []).filter(agent => agent.status === "failed" || now - Date.parse(agent.updated_at) >= 60000);
+    if (!agents.length) return [];
+    const time = agents.map(agent => agent.finished_at ?? agent.updated_at).sort()[0]!;
+    const message = `Agents stopped by a lost connection:\n${agents.map(agent => `${agent.id}: ${agent.error?.split("\n")[0] || "runner stopped"}`).join("\n")}`;
+    return [{ ...row, session: { ...session, awaiting_input_at: time, awaiting_reason: "error", awaiting_detail: JSON.stringify({ kind: "error", message }), awaiting_summary: null } }];
+  }).sort((a, b) => a.session.awaiting_input_at!.localeCompare(b.session.awaiting_input_at!));
 }
 export function inboxDetail(session: SessionRow): AwaitingDetail | null {
   try { return session.awaiting_detail ? JSON.parse(session.awaiting_detail) : null; } catch { return null; }
 }
 
-const REASON_LABELS: Record<string, string> = { plan: "plan approval", question: "question", permission: "permission" };
+const REASON_LABELS: Record<string, string> = { plan: "plan approval", question: "question", permission: "permission", error: "error" };
 export function inboxReasonLabel(reason: string | null): string {
   return reason ? REASON_LABELS[reason] ?? reason : "input";
 }
 
 export function inboxHint(reason: string | null, detail: AwaitingDetail | null, expanded = false): string {
   const toggle = `space ${expanded ? "collapse" : "expand"}`;
+  if (reason === "error" || detail?.kind === "error") return `r restart · ${toggle} · o open`;
   if (reason === "plan" || detail?.kind === "plan") return `y approve · n feedback · ${expanded ? "ctrl-d/u scroll · " : ""}${toggle} · o open`;
   if (detail?.kind === "text") return `r reply · ${toggle} · o open`;
   if (detail?.kind === "ask") {
@@ -54,7 +65,7 @@ const BODY_INDENT = "  ";
 
 function bodyText(detail: AwaitingDetail | null): string {
   if (detail?.kind === "plan") return detail.summary;
-  if (detail?.kind === "text" || detail?.kind === "permission") return detail.message;
+  if (detail?.kind === "text" || detail?.kind === "permission" || detail?.kind === "error") return detail.message;
   if (detail?.kind === "ask") return detail.questions.map(q => `${q.question}\n${q.options.map((o, i) => `${i + 1}. ${o.label}${o.description ? ` — ${o.description}` : ""}`).join("\n")}`).join("\n");
   return "";
 }
@@ -121,12 +132,12 @@ export function Inbox({ items, selectedId, width, height, capture, scroll, statu
       const selected = i === selectedIndex;
       const detail = details[i]!;
       const age = Math.max(0, Math.floor((Date.now() - Date.parse(session.awaiting_input_at!)) / 60000));
-      const header = `${selected ? "›" : " "} ${inboxReasonLabel(session.awaiting_reason)} · ${age}m · ${session.id}${session.title ? ` ${session.title}` : ""}`;
+      const header = ` · ${age}m · ${session.id}${session.title ? ` ${session.title}` : ""}`;
       const lines = selected && expanded ? inboxBody(detail, capture, inner, bodyRows, scroll)
         : selected && previews[i]!.length > bodyRows ? (session.awaiting_summary && detail?.kind !== "permission" ? previews[i]!.slice(0, bodyRows) : inboxBody(detail, capture, inner, bodyRows, 0))
         : previews[i]!;
       return <Box key={session.id} flexDirection="column" flexShrink={0} borderStyle="round" borderColor={selected ? "cyan" : "gray"} borderDimColor={!selected}>
-        <Text color={selected ? "cyan" : undefined} wrap="truncate">{header}</Text>
+        <Text color={selected ? "cyan" : undefined} wrap="truncate">{selected ? "›" : " "} <Text color={session.awaiting_reason === "error" ? "red" : undefined}>{inboxReasonLabel(session.awaiting_reason)}</Text>{header}</Text>
         {lines.map((line, j) => <Text key={j} wrap="truncate">{BODY_INDENT}{line}</Text>)}
         {selected && <>
           <Text dimColor wrap="truncate">{BODY_INDENT}{inboxHint(session.awaiting_reason, detail, expanded)}</Text>
