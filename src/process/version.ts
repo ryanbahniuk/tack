@@ -3,6 +3,18 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import { dirname, join, relative } from "node:path";
 import { CONFIG_PATH } from "../paths";
 
+export function findTackRoot(entry: string): string | undefined {
+  try {
+    let root = dirname(realpathSync(entry));
+    while (!existsSync(join(root, "package.json")) || !existsSync(join(root, "src")) || !existsSync(join(root, "bin"))) {
+      const parent = dirname(root);
+      if (parent === root) return undefined;
+      root = parent;
+    }
+    return root;
+  } catch { return undefined; }
+}
+
 /** Exposed separately so hashing can be tested without resetting the process cache. */
 export function codeVersionForEntry(entry: string, execPath = process.execPath): string {
   try {
@@ -10,12 +22,8 @@ export function codeVersionForEntry(entry: string, execPath = process.execPath):
       const stat = statSync(execPath);
       return `binary:${stat.size}:${stat.mtimeMs}`;
     }
-    let root = dirname(realpathSync(entry));
-    while (!existsSync(join(root, "package.json")) || !existsSync(join(root, "src")) || !existsSync(join(root, "bin"))) {
-      const parent = dirname(root);
-      if (parent === root) return "unknown";
-      root = parent;
-    }
+    const root = findTackRoot(entry);
+    if (!root) return "unknown";
     const files: string[] = [join(root, "package.json")];
     const walk = (dir: string) => {
       for (const item of readdirSync(dir, { withFileTypes: true })) {

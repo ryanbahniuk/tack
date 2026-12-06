@@ -863,6 +863,8 @@ either code or config differs; missing/unreadable config returns `unknown`. Ops 
 
 Ops has read-only, prompt-free access to all of `TACK_HOME`.
 
+The ops source tools list, search and read the running Tack build. Compiled builds embed the source; `bun run compile` builds a standalone binary.
+
 Ops config edits: `read_config` returns the raw authored config (with
 `supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings, and
 the denylist. `update_config` takes ordered `set`/`unset` changes on segment paths;
