@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { readmePublishedDecision } from "../src/supervisor/readme-link-hook";
 import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
 import { launchOps } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
@@ -2090,6 +2091,12 @@ if (hidden === "__mcp") {
       }
     }
   } catch { /* best-effort hook; never block the question */ }
+  process.exit(0);
+} else if (hidden === "__readme-published") {
+  try {
+    const result = readmePublishedDecision(await Bun.stdin.text(), process.argv[3]!, process.argv[4]!);
+    if (result.additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: result.additionalContext } }));
+  } catch {}
   process.exit(0);
 } else if (hidden === "__guard-write") {
   let raw = "";

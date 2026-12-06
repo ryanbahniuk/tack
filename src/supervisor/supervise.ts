@@ -322,6 +322,7 @@ export async function superviseInteractive(opts: {
     // Claude only (like the plan hook): flag native questions as needing input.
     onQuestionAsked: usesPlanHook ? selfCommand(awaitQuestionHookArgs(session.id)) : undefined,
     onQuestionAnswered: usesPlanHook ? selfCommand(answeredQuestionHookArgs(session.id)) : undefined,
+    onPagePublished: usesPlanHook ? selfCommand(["__readme-published", session.id, artifactsDir]) : undefined,
     onPermissionPrompt: usesPlanHook ? selfCommand(permissionPromptHookArgs(session.id)) : undefined,
     onPermissionResolved: usesPlanHook
       ? guardOnPermissionMarker(session.id, selfCommand(permissionResolvedHookArgs(session.id)))
