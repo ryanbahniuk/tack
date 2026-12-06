@@ -840,6 +840,8 @@ their own code and config versions at startup. Config versions are SHA-256 hashe
 of `CONFIG_PATH` contents, read fresh on every check. A live component is stale when
 either code or config differs; missing/unreadable config returns `unknown`. Ops stamps code and config versions in its state.json; `tack ops` refreshes a stale live ops session by resuming its conversation with a restart notice.
 
+Ops has read-only, prompt-free access to all of `TACK_HOME`.
+
 Ops config edits: `read_config` returns the raw authored config (with
 `supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings, and
 the denylist. `update_config` takes ordered `set`/`unset` changes on segment paths;
