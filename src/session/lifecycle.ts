@@ -1,5 +1,5 @@
 import { unbootSession } from "../boot";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR } from "../paths";
 import {
@@ -7,8 +7,10 @@ import {
   getAgent,
   getSession,
   listAgents,
+  listSessionJiraTickets,
   listSessionPrs,
   setSessionPrState,
+  type SessionRow,
   type SessionPrRow,
   listInterruptedAgents,
   markAgentInterrupted,
@@ -24,11 +26,13 @@ import { isAlive } from "../process/self";
 import { tmuxKillSession, tmuxKillWorkspaceSession } from "./tmux";
 import { setPrFix } from "./pr-fix";
 import type { TackConfig } from "../config/schema";
+import { selectRuntime } from "../runtimes";
+import { supervisorPromptPath } from "../supervisor/prompt";
 import { buildSessionCloseComment, closePr, ghViewerLogin } from "../projects/prs";
 import { pruneWorktrees, purgeSessionWorktrees, removeDetachedWorktree, removeWorktree, sessionSnapshotsRoot } from "../worktree/worktree";
 
 function kill(pid: number | null | undefined): void {
-  if (!isAlive(pid)) return;
+  if (pid === process.pid || !isAlive(pid)) return;
   try {
     process.kill(pid!, "SIGTERM");
   } catch {
@@ -141,6 +145,36 @@ export function deleteSession(sessionId: string, config?: TackConfig | null): vo
   dbDeleteSession(sessionId);
   for (const dir of [ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR]) {
     rmSync(join(dir, sessionId), { recursive: true, force: true });
+  }
+}
+
+/** Without the prompt hook `first_prompt_at` is never stamped, so such runtimes are never eligible. */
+export function isDiscardableEmptySession(session: SessionRow, runtimeSupportsPromptHook: boolean): boolean {
+  return runtimeSupportsPromptHook
+    && session.first_prompt_at == null
+    && !session.title?.trim()
+    && session.status !== "archived"
+    && !hasStashedPrompt(session.id)
+    && listAgents(session.id).length === 0
+    && listSessionPrs(session.id).length === 0
+    && listSessionJiraTickets(session.id).length === 0;
+}
+
+function hasStashedPrompt(sessionId: string): boolean {
+  try { return readFileSync(supervisorPromptPath(sessionId), "utf8").length > 0; }
+  catch { return false; }
+}
+
+export function discardEmptySessionOnDetach(sessionId: string, config: TackConfig): boolean {
+  try {
+    const session = getSession(sessionId);
+    if (!session?.runtime) return false;
+    const supportsHook = selectRuntime(session.runtime)?.supportsUserPromptHook === true;
+    if (!isDiscardableEmptySession(session, supportsHook)) return false;
+    deleteSession(sessionId, config);
+    return true;
+  } catch {
+    return false;
   }
 }
 

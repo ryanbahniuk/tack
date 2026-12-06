@@ -64,6 +64,15 @@ describe("__approve-prompt", () => {
   });
 });
 
+test("prompt-submit stamps first_prompt_at for chat, slash commands and /approve alike", () => {
+  for (const prompt of ["hello", "/pr-fix", "/approve"]) {
+    const session = createSession({});
+    expect(getSession(session.id)!.first_prompt_at).toBeNull();
+    submit(session.id, JSON.stringify({ prompt }));
+    expect(getSession(session.id)!.first_prompt_at).toBeString();
+  }
+});
+
 test("prompt-submit marks ordinary turns busy and turn-end silently clears the marker", () => {
   const session = createSession({});
   expect(submit(session.id, JSON.stringify({ prompt: "investigate" }))).toBe("");

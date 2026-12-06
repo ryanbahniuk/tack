@@ -461,6 +461,9 @@ const migrations: Migration[] = [
     CREATE INDEX IF NOT EXISTS operational_runs_created ON operational_runs(created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS operational_runs_ref ON operational_runs(kind, ref) WHERE ref IS NOT NULL;
   ` },
+  { version: 31, name: "session_first_prompt_at", sql: ``, addColumns: [
+    { table: "sessions", column: "first_prompt_at", type: "TEXT" },
+  ], postSql: `UPDATE sessions SET first_prompt_at = created_at WHERE first_prompt_at IS NULL;` },
 ];
 
 /** Applies any pending migrations in a single transaction. */
