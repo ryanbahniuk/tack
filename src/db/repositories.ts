@@ -1725,6 +1725,13 @@ export function getBootLink(lock: string): BootLink | null {
 export function listBootLinks(sessionId: string): BootLink[] {
   return getDb().query("SELECT * FROM boot_links WHERE session_id = ? ORDER BY project_name").all(sessionId) as BootLink[];
 }
+export function listBootLinksBySession(ids: readonly string[]): Map<string, BootLink[]> {
+  const result = new Map<string, BootLink[]>();
+  if (!ids.length) return result;
+  const rows = getDb().query(`SELECT * FROM boot_links WHERE session_id IN (${ids.map(() => "?").join(",")}) ORDER BY project_name`).all(...ids) as BootLink[];
+  for (const row of rows) result.set(row.session_id, [...(result.get(row.session_id) ?? []), row]);
+  return result;
+}
 export function deleteBootLink(lock: string): void { getDb().query("DELETE FROM boot_links WHERE lock = ?").run(lock); }
 export function putBootLink(row: BootLink): void {
   const result = getDb().query(`INSERT INTO boot_links (lock, session_id, agent_id, project_name, worktree_path, pid, plan_path, log_path, status, error, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

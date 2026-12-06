@@ -4,7 +4,8 @@ import { readmePublishedDecision } from "../src/supervisor/readme-link-hook";
 import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
 import { launchOps } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
-import { bootSession, unbootSession, bootStatus, bootedFrontends } from "../src/boot";
+import { bootSession, unbootSession, bootStatus, bootedFrontends, listSessionServers, restartServers } from "../src/boot";
+import { bootLogPath } from "../src/boot/exec";
 import { decodePreflight } from "../src/agent/preflight";
 import { followAgent } from "../src/cli/follow";
 import { startRemoteReview } from "../src/session/review";
@@ -16,7 +17,7 @@ import pc from "picocolors";
 import { createInterface } from "node:readline/promises";
 import { tackBugSeed, writeTackBugReport } from "../src/session/bug-report";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG_PATH, collapseHome, expandHome } from "../src/paths";
 import { ensureConfigExists } from "../src/config/ensure";
@@ -1448,10 +1449,10 @@ const sessionShow = defineCommand({
       `  cost ${usd(cost.total)} ${pc.dim(`(supervisor ${cost.supervisor.toFixed(4)} + agents ${cost.agents.toFixed(4)})`)}`,
     );
 
-    const boots = bootStatus(null, id);
+    const boots = listSessionServers(await loadConfig(), id);
     if (boots.length) {
-      console.log(pc.bold("\nBoots"));
-      for (const boot of boots) console.log(`  ${boot.project_name} · ${boot.lock} · ${boot.status} · pid ${boot.pid ?? "-"} · ${boot.url ?? "-"} · ${boot.log_path ?? "-"}`);
+      console.log(pc.bold("\nServers"));
+      for (const boot of boots) console.log(`  ${boot.project} · ${boot.lock ?? "-"} · ${boot.state} · pid ${boot.pid ?? "-"} · ${boot.url ?? "-"} · ${boot.logPath ?? "-"}`);
     }
     console.log(pc.bold(`\nAgents (${agents.length})`));
     if (agents.length === 0) console.log(pc.dim("  none yet"));
@@ -1851,28 +1852,53 @@ const sessionUnboot = defineCommand({
   },
 });
 const sessionBootStatus = defineCommand({
-  meta: { name: "boot-status", description: "Show session boot status" },
-  args: { session: { type: "positional", required: true } },
+  meta: { name: "list", description: "List session servers" },
+  args: { session: { type: "positional", required: true }, probe: { type: "boolean" }, json: { type: "boolean" } },
   async run({ args }) {
     const id = String(args.session); requireSession(id);
-    for (const row of bootStatus(null, id)) console.log(`${row.project_name} · ${row.lock} · ${row.status} · pid ${row.pid ?? "-"} · alive ${row.alive ?? "-"} · healthy ${row.healthy ?? "-"} · ${row.url ?? "-"} · ${row.log_path ?? "-"}`);
+    const servers = listSessionServers(await loadConfig(), id, { probe: args.probe });
+    if (args.json) return console.log(JSON.stringify(servers, null, 2));
+    for (const server of servers) {
+      const glyph = { running: "●", booting: "◌", failed: "✖", down: "⚠", stopped: "○" }[server.state];
+      const elapsed = server.startedAt ? `  up ${Math.max(0, Math.floor((Date.now() - Date.parse(server.startedAt)) / 60000))}m` : "";
+      console.log(`${server.project}  ${glyph} ${server.state}${server.healthy == null ? "" : server.healthy ? "  ✓ healthy" : "  ✗ unhealthy"}${server.url ? `  ${server.url}` : ""}${server.agentId ? `  agent ${server.agentId}` : ""}${elapsed}${server.logPath ? `  log ${server.logPath}` : ""}${server.state === "failed" && server.error ? `  ${server.error.split("\n")[0]}` : ""}`);
+    }
   },
 });
-
 const sessionOpenApp = defineCommand({
-  meta: { name: "open-app", description: "Open booted frontend apps in the browser" },
+  meta: { name: "open", description: "Open session servers in the browser" },
   args: { session: { type: "positional", required: true }, project: { type: "positional", required: false } },
   async run({ args }) {
     const id = String(args.session); requireSession(id);
     const config = await loadConfig();
-    const apps = bootedFrontends(config, id).filter(app => !args.project || app.project === String(args.project));
-    if (!apps.length) {
-      const message = args.project ? `${args.project} is not a booted frontend in ${id}` : listAgents(id).some(a => config.projects.some(p => p.name === a.project_name && p.frontend)) ? "no booted frontend apps · S → b to boot" : "no frontend projects in this session";
-      console.error(message); process.exitCode = 1; return;
-    }
-    for (const app of apps) { openUrl(app.url); console.log(`${app.project} · ${app.url}`); }
+    const servers = listSessionServers(config, id).filter(s => s.state === "running" && s.url && (args.project ? s.project === String(args.project) : s.frontend));
+    if (!servers.length) { console.error(args.project ? `${args.project} is not running or has no URL in ${id}` : `no running frontend servers in ${id}`); process.exitCode = 1; return; }
+    for (const server of servers) { openUrl(server.url!); console.log(`${server.project} · ${server.url}`); }
   },
 });
+const serverRestart = defineCommand({
+  meta: { name: "restart", description: "Restart session servers" },
+  args: { session: { type: "positional", required: true }, project: { type: "positional", required: false }, steal: { type: "boolean" } },
+  async run({ args }) {
+    const id = String(args.session); requireSession(id);
+    const results = restartServers(await loadConfig(), id, { projects: args._.slice(1).map(String), steal: args.steal, onProgress: message => console.error(message) });
+    for (const r of results) console.error(`${r.project}: ${r.status}${r.error ? `: ${r.error}` : ""}`);
+    if (results.some(r => r.status === "failed" || r.status === "locked")) process.exitCode = 1;
+  },
+});
+const serverLogs = defineCommand({
+  meta: { name: "logs", description: "Show a server log" },
+  args: { session: { type: "positional", required: true }, project: { type: "positional", required: true }, lines: { type: "string", alias: "n", default: "200" }, follow: { type: "boolean", alias: "f" } },
+  async run({ args }) {
+    const id = String(args.session); requireSession(id);
+    const path = listSessionServers(await loadConfig(), id).find(s => s.project === String(args.project))?.logPath ?? bootLogPath(id, String(args.project));
+    if (!existsSync(path)) { console.error(`No server log found at ${path}`); process.exitCode = 1; return; }
+    if (!/^\d+$/.test(String(args.lines))) { console.error("--lines must be a non-negative integer"); process.exitCode = 1; return; }
+    const child = spawn("tail", ["-n", String(args.lines), ...(args.follow ? ["-f"] : []), path], { stdio: "inherit" });
+    await new Promise<void>(resolve => { child.on("error", error => { console.error(error.message); process.exitCode = 1; resolve(); }); child.on("exit", code => { if (code) process.exitCode = code; resolve(); }); });
+  },
+});
+const sessionServers = defineCommand({ meta: { name: "servers", alias: "server", description: "Manage session servers" }, subCommands: { list: sessionBootStatus, boot: sessionBoot, stop: sessionUnboot, restart: serverRestart, logs: serverLogs, open: sessionOpenApp } });
 
 // `default: "list"` makes bare `tack session` run the list subcommand.
 // `alias: "sessions"` keeps the plural spelling working for `create`/`list`/
@@ -1881,9 +1907,9 @@ const session = defineCommand({
   meta: {
     name: "session",
     alias: "sessions",
-    description: "Create sessions and manage them (resume, restart, show, boot, unboot, boot-status, open-app, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
+    description: "Create sessions and manage them (resume, restart, show, servers, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
   },
-  subCommands: { boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, docs: sessionDocs, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
+  subCommands: { servers: sessionServers, server: sessionServers, boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, docs: sessionDocs, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
   default: "list",
 });
 
