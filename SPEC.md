@@ -591,7 +591,7 @@ export default ({
   bootRecipes: { compose: { up: ["docker compose up -d"], down: ["docker compose down"], lock: "compose:{project}" } },
   projects: [
     { name, path, description, boot: { recipe: "compose" }, prWatch: { allowAuthors: { bots: ["project-review-bot"], humans: ["alice"] } } },
-    { name: "web", path, description, boot: { run: "bun run dev", env: { PORT: "3001" } } },
+    { name: "web", path, description, frontend: true, boot: { run: "bun run dev", url: "http://localhost:3001", env: { PORT: "3001" } } },
   ],
   models: [
     { name: "opus", runtime: "claude", id: "opus", effort: "high" },
@@ -688,7 +688,7 @@ original teardown even after config changes. Archive and delete unboot; stop doe
 not. `tack session boot-status <session>` shows processes and probes. In the
 session list, `S` → `b` boots and offers worktree choices and lock-steal confirmation;
 `S` → `B` confirms teardown. The booted project badge updates on the normal dashboard
-refresh tick.
+refresh tick. Projects marked `frontend: true` must specify `boot.url` or a URL on their referenced recipe. Use `S` → `w` or `w` to open booted frontend apps; a picker offers individual apps or all when several are running. `tack session open-app <session> [project]` opens them from the CLI.
 
 
 - **`tack dashboard`** — an Ink dashboard: live Session → Agent → PR tree, pid-based

@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
+import { openUrl } from "../src/cli/open-url";
 import { readmePublishedDecision } from "../src/supervisor/readme-link-hook";
 import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
 import { launchOps } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
-import { bootSession, unbootSession, bootStatus } from "../src/boot";
+import { bootSession, unbootSession, bootStatus, bootedFrontends } from "../src/boot";
 import { decodePreflight } from "../src/agent/preflight";
 import { followAgent } from "../src/cli/follow";
 import { startRemoteReview } from "../src/session/review";
@@ -1805,6 +1806,21 @@ const sessionBootStatus = defineCommand({
   },
 });
 
+const sessionOpenApp = defineCommand({
+  meta: { name: "open-app", description: "Open booted frontend apps in the browser" },
+  args: { session: { type: "positional", required: true }, project: { type: "positional", required: false } },
+  async run({ args }) {
+    const id = String(args.session); requireSession(id);
+    const config = await loadConfig();
+    const apps = bootedFrontends(config, id).filter(app => !args.project || app.project === String(args.project));
+    if (!apps.length) {
+      const message = args.project ? `${args.project} is not a booted frontend in ${id}` : listAgents(id).some(a => config.projects.some(p => p.name === a.project_name && p.frontend)) ? "no booted frontend apps · S → b to boot" : "no frontend projects in this session";
+      console.error(message); process.exitCode = 1; return;
+    }
+    for (const app of apps) { openUrl(app.url); console.log(`${app.project} · ${app.url}`); }
+  },
+});
+
 // `default: "list"` makes bare `tack session` run the list subcommand.
 // `alias: "sessions"` keeps the plural spelling working for `create`/`list`/
 // `stop`/etc. (Bare `tack` routes to `create` instead — see `main` below.)
@@ -1812,9 +1828,9 @@ const session = defineCommand({
   meta: {
     name: "session",
     alias: "sessions",
-    description: "Create sessions and manage them (resume, restart, show, boot, unboot, boot-status, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
+    description: "Create sessions and manage them (resume, restart, show, boot, unboot, boot-status, open-app, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
   },
-  subCommands: { boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
+  subCommands: { boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
   default: "list",
 });
 

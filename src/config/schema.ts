@@ -75,6 +75,7 @@ export const ProjectSchema = z.object({
   /** Auto-filled tech-stack facts; optional so hand-authored configs stay valid. */
   metadata: ProjectMetadataSchema.optional(),
   prWatch: z.object({ allowAuthors: AllowAuthorsSchema.default({ bots: [], humans: [] }) }).optional(),
+  frontend: z.boolean().optional(),
   boot: BootRecipeSchema.extend({ recipe: z.string().min(1).optional() }).optional(),
   /** Unioned with the top-level `agentSandbox` for this project's agents. */
   agentSandbox: AgentSandboxSchema.optional(),
