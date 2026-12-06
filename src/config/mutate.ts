@@ -53,6 +53,7 @@ export interface PreparedConfigChange {
   diff: string;
   /** Display form of each change's path, e.g. `models["gpt-5.1"].effort`. */
   changedPaths: string[];
+  changesBoot: boolean;
   /** SHA-256 of `before`; commit aborts if the file no longer hashes to this. */
   hash: string;
 }
@@ -282,7 +283,14 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   if (!intended.success || !isDeepStrictEqual(ConfigSchema.parse(raw), intended.data)) {
     throw new Error("The rewritten config doesn't load back to the requested values (is the edited key spread or computed?). Edit it with `tack config edit`.");
   }
-  return { configPath, before, after, diff: unifiedDiff(before, after, basename(configPath)), changedPaths: changes.map((c) => formatConfigPath(c.path)), hash };
+  const bootBlocks = (config: Record<string, unknown>) => new Map(
+    (Array.isArray(config.projects) ? config.projects : [])
+      .filter((project): project is Record<string, unknown> => isObject(project) && project.boot !== undefined)
+      .map((project) => [String(project.name), project.boot]),
+  );
+  const changesBoot = !isDeepStrictEqual(original.bootRecipes, next.bootRecipes) ||
+    !isDeepStrictEqual(bootBlocks(original), bootBlocks(next));
+  return { configPath, before, after, diff: unifiedDiff(before, after, basename(configPath)), changedPaths: changes.map((c) => formatConfigPath(c.path)), changesBoot, hash };
 }
 
 /**

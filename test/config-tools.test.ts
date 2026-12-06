@@ -203,12 +203,8 @@ test("read_config reports the explicit installer opt-out and project additions",
 });
 
 
-test("confirmation warns about shell commands only for boot paths", () => {
+test("confirmation warns about shell commands only when boot changes", () => {
   const warning = "This change sets shell commands Tack runs when booting session apps, so review them before accepting.";
-  for (const path of [["bootRecipes", "shared"], ["projects", "penny", "boot", "url"]]) {
-    const message = configUpdateMessage("reason", [path.join(".")], "DIFF", [{ op: "unset", path }]);
-    expect(message).toContain(warning + "\n\nDIFF");
-  }
-  expect(configUpdateMessage(warning, ["draftPrs"], "DIFF", [{ op: "unset", path: ["draftPrs"] }]))
-    .not.toContain(warning + "\n\nDIFF");
+  expect(configUpdateMessage("reason", ["projects.new"], "DIFF", true)).toContain(warning + "\n\nDIFF");
+  expect(configUpdateMessage(warning, ["draftPrs"], "DIFF", false)).not.toContain(warning + "\n\nDIFF");
 });

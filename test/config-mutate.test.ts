@@ -188,6 +188,21 @@ describe("text preservation", () => {
 });
 
 describe("boot changes", () => {
+  for (const [label, change, expected] of [
+    ["set project boot", { op: "set", path: ["projects", "tack", "boot"], value: { up: ["x"] } }, true],
+    ["unset boot url", { op: "unset", path: ["projects", "penny", "boot", "url"] }, true],
+    ["add recipe", { op: "set", path: ["bootRecipes", "shared"], value: { up: ["x"] } }, true],
+    ["add project with boot", { op: "set", path: ["projects", "new"], value: { name: "new", path: "/n", description: "N", boot: { up: ["x"] } } }, true],
+    ["replace projects array with boot", { op: "set", path: ["projects"], value: [{ name: "tack", path: "/t", description: "T", boot: { up: ["x"] } }] }, true],
+    ["replace project with different boot", { op: "set", path: ["projects", "penny"], value: { name: "penny", path: "/p", description: "P", boot: { up: ["x"] } } }, true],
+    ["unrelated setting", { op: "set", path: ["draftPrs"], value: false }, false],
+    ["replace project retaining boot", { op: "set", path: ["projects", "penny"], value: { name: "penny", path: "/p", description: "P" } }, false],
+  ] as [string, ConfigChange, boolean][]) {
+    test(`${label} reports changesBoot as ${expected}`, async () => {
+      expect((await prepareConfigChange(configFile(BASE), [change])).changesBoot).toBe(expected);
+    });
+  }
+
   test("sets and unsets project boot settings", async () => {
     const path = configFile(BASE);
     await apply(path, [
