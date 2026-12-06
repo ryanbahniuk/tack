@@ -843,10 +843,10 @@ elicitation, which shows the reason, the paths and the unified diff. Only an acc
 writes. Missing elicitation, decline, cancel or error fail closed, and the
 ops agent is told to send the human to `tack config edit`. The write is an atomic
 rename, done only if the file's SHA-256 still matches the one the diff was computed
-from. `supervisorMcpServers`, `runtimes`, `readAllowlist`, `bootRecipes`,
-`agentSandbox` and project `boot` / `agentSandbox` blocks are refused because they
-run commands or widen access. Replacing a project keeps its `boot` and
-`agentSandbox`. A write changes the config hash, so every live session is
+from. `supervisorMcpServers`, `runtimes`, `readAllowlist`, `agentSandbox` and project
+`agentSandbox` blocks are refused because they run commands or widen access. Boot
+changes include a shell-command warning in the confirmation. Replacing a project
+keeps its `boot` and `agentSandbox` when omitted. A write changes the config hash, so every live session is
 marked stale; this is not restamped. Launch-time settings (`autoOpenPrs`,
 `autoLinkPrs`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.
 Dashboard `C` opens config in `$VISUAL` / `$EDITOR` (fallback `vim`, else `vi`) in every layout,

@@ -7,7 +7,7 @@ import { DEFAULT_UNSANDBOXED_COMMANDS } from "../src/config/schema";
 import { loadConfig } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { createConfigReloader } from "../src/mcp/supervisor-server";
-import { readConfigView, requestConfigUpdate } from "../src/mcp/config-tools";
+import { configUpdateMessage, readConfigView, requestConfigUpdate } from "../src/mcp/config-tools";
 
 const dirs: string[] = [];
 function configFile(src = STARTER_CONFIG): string {
@@ -44,7 +44,9 @@ test("read_config redacts MCP server env and reports effective values and the de
   expect(view.note).toContain("This session can't change the Tack config");
   expect((await readConfigView(path, { canWrite: true })).note).toContain("update_config");
   expect(view.denylisted).toContain("supervisorMcpServers");
-  expect(view.denylisted).toContain("projects.<name>.boot");
+  expect(view.denylisted).not.toContain("projects.<name>.boot");
+  expect(view.denylisted).not.toContain("bootRecipes");
+  expect(view.denylisted).toContain("projects.<name>.agentSandbox");
   // Authored, not parsed: defaults the user never wrote aren't reported as authored.
   expect(view.authored.prWatch).toEqual({});
 });
@@ -198,4 +200,11 @@ test("read_config reports the explicit installer opt-out and project additions",
   };`);
   const view = await readConfigView(path, { env: {}, claudePolicy: { managedDir: "/nonexistent", home: "/nonexistent" } });
   expect(view.effective.agentSandbox).toMatchObject({ unsandboxedCommands: [], tlsTrustBlocked: [], projects: { p: { unsandboxedCommands: ["npm ci"] } } });
+});
+
+
+test("confirmation warns about shell commands only when boot changes", () => {
+  const warning = "This change sets shell commands Tack runs when booting session apps, so review them before accepting.";
+  expect(configUpdateMessage("reason", ["projects.new"], "DIFF", true)).toContain(warning + "\n\nDIFF");
+  expect(configUpdateMessage(warning, ["draftPrs"], "DIFF", false)).not.toContain(warning + "\n\nDIFF");
 });
