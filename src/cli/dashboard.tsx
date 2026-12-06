@@ -994,7 +994,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
     if (sessionRefreshing) return;
     if (frontendPick) {
-      if (input === "q" || key.escape) { setFrontendPick(null); return; }
+      if (input === "q" || key.escape) { setFrontendPick(null); setGlobal("info", "cancelled"); return; }
       if (key.downArrow || input === "j") return setFrontendPick({ ...frontendPick, cursor: Math.min(frontendPick.cursor + 1, frontendPick.apps.length - 1) });
       if (key.upArrow || input === "k") return setFrontendPick({ ...frontendPick, cursor: Math.max(frontendPick.cursor - 1, 0) });
       if (input === "a") { for (const app of frontendPick.apps) openUrl(app.url); setRowStatus(frontendPick.sessionId, "ok", `opened ${frontendPick.apps.length} apps in browser`); setFrontendPick(null); }
@@ -1499,9 +1499,9 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   if (personaPick) return <Picker hint="j/k move · enter review · esc/q cancel"><Text bold>Review {personaPick.sessionId}{personaPick.prId ? ` · #${rows.find(r => r.session.id === personaPick.sessionId)?.prs.find(p => p.id === personaPick.prId)?.number ?? "?"}` : ""} · choose a persona</Text>{personaPick.options.map((p, i) => <Text key={p} color={i === personaPick.cursor ? "cyan" : undefined}>{i === personaPick.cursor ? "❯ " : "  "}{p}</Text>)}</Picker>;
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
+  const frontendCount = config && sessionPickView ? bootedFrontends(config, sessionPickView.session.id).length : 0;
   if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/r/b/B/w/h/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
-    const frontendCount = config ? bootedFrontends(config, sessionPickView.session.id).length : 0;
     const label = a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
     const disabled = (a.key === "w" && !frontendCount) || (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
