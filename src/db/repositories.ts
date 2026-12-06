@@ -525,8 +525,10 @@ export function createAgent(input: {
     now,
     now,
   );
-  // A new fix row is its first run; reused rows record later runs via `insertPrFixRun`.
-  if (input.kind === "pr_fix") insertPrFixRun(id, input.sessionPrId ?? null, input.fixOrigin ?? null, now);
+  // A new fix record is its first run; requeued records record later runs via `insertPrFixRun`.
+  if (input.kind === "pr_fix")
+    insertPrFixRun(id, input.sessionPrId ?? null, input.fixOrigin ?? null, now,
+      { runtime: input.runtime ?? null, model: input.model ?? null, lineage: "fresh" });
   return getAgent(id)!;
 }
 
@@ -981,7 +983,8 @@ export function setAgentFixOutcome(id: string, outcome: AgentFixOutcome, sha?: s
 
 /** Latches post-fix completion, atomically recording its outcome when supplied.
  * Optional for legacy callers; the first stamp/result wins. The agent's open
- * `pr_fix_runs` row (the run being post-fixed) is finished with the same result. */
+ * `pr_fix_runs` row (the run being post-fixed) is finished with the same result
+ * and the agent's current error. */
 export function markAgentPostFixed(id: string, outcome?: AgentFixOutcome, sha?: string): void {
   const db = getDb();
   db.transaction(() => {
@@ -990,17 +993,17 @@ export function markAgentPostFixed(id: string, outcome?: AgentFixOutcome, sha?: 
     const now = nowIso();
     db.prepare(`UPDATE agents SET post_fixed_at = ?, updated_at = ? WHERE id = ?`).run(now, now, id);
     db.prepare(
-      `UPDATE pr_fix_runs SET finished_at = ?, outcome = ?, pushed_sha = ?
+      `UPDATE pr_fix_runs SET finished_at = ?, outcome = ?, pushed_sha = ?, error = (SELECT error FROM agents WHERE id = ?)
         WHERE id = (SELECT id FROM pr_fix_runs WHERE agent_id = ? AND finished_at IS NULL
                      ORDER BY created_at DESC, rowid DESC LIMIT 1)`,
-    ).run(now, outcome ?? null, outcome === "pushed" ? sha ?? null : null, id);
+    ).run(now, outcome ?? null, outcome === "pushed" ? sha ?? null : null, id, id);
   })();
 }
 
 /**
  * How many automatic fix runs were spawned for a PR since `sinceIso` — the input
  * to the `prWatch.maxFixRunsPerDay` cap. Counts `pr_fix_runs`, not agent rows, so a
- * reused fix agent spends budget on every run. Legacy NULL origins count as
+ * requeued fix agent spends budget on every run. Legacy NULL origins count as
  * automatic; supervisor runs are exempt. Failed automatic runs spend budget too,
  * preventing loops.
  */
@@ -1016,7 +1019,7 @@ export function countPrFixRunsSince(sessionPrId: string, sinceIso: string): numb
 }
 
 // ---------------------------------------------------------------------------
-// PR fix runs (one per fix spawn; a reused pr_fix agent has several)
+// PR fix runs (one per fix spawn; a PR's single pr_fix record has several)
 // ---------------------------------------------------------------------------
 
 export interface PrFixRunRow {
@@ -1029,23 +1032,58 @@ export interface PrFixRunRow {
   finished_at: string | null;
   outcome: AgentFixOutcome | null;
   pushed_sha: string | null;
+  runtime: RuntimeKind | null;
+  model: string | null;
+  /** Which conversation the run got; NULL for runs recorded before this existed. */
+  lineage: PrFixRunLineage | null;
+  /** The agent's error when the run was post-fixed. */
+  error: string | null;
 }
 
-/** Records the start of one fix run on `agentId` (a new or a requeued row). */
+export type PrFixRunLineage = "reused" | "continued" | "fresh";
+
+/** Records the start of one fix run on `agentId` (a new or a requeued record). */
 export function insertPrFixRun(
   agentId: string,
   sessionPrId: string | null,
   origin: "auto" | "supervisor" | "dependency" | null,
   createdAt = nowIso(),
+  details: { runtime?: RuntimeKind | null; model?: string | null; lineage?: PrFixRunLineage | null } = {},
 ): PrFixRunRow {
   const id = shortId("fr");
   getDb()
-    .prepare(`INSERT INTO pr_fix_runs (id, agent_id, session_pr_id, origin, created_at) VALUES (?, ?, ?, ?, ?)`)
-    .run(id, agentId, sessionPrId, origin, createdAt);
+    .prepare(`INSERT INTO pr_fix_runs (id, agent_id, session_pr_id, origin, created_at, runtime, model, lineage) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, agentId, sessionPrId, origin, createdAt, details.runtime ?? null, details.model ?? null, details.lineage ?? null);
   return getDb().prepare(`SELECT * FROM pr_fix_runs WHERE id = ?`).get(id) as PrFixRunRow;
 }
 
-/** Drops a run that never launched (a reuse claim rolled back before its runner). */
+/** Records which conversation a run got, once the spawn has chosen it. */
+export function setPrFixRunLineage(id: string, lineage: PrFixRunLineage): void {
+  getDb().prepare(`UPDATE pr_fix_runs SET lineage = ? WHERE id = ?`).run(lineage, id);
+}
+
+/** The run a fix record is currently on (its newest). */
+export function latestPrFixRun(agentId: string): PrFixRunRow | null {
+  return (getDb()
+    .prepare(`SELECT * FROM pr_fix_runs WHERE agent_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+    .get(agentId) as PrFixRunRow) ?? null;
+}
+
+/** Total fix runs per session PR across all of its fix records, for the given
+ * sessions in one query (the dashboard polls this every tick). */
+export function countPrFixRunsBySessionPr(sessionIds: readonly string[]): Map<string, number> {
+  if (!sessionIds.length) return new Map();
+  const rows = getDb()
+    .prepare(
+      `SELECT r.session_pr_id AS pr, COUNT(*) AS n FROM pr_fix_runs r
+         JOIN session_prs p ON p.id = r.session_pr_id
+        WHERE p.session_id IN (${sessionIds.map(() => "?").join(", ")}) GROUP BY r.session_pr_id`,
+    )
+    .all(...sessionIds) as { pr: string; n: number }[];
+  return new Map(rows.map((r) => [r.pr, r.n]));
+}
+
+/** Drops a run that never launched (a claim rolled back before its runner). */
 export function deletePrFixRun(id: string): void {
   getDb().prepare(`DELETE FROM pr_fix_runs WHERE id = ?`).run(id);
 }
@@ -1057,56 +1095,54 @@ export function listPrFixRuns(agentId: string): PrFixRunRow[] {
     .all(agentId) as PrFixRunRow[];
 }
 
-/** The agent columns a reuse claim overwrites — snapshotted so a failed claim can
- * put the row back exactly as it was. */
+/** The agent columns a requeue claim or its conversation choice overwrites —
+ * snapshotted so a failed claim can put the record back exactly as it was. */
 export type PrFixReuseSnapshot = Pick<AgentRow,
-  "id" | "status" | "model" | "error" | "pid" | "finished_at" | "updated_at" | "diff_base" |
+  "id" | "status" | "model" | "runtime" | "error" | "pid" | "finished_at" | "updated_at" | "diff_base" |
   "continuation_prompt_ref" | "continuation_started_at" | "post_fixed_at" | "fix_outcome" |
-  "fix_pushed_sha" | "fix_origin">;
+  "fix_pushed_sha" | "fix_origin" | "resume_ref" | "continues_agent_id" | "worktree_path" | "branch">;
+
+const PR_FIX_SNAPSHOT_COLUMNS = [
+  "status", "model", "runtime", "error", "pid", "finished_at", "updated_at", "diff_base",
+  "continuation_prompt_ref", "continuation_started_at", "post_fixed_at", "fix_outcome",
+  "fix_pushed_sha", "fix_origin", "resume_ref", "continues_agent_id", "worktree_path", "branch",
+] as const;
 
 /**
- * Requeues a finished, post-fixed `pr_fix` row for another run, the way
- * `prepareContinuation` queues a worker: a new continuation prompt, pending, and
- * the per-run fields (post-fix latch, outcome, pushed sha) cleared so the row reads
- * as busy and in flight. Guarded on the row still being done + post-fixed so two
- * claimers can't both take it. Returns the prior values for `restorePrFixAgent`, or
- * null when the row was no longer claimable. Call inside the caller's transaction.
+ * Requeues a PR's post-fixed `pr_fix` record for its next run, however the last run
+ * ended (done, failed or stopped), the way `prepareContinuation` queues a worker: a
+ * new continuation prompt, pending, the chosen model/runtime, and the per-run
+ * fields (error, post-fix latch, outcome, pushed sha) cleared so the record reads
+ * as busy and in flight. Which conversation the run gets is decided afterwards by
+ * the caller. Guarded on the record still being post-fixed so two claimers can't
+ * both take it. Returns the prior values for `restorePrFixAgent`, or null when the
+ * record was no longer claimable. Call inside the caller's transaction.
  */
 export function claimPrFixAgentForReuse(
   id: string,
-  next: { continuationPromptRef: string; model: string; origin: "auto" | "supervisor" | "dependency" },
+  next: { continuationPromptRef: string; model: string; runtime: RuntimeKind; origin: "auto" | "supervisor" | "dependency" },
 ): PrFixReuseSnapshot | null {
   const db = getDb();
   const before = db
-    .prepare(
-      `SELECT id, status, model, error, pid, finished_at, updated_at, diff_base, continuation_prompt_ref,
-              continuation_started_at, post_fixed_at, fix_outcome, fix_pushed_sha, fix_origin
-         FROM agents WHERE id = ?`,
-    )
+    .prepare(`SELECT id, ${PR_FIX_SNAPSHOT_COLUMNS.join(", ")} FROM agents WHERE id = ?`)
     .get(id) as PrFixReuseSnapshot | null;
   if (!before) return null;
   const claimed = db
     .prepare(
-      `UPDATE agents SET continuation_prompt_ref = ?, continuation_started_at = NULL, model = ?, error = NULL,
+      `UPDATE agents SET continuation_prompt_ref = ?, continuation_started_at = NULL, model = ?, runtime = ?, error = NULL,
               status = 'pending', finished_at = NULL, post_fixed_at = NULL, fix_outcome = NULL,
               fix_pushed_sha = NULL, fix_origin = ?, updated_at = ?
-        WHERE id = ? AND kind = 'pr_fix' AND status = 'done' AND post_fixed_at IS NOT NULL`,
+        WHERE id = ? AND kind = 'pr_fix' AND post_fixed_at IS NOT NULL AND status NOT IN ('pending', 'running')`,
     )
-    .run(next.continuationPromptRef, next.model, next.origin, nowIso(), id);
+    .run(next.continuationPromptRef, next.model, next.runtime, next.origin, nowIso(), id);
   return claimed.changes ? before : null;
 }
 
-/** Puts a reuse-claimed row back to its exact pre-claim terminal state. */
+/** Puts a requeue-claimed record back to its exact pre-claim state. */
 export function restorePrFixAgent(s: PrFixReuseSnapshot): void {
   getDb()
-    .prepare(
-      `UPDATE agents SET status = ?, model = ?, error = ?, pid = ?, finished_at = ?, updated_at = ?, diff_base = ?,
-              continuation_prompt_ref = ?, continuation_started_at = ?, post_fixed_at = ?, fix_outcome = ?,
-              fix_pushed_sha = ?, fix_origin = ?
-        WHERE id = ?`,
-    )
-    .run(s.status, s.model, s.error, s.pid, s.finished_at, s.updated_at, s.diff_base, s.continuation_prompt_ref,
-      s.continuation_started_at, s.post_fixed_at, s.fix_outcome, s.fix_pushed_sha, s.fix_origin, s.id);
+    .prepare(`UPDATE agents SET ${PR_FIX_SNAPSHOT_COLUMNS.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`)
+    .run(...PR_FIX_SNAPSHOT_COLUMNS.map((c) => s[c]), s.id);
 }
 
 // ---------------------------------------------------------------------------

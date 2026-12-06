@@ -23,6 +23,7 @@ import {
   getSession,
   listAgents,
   listAgentsBySession,
+  countPrFixRunsBySessionPr,
   listBootProjectsBySession,
   listInterruptedAgents,
   listAllSessionJiraTickets,
@@ -70,6 +71,10 @@ import { SPINNER_FRAMES, clearExpired, clearStatus, hasBusyStatus, renderStatus,
 interface View {
   session: SessionRow;
   agents: AgentRow[];
+  /** `agents` as listed in the session tree and agents panel: one pr-fix line per PR. */
+  shownAgents: AgentRow[];
+  /** Total fix runs per session PR id, across all of that PR's fix records. */
+  fixRuns: Record<string, number>;
   boots: string[];
   prs: SessionPrRow[];
   /** Jira tickets the supervisor linked to this session. */
@@ -129,6 +134,7 @@ function snapshot(showArchived: boolean): View[] {
   const amendmentsBy = listPendingAmendmentsBySession(ids);
   const agentCost = agentCostBySession(ids);
   const openFeedback = countOpenPrFeedbackByPr(ids);
+  const fixRuns = countPrFixRunsBySessionPr(ids);
   const stale = staleSessionIds(sessions);
   return sessions
     .map((session) => {
@@ -137,6 +143,8 @@ function snapshot(showArchived: boolean): View[] {
       return {
         session,
         agents,
+        shownAgents: collapsePrFixAgents(agents),
+        fixRuns: Object.fromEntries(prs.map((pr) => [pr.id, fixRuns.get(pr.id) ?? 0])),
         boots: bootsBy.get(session.id) ?? [],
         prs,
         tickets: ticketsBy.get(session.id) ?? [],
@@ -170,6 +178,14 @@ function snapshot(showArchived: boolean): View[] {
     .sort((a, b) => Number(a.session.status === "on_hold") - Number(b.session.status === "on_hold") || rank(b) - rank(a));
 }
 
+/** Keeps only the newest `pr_fix` record per session PR (legacy sessions have one
+ * per attempt); every other agent passes through in order. */
+export function collapsePrFixAgents(agents: readonly AgentRow[]): AgentRow[] {
+  const newest = new Map<string, string>();
+  for (const a of agents) if (a.kind === "pr_fix" && a.session_pr_id) newest.set(a.session_pr_id, a.id);
+  return agents.filter((a) => a.kind !== "pr_fix" || !a.session_pr_id || newest.get(a.session_pr_id) === a.id);
+}
+
 /** Background polls (gh, Jira) cover only active sessions, even while archived
  * ones are shown: archived work has no watcher to feed and rarely changes. */
 function activeSessionIds(views: readonly View[]): string[] {
@@ -184,8 +200,10 @@ function signature(views: View[]): string {
       (v) =>
         `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.boots.join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
-          .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}`)
+          .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}/${a.runtime ?? ""}/${a.model ?? ""}`)
           .join(",") +
+        ";" +
+        Object.entries(v.fixRuns).map(([pr, n]) => `${pr}=${n}`).join(",") +
         ";" +
         v.prs
           .map((p) => {
@@ -407,8 +425,9 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
       {titleLines.map((line, i) => <Text key={`title-${i}`} dimColor>{TITLE_INDENT}{line}</Text>)}
       {selected && v.session.readme_url ? <Text>    README: {v.session.readme_url}</Text> : null}
       {selected &&
-        v.agents.map((a) => {
+        v.shownAgents.map((a) => {
           const display = agentDisplayStatus(a);
+          const runs = fixRunCount(a, v);
           const terminal = a.status === "done" || a.status === "failed" || a.status === "stopped";
           return (
             <Box key={a.id} flexDirection="column">
@@ -422,6 +441,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
                   </Text>
                 ) : null}
                 {a.cost_source != null ? <Text color="green"> {usd(a.cost)}</Text> : null}
+                {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
                 {a.attempt > 0 ? <Text color="yellow"> ↻{a.attempt}</Text> : null}
               </Text>
               {/* Live "what it's doing now" for a non-terminal agent (#4). */}
@@ -1298,7 +1318,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
     // Agent picker: output and editing both hand the terminal to a child process.
     if (mode === "agents") {
-      const agents = pickerView?.agents ?? [];
+      const agents = pickerView?.shownAgents ?? [];
       if (input === "q" || key.escape || !pickerView) return setMode("list");
       if (input === "n") return openShellPick(pickerView.session.id);
       if (key.downArrow || input === "j") return setAgentCursor((c) => Math.min(c + 1, Math.max(0, agents.length - 1)));
@@ -1306,7 +1326,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (input === "e") {
         const a = agents[Math.min(agentCursor, agents.length - 1)];
         if (!a) return;
-        const target = resolveEditTarget(agents, a.id, existsSync, {});
+        const target = resolveEditTarget(pickerView.agents, a.id, existsSync, {});
         if (!target.ok) {
           if (target.reason === "running") setConfirm({ action: "edit", agentId: a.id, path: a.worktree_path! });
           else setRowStatus(pickerView.session.id, "info", target.message);
@@ -1537,7 +1557,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   }
 
   if (mode === "agents" && pickerView) {
-    return <AgentsPanel view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.agents.length - 1))} status={panelStatus(pickerView.session.id)} frame={frame} confirmText={confirmText} />;
+    return <AgentsPanel view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.shownAgents.length - 1))} status={panelStatus(pickerView.session.id)} frame={frame} confirmText={confirmText} />;
   }
 
   if (mode === "amendments" && pickerView) {
@@ -1743,10 +1763,11 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
         <Text bold>
           Agents of {view.session.id} <Text dimColor>{view.session.title ?? ""}</Text>
         </Text>
-        {view.agents.length === 0 && <Text dimColor>No agents. Press n to open a workspace.</Text>}
-        {view.agents.map((a, i) => {
+        {view.shownAgents.length === 0 && <Text dimColor>No agents. Press n to open a workspace.</Text>}
+        {view.shownAgents.map((a, i) => {
           const display = agentDisplayStatus(a);
           const target = agentViewTarget(a, existsSync);
+          const runs = fixRunCount(a, view);
           return (
             <Text key={a.id}>
               <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
@@ -1760,6 +1781,7 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
                 </Text>
               ) : null}
               {a.cost_source != null ? <Text color="green"> {usd(a.cost)}</Text> : null}
+              {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
               <Text dimColor> {a.project_name}</Text>
               {target.kind !== "none" ? null : <Text dimColor> (no output)</Text>}
               {a.worktree_path ? <Text dimColor> {collapseHome(a.worktree_path)}</Text> : null}
@@ -2066,6 +2088,10 @@ export function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): vo
       if (session && !isAlive(session.jira_watch_pid) && !jiraWatchFinished(id, config)) spawnJiraWatcher(id, config);
     } catch { }
   }
+}
+
+function fixRunCount(a: AgentRow, v: Pick<View, "fixRuns">): number {
+  return a.kind === "pr_fix" && a.session_pr_id ? v.fixRuns[a.session_pr_id] ?? 0 : 0;
 }
 
 export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {

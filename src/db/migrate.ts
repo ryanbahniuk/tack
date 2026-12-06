@@ -461,6 +461,14 @@ const migrations: Migration[] = [
     CREATE INDEX IF NOT EXISTS operational_runs_created ON operational_runs(created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS operational_runs_ref ON operational_runs(kind, ref) WHERE ref IS NOT NULL;
   ` },
+  // One pr_fix record per PR now carries every run, so per-run runtime/model/lineage
+  // and the run's error live on the run row. NULL = recorded before this existed.
+  { version: 31, name: "pr_fix_run_details", sql: ``, addColumns: [
+    { table: "pr_fix_runs", column: "runtime", type: "TEXT" },
+    { table: "pr_fix_runs", column: "model", type: "TEXT" },
+    { table: "pr_fix_runs", column: "lineage", type: "TEXT" },
+    { table: "pr_fix_runs", column: "error", type: "TEXT" },
+  ] },
 ];
 
 /** Applies any pending migrations in a single transaction. */

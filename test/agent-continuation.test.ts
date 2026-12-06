@@ -20,7 +20,7 @@ import * as configLoad from "../src/config/load";
 import { migrate } from "../src/db/migrate";
 import {
   approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getDb, listSessionPrs,
-  listPrFixAgents, listPrFixRuns, listAgentPrFeedback, listUnassignedPrFeedback, listPrFeedback, insertBaselinePrFeedback, insertPrFeedback, assignPrFeedback, markPrFeedbackHandled, setSessionPrStatus, markAgentPostFixed, setAgentCost, setAgentResumeRef, setAgentStatus, setAgentUsage, setAgentWorktree, upsertSessionPr,
+  listPrFixAgents, listPrFixRuns, listAgentPrFeedback, listUnassignedPrFeedback, listPrFeedback, insertBaselinePrFeedback, insertPrFeedback, assignPrFeedback, markPrFeedbackHandled, setSessionPrStatus, markAgentPostFixed, setAgentCost, setAgentResumeRef, setAgentError, setAgentStatus, setAgentUsage, setAgentWorktree, upsertSessionPr,
 } from "../src/db";
 import { readArtifact, writePrDescription, readPrDescription } from "../src/artifacts/store";
 import { prContinuationDecision, prFixBusy, prFixLineageLabel, prLineageHead, spawnPrFixAgent } from "../src/prwatch/watch";
@@ -312,39 +312,41 @@ for (const state of ["merged", "closed"]) {
 }
 
 // ---------------------------------------------------------------------------
-// Reusing a PR's fix agent row across fix runs
+// One pr_fix record per PR, requeued for every fix run
 // ---------------------------------------------------------------------------
 
 const fixOpts = { origin: "auto", conflict: false, baseBranch: "main", title: "PR" } as const;
 
-/** A PR whose first fix run (a new row continuing the author) finished and was
+/** A PR whose first fix run (a new record continuing the author) finished and was
  * post-fixed with `outcome`, leaving a resumable conversation behind. */
-async function firstFix(outcome: "pushed" | "no_changes" | "failed" | "push_rejected" = "pushed") {
+async function firstFix(outcome: "pushed" | "no_changes" | "failed" | "push_rejected" | "stopped" = "pushed") {
   const f = fixture();
   setSessionPrStatus(f.pr.id, { state: "open" });
   const ff = spyOn(worktrees, "fastForwardPrWorktree").mockResolvedValue({ base: "base-1" }); mocks.push(ff);
+  const reset = spyOn(worktrees, "resetPrWorktree").mockImplementation(async (_repo, sessionId, agentId) =>
+    ({ path: `/worktrees/${agentId}`, branch: `tack/${sessionId}/${agentId}`, base: "fresh-base" })); mocks.push(reset);
   const launch = spyOn(detached, "spawnAgentRunner").mockReturnValue(123); mocks.push(launch);
   const first = await spawnPrFixAgent(f.session, f.pr, f.project, f.config, fixOpts);
   expect(first).toMatchObject({ lineage: "continued", continued: f.a.id });
-  setAgentStatus(first.agent.id, outcome === "failed" ? "failed" : "done");
+  setAgentStatus(first.agent.id, outcome === "failed" ? "failed" : outcome === "stopped" ? "stopped" : "done");
   setAgentResumeRef(first.agent.id, "fix-conversation");
   setAgentCost(first.agent.id, 2, "pricing");
   markAgentPostFixed(first.agent.id, outcome, outcome === "pushed" ? "sha-1" : undefined);
-  return { ...f, fix: getAgent(first.agent.id)!, ff, launch, pr: listSessionPrs(f.session.id)[0]! };
+  return { ...f, fix: getAgent(first.agent.id)!, ff, reset, launch, pr: listSessionPrs(f.session.id)[0]! };
 }
 const feedback = (sourceId: string) => ({
   sourceId, kind: "issue_comment" as const, author: "alice", body: `please ${sourceId}`, url: "https://example.com/c", isBot: false,
 });
 
-test("later fixes requeue the same pr_fix row and resume its own conversation with a per-run diff", async () => {
+test("later fixes requeue the same pr_fix record and resume its own conversation with a per-run diff", async () => {
   const { session, project, config, fix, ff, launch, pr } = await firstFix();
   ff.mockResolvedValue({ base: "base-2" });
   writePrDescription(session.id, fix.id, "proposed", "stale");
   const second = await spawnPrFixAgent(session, pr, project, config, { ...fixOpts, fresh: [feedback("IC_2")] });
-  expect(second).toMatchObject({ lineage: "reused", continued: fix.id, items: 1 });
+  expect(second).toMatchObject({ requeued: true, lineage: "reused", continued: fix.id, items: 1 });
   expect(readPrDescription(session.id, fix.id, "proposed")).toBe("");
   expect(second.fallbackReason).toBeUndefined();
-  expect(prFixLineageLabel(second)).toBe(`reused ${fix.id}`);
+  expect(prFixLineageLabel(second)).toBe(`requeued ${fix.id}, resuming its own conversation`);
   expect(listPrFixAgents(pr.id).map(a => a.id)).toEqual([fix.id]);
   expect(second.agent).toMatchObject({
     id: fix.id, status: "pending", post_fixed_at: null, fix_outcome: null, fix_pushed_sha: null,
@@ -382,62 +384,135 @@ test("later fixes requeue the same pr_fix row and resume its own conversation wi
   expect(third).toMatchObject({ lineage: "reused", agent: { id: fix.id, resume_ref: "fix-conversation-2", diff_base: "base-3", fix_origin: "supervisor" } });
   expect(listPrFixAgents(pr.id)).toHaveLength(1);
   expect(listPrFixRuns(fix.id).map(r => r.origin)).toEqual(["auto", "auto", "supervisor"]);
+  expect(listPrFixRuns(fix.id).map(r => r.lineage)).toEqual(["continued", "reused", "reused"]);
 });
 
-for (const reason of ["idle window exceeded", "fresh requested", "runtime mismatch", "previous fix failed", "previous fix push_rejected", "reuse disabled"] as const) {
-  test(`fix reuse falls back to a new row: ${reason}`, async () => {
-    const outcome = reason === "previous fix failed" ? "failed" : reason === "previous fix push_rejected" ? "push_rejected" : "pushed";
+for (const outcome of ["failed", "push_rejected", "stopped"] as const) {
+  test(`a fix record whose last run ended ${outcome} is requeued (same id, new run) and continues the author's conversation`, async () => {
     const { session, project, config, fix, a, pr } = await firstFix(outcome);
-    if (reason === "idle window exceeded") getDb().run("UPDATE agents SET finished_at = '2000-01-01T00:00:00Z' WHERE id = ?", [fix.id]);
-    if (reason === "reuse disabled") config.agentReuse.enabled = false;
-    const before = getAgent(fix.id)!;
-    const result = await spawnPrFixAgent(session, pr, project, config, {
-      ...fixOpts, forceFresh: reason === "fresh requested", model: reason === "runtime mismatch" ? other : undefined,
+    const result = await spawnPrFixAgent(session, pr, project, config, fixOpts);
+    expect(result).toMatchObject({ requeued: true, lineage: "continued", continued: a.id, reuseFallbackReason: `previous fix ${outcome}` });
+    expect(result.agent).toMatchObject({
+      id: fix.id, status: "pending", continues_agent_id: a.id, resume_ref: "conversation", worktree_path: "/tmp",
+      branch: "tack/test", diff_base: "base-1", continuation_started_at: null, fix_outcome: null, error: null, cost: 2,
     });
-    expect(result.agent.id).not.toBe(fix.id);
-    expect(result.reuseFallbackReason).toBe(reason);
-    expect(listPrFixAgents(pr.id).map(r => r.id)).toEqual([fix.id, result.agent.id]);
-    expect(getAgent(fix.id)).toEqual(before);
-    expect(listPrFixRuns(fix.id)).toHaveLength(1);
-    expect(listPrFixRuns(result.agent.id)).toHaveLength(1);
-    // A failed/rejected fix isn't a lineage head, so the new row continues the author.
-    if (outcome !== "pushed") expect(result).toMatchObject({ lineage: "continued", continued: a.id });
-    else expect(result).toMatchObject({ lineage: "fresh", continued: null, fallbackReason: reason });
-    expect(prFixLineageLabel(result)).toContain(`not reused: ${reason}`);
+    expect(listPrFixAgents(pr.id).map(r => r.id)).toEqual([fix.id]);
+    expect(listPrFixRuns(fix.id).map(r => [r.outcome, r.lineage])).toEqual([[outcome, "continued"], [null, "continued"]]);
+    expect(prFixLineageLabel(result)).toBe(`requeued ${fix.id}, continuing ${a.id} (not reused: previous fix ${outcome})`);
+  });
+
+  test(`a fix record whose last run ended ${outcome} with no usable lineage head is requeued with a fresh conversation`, async () => {
+    const { session, project, config, fix, a, pr, reset } = await firstFix(outcome);
+    setAgentStatus(a.id, "failed");
+    const result = await spawnPrFixAgent(session, pr, project, config, fixOpts);
+    expect(result).toMatchObject({ requeued: true, lineage: "fresh", continued: null, fallbackReason: "head is not done" });
+    expect(reset).toHaveBeenCalledWith(project.path, session.id, fix.id, "pr-branch", listPrFixRuns(fix.id)[1]!.id);
+    expect(result.agent).toMatchObject({
+      id: fix.id, resume_ref: null, continues_agent_id: null, continuation_started_at: null,
+      worktree_path: `/worktrees/${fix.id}`, branch: `tack/${session.id}/${fix.id}`, diff_base: "fresh-base",
+    });
+    expect(listPrFixAgents(pr.id)).toHaveLength(1);
+    expect(listPrFixRuns(fix.id).at(-1)).toMatchObject({ lineage: "fresh", runtime: "codex", model: "test" });
   });
 }
 
-test("a reuse whose fast-forward fails restores the old row exactly, then falls back to a new row", async () => {
+for (const reason of ["idle window exceeded", "fresh requested", "reuse disabled"] as const) {
+  test(`a usable fix record that can't resume its conversation (${reason}) is requeued fresh, not as a new record`, async () => {
+    const { session, project, config, fix, pr } = await firstFix();
+    if (reason === "idle window exceeded") getDb().run("UPDATE agents SET finished_at = '2000-01-01T00:00:00Z' WHERE id = ?", [fix.id]);
+    if (reason === "reuse disabled") config.agentReuse.enabled = false;
+    const result = await spawnPrFixAgent(session, pr, project, config, { ...fixOpts, forceFresh: reason === "fresh requested" });
+    expect(result).toMatchObject({ requeued: true, lineage: "fresh", continued: null, fallbackReason: reason, reuseFallbackReason: reason });
+    expect(result.agent.id).toBe(fix.id);
+    expect(listPrFixAgents(pr.id).map(r => r.id)).toEqual([fix.id]);
+    expect(listPrFixRuns(fix.id)).toHaveLength(2);
+    expect(prFixLineageLabel(result)).toBe(`requeued ${fix.id}, fresh conversation: ${reason} (not reused: ${reason})`);
+  });
+}
+
+test("switching a requeued fix record from codex to claude updates its runtime/model and starts a brand-new conversation", async () => {
+  const { session, project, config, fix, pr, reset } = await firstFix();
+  reset.mockResolvedValue({ path: "/tmp", branch: "tack/fresh", base: "fresh-base" });
+  const result = await spawnPrFixAgent(session, pr, project, config, { ...fixOpts, model: other });
+  expect(result).toMatchObject({ lineage: "fresh", reuseFallbackReason: "runtime mismatch", fallbackReason: "runtime mismatch" });
+  expect(getAgent(fix.id)).toMatchObject({ runtime: "claude", model: "other", resume_ref: null, continues_agent_id: null });
+  expect(listPrFixRuns(fix.id).at(-1)).toMatchObject({ runtime: "claude", model: "other", lineage: "fresh" });
+
+  const seen: RunOptions[] = [];
+  mocks.push(spyOn(resolution, "resolveRuntime").mockReturnValue({ kind: "claude", bin: "claude", version: "test", policy: "off", satisfied: true }));
+  mocks.push(spyOn(worktrees, "existingWorktree").mockReturnValue({ repo: "/tmp", path: "/tmp", branch: "b", base: "x" }));
+  mocks.push(spyOn(worktrees, "worktreeDiff").mockReturnValue(""));
+  mocks.push(spyOn(ClaudeRuntime.prototype, "run").mockImplementation(async function* (opts: RunOptions) {
+    seen.push(opts);
+    yield { type: "session", ref: "brand-new" } as AgentEvent;
+    yield { type: "done", ok: true } as AgentEvent;
+  }));
+  for await (const _ of runAgent(fix.id, config, { triggerPrWatch: async () => ({ kind: "disabled" }) })) {}
+  expect(seen[0]).toMatchObject({ resume: false, fork: false });
+  expect(seen[0]!.sessionRef).not.toBe("fix-conversation");
+  expect(seen[0]!.prompt).toContain("PR");
+  expect(getAgent(fix.id)!.resume_ref).toBe("brand-new");
+});
+
+test("a reuse whose fast-forward fails starts fresh on the same record without refetching that head", async () => {
   const { session, project, config, fix, ff, pr } = await firstFix();
-  // An earlier run's handled item stays on the old row untouched.
   const earlier = insertPrFeedback({ sessionPrId: pr.id, sourceId: "IC_1", sourceKind: "issue_comment" });
   assignPrFeedback([earlier.id], fix.id); markPrFeedbackHandled(earlier.id, { replyUrl: "https://example.com/r" });
-  const before = getAgent(fix.id)!;
   let release!: (v: { reason: string }) => void;
   ff.mockImplementation(() => new Promise(resolve => { release = resolve; }));
   mocks.push(spyOn(prs, "fetchPrBody").mockResolvedValue("body"));
-  writePrDescription(session.id, fix.id, "proposed", "stale");
   const pending = spawnPrFixAgent(session, pr, project, config, { ...fixOpts, fresh: [feedback("IC_2")] });
-  // The claim happens before the worktree fetch: the old row is busy, and a racer is refused.
+  // The claim happens before the worktree fetch: the record is busy, and a racer is refused.
   await Promise.resolve();
   expect(getAgent(fix.id)).toMatchObject({ status: "pending", pid: process.pid });
   await expect(spawnPrFixAgent(session, pr, project, config, fixOpts)).rejects.toThrow("already running");
   release({ reason: "non-fast-forwardable head" });
   const result = await pending;
-  expect(ff).toHaveBeenCalledTimes(2); // first fix + this reuse; the fallback doesn't refetch the same head
-  expect(getAgent(fix.id)).toEqual(before);
-  expect(listPrFixRuns(fix.id).map(r => r.outcome)).toEqual(["pushed"]);
-  expect(listAgentPrFeedback(fix.id).map(f => f.source_id)).toEqual(["IC_1"]);
+  expect(ff).toHaveBeenCalledTimes(2);
   expect(result).toMatchObject({
-    lineage: "fresh", continued: null, fallbackReason: "non-fast-forwardable head",
-    reuseFallbackReason: "non-fast-forwardable head", items: 1,
+    requeued: true, lineage: "fresh", continued: null, fallbackReason: "non-fast-forwardable head",
+    reuseFallbackReason: "non-fast-forwardable head", items: 1, agent: { id: fix.id, diff_base: "fresh-base" },
   });
-  expect(result.agent.id).not.toBe(fix.id);
+  expect(listPrFixAgents(pr.id)).toHaveLength(1);
+  expect(listAgentPrFeedback(fix.id).map(f => f.source_id)).toEqual(["IC_1", "IC_2"]);
   expect(readPrDescription(session.id, fix.id, "base")).toBe("body");
-  expect(readPrDescription(session.id, fix.id, "proposed")).toBe("");
-  expect(readPrDescription(session.id, result.agent.id, "base")).toBe("body");
-  expect(readPrDescription(session.id, result.agent.id, "proposed")).toBe("");
-  expect(listAgentPrFeedback(result.agent.id).map(f => f.source_id)).toEqual(["IC_2"]);
+});
+
+test("a fresh run whose worktree reset fails restores the record exactly, deletes the run and throws", async () => {
+  const { session, project, config, fix, a, pr, reset, launch } = await firstFix("failed");
+  setAgentStatus(a.id, "failed");
+  const before = getAgent(fix.id)!;
+  reset.mockResolvedValue({ reason: "remote head fetch failed" });
+  await expect(spawnPrFixAgent(session, pr, project, config, { ...fixOpts, fresh: [feedback("IC_2")] }))
+    .rejects.toThrow("remote head fetch failed");
+  expect(getAgent(fix.id)).toEqual(before);
+  expect(listPrFixRuns(fix.id)).toHaveLength(1);
+  expect(listPrFixAgents(pr.id)).toHaveLength(1);
+  expect(listUnassignedPrFeedback(pr.id).map(f => f.source_id)).toEqual(["IC_2"]);
+  expect(launch).toHaveBeenCalledTimes(1);
+});
+
+test("a continued run that fails to launch restores the record's conversation columns exactly", async () => {
+  const { session, project, config, fix, pr, launch } = await firstFix("push_rejected");
+  getDb().run("UPDATE agents SET continuation_started_at = '2026-01-01T00:00:00Z' WHERE id = ?", [fix.id]);
+  const before = getAgent(fix.id)!;
+  launch.mockImplementation(() => { throw new Error("spawn failed"); });
+  await expect(spawnPrFixAgent(session, pr, project, config, { ...fixOpts, model: { ...model, key: "alternate" } }))
+    .rejects.toThrow("spawn failed");
+  expect(getAgent(fix.id)).toEqual(before);
+  expect(listPrFixRuns(fix.id)).toHaveLength(1);
+});
+
+test("post-fix copies the agent's error into the run it finishes", async () => {
+  const { session, project, config, fix, pr } = await firstFix();
+  expect(listPrFixRuns(fix.id)[0]).toMatchObject({ runtime: "codex", model: "test", lineage: "continued", error: null });
+  await spawnPrFixAgent(session, pr, project, config, fixOpts);
+  setAgentStatus(fix.id, "failed");
+  setAgentError(fix.id, "runtime crashed");
+  markAgentPostFixed(fix.id, "failed");
+  expect(listPrFixRuns(fix.id).map(r => [r.lineage, r.outcome, r.error])).toEqual([
+    ["continued", "pushed", null], ["reused", "failed", "runtime crashed"],
+  ]);
 });
 
 test("a reused row that fails to launch is restored too", async () => {
@@ -475,6 +550,86 @@ test("check_prs lists each fix agent's run history", async () => {
   expect(out.prs[0].fixAgents).toHaveLength(1);
   expect(out.prs[0].fixAgents[0]).toMatchObject({
     id: fix.id, status: "pending",
-    runs: { count: 2, recent: [{ origin: "auto", outcome: "pushed", pushedSha: "sha-1" }, { origin: "auto", outcome: null, finishedAt: null }] },
+    runs: { count: 2, recent: [
+      { origin: "auto", outcome: "pushed", pushedSha: "sha-1", runtime: "codex", model: "test", lineage: "continued", error: null },
+      { origin: "auto", outcome: null, finishedAt: null, runtime: "codex", model: "test", lineage: "reused", error: null },
+    ] },
   });
 });
+
+test("real Git: a fresh run resets only the record's own worktree to the PR head, backing up HEAD and dirty work first", async () => {
+  const { session, project, config, a, pr } = fixture();
+  const root = mkdtempSync(join(tmpdir(), "tack-fresh-git-")); dirs.push(root);
+  const repo = join(root, "repo");
+  const remote = join(root, "origin.git");
+  const peer = join(root, "peer");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const identity = (dir: string) => {
+    git(dir, "config", "user.name", "Test"); git(dir, "config", "user.email", "test@example.com");
+    git(dir, "config", "commit.gpgsign", "false");
+  };
+  git(root, "init", "--bare", remote);
+  git(root, "init", "-b", "main", repo);
+  identity(repo);
+  git(repo, "commit", "--allow-empty", "-m", "Base");
+  git(repo, "remote", "add", "origin", remote);
+  git(repo, "push", "origin", "HEAD:pr-branch");
+  git(root, "clone", "--branch", "pr-branch", remote, peer);
+  identity(peer);
+  const pushRemote = (name: string) => {
+    writeFileSync(join(peer, name), name); git(peer, "add", "."); git(peer, "commit", "-m", name); git(peer, "push");
+    return git(peer, "rev-parse", "HEAD");
+  };
+  mocks.push(spyOn(detached, "spawnAgentRunner").mockReturnValue(123));
+  setSessionPrStatus(pr.id, { state: "open" });
+  const proj = { ...project, path: repo };
+  const opts = { origin: "supervisor", conflict: false, baseBranch: "main", title: "PR" } as const;
+  const finishFailed = (id: string) => { setAgentStatus(id, "failed"); markAgentPostFixed(id, "failed"); };
+
+  // The author's worktree is the lineage head's; its first fix continues it there.
+  setAgentWorktree(a.id, repo, "main");
+  const first = await spawnPrFixAgent(session, pr, proj, config, opts);
+  expect(first).toMatchObject({ lineage: "continued", agent: { worktree_path: repo } });
+  finishFailed(first.agent.id);
+  getDb().run("UPDATE agents SET finished_at = '2000-01-01T00:00:00Z' WHERE id = ?", [a.id]);
+  writeFileSync(join(repo, "author-wip"), "the author's uncommitted work");
+  const authorHead = git(repo, "rev-parse", "HEAD");
+
+  // Fresh, with no directory yet: the record gets its own worktree; the head's is untouched.
+  const head1 = pushRemote("one");
+  const second = await spawnPrFixAgent(session, pr, proj, config, opts);
+  const own = join(worktrees.sessionWorktreesRoot(session.id), first.agent.id);
+  expect(second).toMatchObject({ lineage: "fresh", fallbackReason: "idle window exceeded",
+    agent: { id: first.agent.id, worktree_path: own, branch: `tack/${session.id}/${first.agent.id}`, diff_base: head1, resume_ref: null } });
+  expect(git(repo, "rev-parse", "HEAD")).toBe(authorHead);
+  expect(git(repo, "status", "--porcelain")).toContain("author-wip");
+  expect(git(own, "rev-parse", "HEAD")).toBe(head1);
+  expect(git(repo, "rev-parse", worktrees.baseRef(`tack/${session.id}/${first.agent.id}`))).toBe(head1);
+
+  // Fresh over an existing, dirty worktree: HEAD and the dirty tree are saved first.
+  writeFileSync(join(own, "committed"), "c"); git(own, "add", "."); git(own, "commit", "-m", "Private commit");
+  const privateHead = git(own, "rev-parse", "HEAD");
+  writeFileSync(join(own, "one"), "edited"); writeFileSync(join(own, "untracked"), "u");
+  finishFailed(first.agent.id);
+  const head2 = pushRemote("two");
+  const third = await spawnPrFixAgent(session, pr, proj, config, opts);
+  const runId = listPrFixRuns(first.agent.id).at(-1)!.id;
+  const backup = worktrees.prFixBackupRef(first.agent.id, runId);
+  expect(third).toMatchObject({ lineage: "fresh", agent: { worktree_path: own, diff_base: head2 } });
+  expect(git(repo, "rev-parse", backup)).toBe(privateHead);
+  expect(git(repo, "show", `${backup}-wip:untracked`)).toBe("u");
+  expect(git(repo, "show", `${backup}-wip:one`)).toBe("edited");
+  expect(git(own, "rev-parse", "HEAD")).toBe(head2);
+  expect(git(own, "status", "--porcelain")).toBe("");
+
+  // Branch left behind without its directory: recreated at the PR head, old tip backed up.
+  finishFailed(first.agent.id);
+  rmSync(own, { recursive: true, force: true });
+  const fourth = await spawnPrFixAgent(session, pr, proj, config, opts);
+  expect(fourth).toMatchObject({ lineage: "fresh", agent: { worktree_path: own, diff_base: head2 } });
+  expect(git(own, "rev-parse", "HEAD")).toBe(head2);
+  expect(git(repo, "rev-parse", worktrees.prFixBackupRef(first.agent.id, listPrFixRuns(first.agent.id).at(-1)!.id))).toBe(head2);
+  expect(listPrFixAgents(pr.id).map(r => r.id)).toEqual([first.agent.id]);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(authorHead);
+}, 30_000);

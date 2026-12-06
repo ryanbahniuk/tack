@@ -475,19 +475,20 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     expect(prFixCapReached(pr, config(2))).toEqual({ reached: true, runs: 2 });
   });
 
-  test("fix_pr spawns at the automatic cap and still enforces one fix at a time", async () => {
+  test("fix_pr at the automatic cap requeues the PR's failed fix record fresh and still enforces one fix at a time", async () => {
     const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
     const configModule = await import("../src/config/load");
     const availability = await import("../src/runtimes/availability");
     const detached = await import("../src/agent/detached");
     const prs = await import("../src/projects/prs");
     const watch = await import("../src/prwatch/watch");
-    const { approveSessionPlan } = await import("../src/db");
+    const worktrees = await import("../src/worktree/worktree");
+    const { approveSessionPlan, listPrFixAgents, listPrFixRuns } = await import("../src/db");
     const { runSupervisorServer } = await import("../src/mcp/supervisor-server");
     const prId = freshPr();
     const pr = getDb().query("SELECT session_id FROM session_prs WHERE id = ?").get(prId) as { session_id: string };
     approveSessionPlan(pr.session_id);
-    fixAgent(prId, "failed", { postFixed: true, origin: "auto" });
+    const failed = fixAgent(prId, "failed", { postFixed: true, origin: "auto" });
     const model = { key: "test", name: "Test", runtime: "codex", id: "test" };
     const cfg = {
       projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] },
@@ -500,6 +501,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       spyOn(prs, "fetchPrStatus").mockResolvedValue(status()),
       spyOn(prs, "fetchReviewThreads").mockResolvedValue([]),
       spyOn(watch, "spawnPrWatcher").mockReturnValue(null),
+      spyOn(worktrees, "resetPrWorktree").mockResolvedValue({ path: "/tmp", branch: "b", base: "head" }),
       spyOn(McpServer.prototype, "connect").mockResolvedValue(),
     ];
     const register = spyOn(McpServer.prototype, "registerTool");
@@ -511,10 +513,14 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       }>;
       expect(prFixCapReached(prId, cfg)).toEqual({ reached: true, runs: 1 });
       const result = await fix({ pr: 7, prompt: "Please rename the widget", fresh: true });
-      expect(JSON.parse(result.content[0]!.text)).toMatchObject({ continued: null, fallbackReason: "fresh requested" });
-      const agent = getAgent(JSON.parse(result.content[0]!.text).agentId)!;
-      expect(agent).toMatchObject({ kind: "pr_fix", session_pr_id: prId, fix_origin: "supervisor" });
-      expect(readFileSync(agent.prompt_ref!, "utf8")).toContain("Please rename the widget");
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+        agentId: failed.id, requeued: true, lineage: "fresh", continued: null, fallbackReason: "fresh requested",
+      });
+      const agent = getAgent(failed.id)!;
+      expect(agent).toMatchObject({ kind: "pr_fix", session_pr_id: prId, fix_origin: "supervisor", status: "pending", runtime: "codex", model: "test" });
+      expect(readFileSync(agent.continuation_prompt_ref!, "utf8")).toContain("Please rename the widget");
+      expect(listPrFixAgents(prId)).toHaveLength(1);
+      expect(listPrFixRuns(failed.id).map((r) => r.origin)).toEqual(["auto", "supervisor"]);
       expect(prFixCapReached(prId, cfg)).toEqual({ reached: true, runs: 1 });
       await expect(fix({ pr: 7 })).rejects.toThrow("already running or awaiting its push/replies");
     } finally {
@@ -587,6 +593,24 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       db.exec("DELETE FROM _migrations WHERE version >= 19");
       migrate(db);
       expect(rows()).toHaveLength(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("v31 adds nullable runtime/model/lineage/error to pr_fix_runs, keeping existing runs", () => {
+    const db = new Database(":memory:");
+    try {
+      migrate(db);
+      db.exec(`ALTER TABLE pr_fix_runs DROP COLUMN runtime; ALTER TABLE pr_fix_runs DROP COLUMN model;
+        ALTER TABLE pr_fix_runs DROP COLUMN lineage; ALTER TABLE pr_fix_runs DROP COLUMN error;
+        DELETE FROM _migrations WHERE version >= 31;
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('s', 'active', 'then', 'then');
+        INSERT INTO agents (id, session_id, project_name, status, kind, created_at, updated_at) VALUES ('f', 's', 'app', 'done', 'pr_fix', 'then', 'then');
+        INSERT INTO pr_fix_runs (id, agent_id, created_at) VALUES ('fr_f', 'f', 'then');`);
+      migrate(db); migrate(db);
+      expect(db.query("SELECT id, runtime, model, lineage, error FROM pr_fix_runs").all())
+        .toEqual([{ id: "fr_f", runtime: null, model: null, lineage: null, error: null }]);
     } finally {
       db.close();
     }
