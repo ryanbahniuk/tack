@@ -77,12 +77,45 @@ test("session actions show labels, refuse missing amendments, and open README", 
     expect(ui.frame()).toContain(`Session actions · ${ui.id}`);
     expect(ui.frame()).toContain("View amendments (0)");
     expect(ui.frame()).toContain("Hold (turns PR auto-fix off)");
+    expect(ui.frame()).toContain("PR auto-fix: on → turn off");
     expect(ui.frame()).toContain("Archive");
     await ui.press("m"); expect(sessionRow(ui.frame(), ui.id)).toContain("no pending amendments");
     await ui.press("S"); await ui.press("D"); expect(ui.frame()).toContain(`README actions · ${ui.id}`);
     await ui.press("q"); expect(ui.frame()).toContain("cancelled");
     await ui.press("S"); await ui.press("x"); expect(ui.frame()).toContain(`Stop ${ui.id}`);
     await ui.press("n"); await ui.press("S"); await ui.press("d"); expect(ui.frame()).toContain(`Delete ${ui.id}`);
+  } finally { ui.cleanup(); }
+});
+
+test("session PR auto-fix label shows when it is off", async () => {
+  const ui = await mount({ prs: 0, sessionFixOff: true });
+  try {
+    await ui.press("S");
+    expect(ui.frame()).toContain("PR auto-fix: off → turn on");
+  } finally { ui.cleanup(); }
+});
+
+test("session PR auto-fix toggles without changing active status", async () => {
+  const ui = await mount({ prs: 0 });
+  try {
+    await ui.press("S"); await ui.press("f");
+    expect(getSession(ui.id)?.pr_fix_enabled).toBe(0);
+    expect(getSession(ui.id)?.status).toBe("active");
+    await ui.press("S"); await ui.press("f");
+    expect(getSession(ui.id)?.pr_fix_enabled).toBe(1);
+    expect(getSession(ui.id)?.status).toBe("active");
+  } finally { ui.cleanup(); }
+});
+
+test("session PR auto-fix can be enabled while on hold", async () => {
+  const ui = await mount({ prs: 0 });
+  try {
+    await ui.press("h");
+    expect(getSession(ui.id)?.pr_fix_enabled).toBe(0);
+    await ui.press("\t"); await ui.press("\t");
+    await ui.press("S"); await ui.press("f");
+    expect(getSession(ui.id)?.pr_fix_enabled).toBe(1);
+    expect(getSession(ui.id)?.status).toBe("on_hold");
   } finally { ui.cleanup(); }
 });
 
@@ -107,5 +140,6 @@ test("archived sessions refuse restart and hold and show unarchive", async () =>
     expect(ui.frame()).toContain("Unarchive");
     await ui.press("r"); expect(ui.frame()).toContain("archived · a to unarchive");
     await ui.press("S"); await ui.press("h"); expect(ui.frame()).toContain("archived · a to unarchive");
+    await ui.press("S"); await ui.press("f"); expect(ui.frame()).toContain("archived · a to unarchive");
   } finally { ui.cleanup(); }
 });
