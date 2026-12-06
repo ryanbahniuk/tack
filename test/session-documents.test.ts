@@ -18,7 +18,8 @@ import {
   MAX_DOCUMENT_BYTES, checkDocumentInput, classifyDocument, extractDocumentUrls, linkSessionDocument,
   promptDocumentsNote, runSessionDocs, unescapeDroppedPath, unlinkSessionDocument,
 } from "../src/session/documents";
-import { supervisorAddDirs } from "../src/supervisor/supervise";
+import { interactiveSupervisorDirs, supervisorAddDirs, supervisorOwnedDirs } from "../src/supervisor/supervise";
+import { sessionSnapshotsRoot } from "../src/worktree/worktree";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "tack-docs-"));
 const file = (dir: string, name: string, body = "hello") => { const p = join(dir, name); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, body); return p; };
@@ -279,5 +280,22 @@ describe("schema, config and supervisor launch", () => {
     expect(dirs).toContain(sessionDocumentsDir(session.id));
     expect(dirs.at(-1)).toBe("/extra");
     expect(existsSync(sessionDocumentsDir(session.id))).toBe(true);
+  });
+
+  test("supervisorOwnedDirs is exactly the snapshots root and documents dir, both created, never the read allowlist", () => {
+    const session = createSession({});
+    const dirs = supervisorOwnedDirs(session.id);
+    expect(dirs).toEqual([sessionSnapshotsRoot(session.id), sessionDocumentsDir(session.id)]);
+    for (const dir of dirs) expect(existsSync(dir)).toBe(true);
+    expect(supervisorAddDirs(session.id, { readAllowlist: ["/extra"] })).toEqual([...dirs, "/extra"]);
+  });
+
+  test("the interactive supervisor pre-trusts the documents dir so Claude never asks to add it", () => {
+    const session = createSession({});
+    const { addDirs, trustedDirs } = interactiveSupervisorDirs(session.id, { readAllowlist: ["/extra"] });
+    expect(trustedDirs).toContain(sessionDocumentsDir(session.id));
+    expect(trustedDirs).toContain(sessionSnapshotsRoot(session.id));
+    expect(trustedDirs).not.toContain("/extra");
+    expect(addDirs).toEqual([...trustedDirs!, "/extra"]);
   });
 });

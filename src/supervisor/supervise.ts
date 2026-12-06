@@ -196,12 +196,22 @@ async function* runSupervisor(opts: {
 }
 
 /** Session snapshots and stored documents, created up front so the read grants are valid before first use. */
+export function supervisorOwnedDirs(sessionId: string): string[] {
+  const dirs = [sessionSnapshotsRoot(sessionId), sessionDocumentsDir(sessionId)];
+  for (const dir of dirs) mkdirSync(dir, { recursive: true });
+  return dirs;
+}
+
 export function supervisorAddDirs(sessionId: string, config: Pick<TackConfig, "readAllowlist">): string[] {
-  const snapshots = sessionSnapshotsRoot(sessionId);
-  const documents = sessionDocumentsDir(sessionId);
-  mkdirSync(snapshots, { recursive: true });
-  mkdirSync(documents, { recursive: true });
-  return [snapshots, documents, ...config.readAllowlist];
+  return [...supervisorOwnedDirs(sessionId), ...config.readAllowlist];
+}
+
+/** Interactive read grants: every Tack-owned dir is pre-trusted; user-configured allowlist entries never are. */
+export function interactiveSupervisorDirs(
+  sessionId: string,
+  config: Pick<TackConfig, "readAllowlist">,
+): Pick<RunOptions, "addDirs" | "trustedDirs"> {
+  return { addDirs: supervisorAddDirs(sessionId, config), trustedDirs: supervisorOwnedDirs(sessionId) };
 }
 
 /** Arguments for the silent hook that marks a presented plan as awaiting input. */
@@ -293,7 +303,7 @@ export async function superviseInteractive(opts: {
   // Read access is limited to this session's snapshot worktrees (fresh default-branch
   // checkouts made by `sync_projects`), not the user's possibly-stale checkouts; see
   // `runSupervisor`.
-  const addDirs = supervisorAddDirs(session.id, config);
+  const { addDirs, trustedDirs } = interactiveSupervisorDirs(session.id, config);
   // Fresh claude runs pre-assign a session id so the resume handle + transcript
   // path are known before launch; resumed runs pass the stored one back. Codex
   // can't pre-assign, so a fresh run has none (its id is recovered afterwards).
@@ -310,7 +320,7 @@ export async function superviseInteractive(opts: {
     readOnly: true,
     disallowShell: true,
     addDirs,
-    trustedDirs: [sessionSnapshotsRoot(session.id)],
+    trustedDirs,
     writableDirs: [artifactsDir],
     writeGuard: selfCommand(["__guard-write", artifactsDir]),
     resume,
