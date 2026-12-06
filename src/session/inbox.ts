@@ -14,3 +14,13 @@ export function parseAwaitingDetail(raw: string, kind: "plan" | "ask" | "permiss
   } catch {}
   return null;
 }
+
+export function turnErrorMessage(raw: string): string {
+  try {
+    const input = JSON.parse(raw);
+    const error = typeof input?.error === "string" ? input.error.trim() : "";
+    const details = typeof input?.error_details === "string" ? input.error_details.trim() : "";
+    if (error && details) return `API error (${error}): ${details}`.slice(0, 20000);
+  } catch {}
+  return "Supervisor turn ended with an API error";
+}

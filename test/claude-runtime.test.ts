@@ -250,10 +250,12 @@ test("turn callbacks preserve permission hooks and wire prompt-submit, Stop and 
   const settings = settingsOf({
     onUserPrompt: { command: "/path with spaces/tack", args: ["__approve-prompt", "ses_test"] },
     onTurnEnd: { command: "/path with spaces/tack", args: ["__turn-end", "ses_test"] },
+    onTurnError: { command: "/path with spaces/tack", args: ["__turn-error", "ses_test"] },
   });
   expect(settings.hooks.PreToolUse.length).toBeGreaterThan(0);
   expect(settings.hooks.UserPromptSubmit[0].hooks[0].command).toContain("__approve-prompt");
   expect(settings.hooks.Stop[0].hooks[0].command).toContain("__turn-end");
+  expect(settings.hooks.StopFailure[0].hooks[0].command).toContain("__turn-error");
   expect(settings.hooks.Notification).toEqual([
     { matcher: "idle_prompt", hooks: [{ type: "command", command: settings.hooks.Stop[0].hooks[0].command }] },
   ]);

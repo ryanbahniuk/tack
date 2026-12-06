@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { TackConfig } from "../src/config/schema";
-import { createAgent, createSession, deleteSession, getAgent, getDb, setAgentError, setAgentPid, setAgentStatus, setSessionResumeRef, setSessionStatus, type AgentRow } from "../src/db";
+import { createAgent, createSession, deleteSession, getSession, setSessionAwaitingInput, getAgent, getDb, setAgentError, setAgentPid, setAgentStatus, setSessionResumeRef, setSessionStatus, type AgentRow } from "../src/db";
 import * as detached from "../src/agent/detached";
 import { isTransientError } from "../src/agent/detached";
 import * as repositories from "../src/db/repositories";
@@ -80,6 +80,14 @@ describe("restartSession", () => {
       spawn.mockRestore();
       deleteSession(session.id);
     }
+  });
+  test("restart clears a stored supervisor error", async () => {
+    const session = createSession({});
+    try {
+      setSessionAwaitingInput(session.id, "error", { kind: "error", message: "connection lost" });
+      await restartSession(session.id, config);
+      expect(getSession(session.id)!.awaiting_input_at).toBeNull();
+    } finally { deleteSession(session.id); }
   });
   test("reports a pending plan instead of blocking, and refuses archived sessions", async () => {
     const session = createSession({});

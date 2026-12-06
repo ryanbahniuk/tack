@@ -29,7 +29,8 @@ export type AwaitingDetail =
   | { kind: "plan"; summary: string }
   | { kind: "ask"; questions: Array<{ question: string; header?: string; multiSelect?: boolean; options: Array<{ label: string; description?: string }> }> }
   | { kind: "text"; message: string }
-  | { kind: "permission"; message: string };
+  | { kind: "permission"; message: string }
+  | { kind: "error"; message: string };
 
 export interface SessionRow {
   id: string;
