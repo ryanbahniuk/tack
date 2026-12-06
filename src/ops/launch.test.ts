@@ -9,16 +9,18 @@ test('ops attaches to a live TUI and otherwise resumes a stored conversation', (
   expect(opsDecision(true, 'ref', false)).toBe('attach');
   expect(opsDecision(false, 'ref', false)).toBe('resume');
   expect(opsDecision(false, undefined, false)).toBe('fresh');
-  expect(opsLaunchPlan(true, 'ref', true)).toEqual({ kill: true, decision: 'resume', refreshed: false });
-  expect(opsLaunchPlan(true, 'ref', false)).toEqual({ kill: false, decision: 'attach', refreshed: false });
+  expect(opsLaunchPlan(true, 'ref', true)).toEqual({ kill: true, decision: 'resume', refreshed: false, notify: false });
+  expect(opsLaunchPlan(true, 'ref', false)).toEqual({ kill: false, decision: 'attach', refreshed: false, notify: false });
 });
 
 test('stale live ops sessions refresh while explicit restarts are distinct', () => {
-  expect(opsLaunchPlan(true, 'ref', false, true)).toEqual({ kill: true, decision: 'resume', refreshed: true });
-  expect(opsLaunchPlan(true, undefined, false, true)).toEqual({ kill: true, decision: 'fresh', refreshed: true });
+  expect(opsLaunchPlan(true, 'ref', false, true)).toEqual({ kill: true, decision: 'resume', refreshed: true, notify: true });
+  expect(opsLaunchPlan(true, undefined, false, true)).toEqual({ kill: true, decision: 'fresh', refreshed: true, notify: false });
   expect(opsDecision(true, 'ref', false, true)).toBe('resume');
-  expect(opsLaunchPlan(true, undefined, true, true)).toEqual({ kill: true, decision: 'fresh', refreshed: false });
-  expect(opsLaunchPlan(false, 'ref', false, true)).toEqual({ kill: false, decision: 'resume', refreshed: false });
+  expect(opsLaunchPlan(true, 'ref', true, true)).toEqual({ kill: true, decision: 'resume', refreshed: false, notify: true });
+  expect(opsLaunchPlan(false, 'ref', false, false)).toEqual({ kill: false, decision: 'resume', refreshed: false, notify: false });
+  expect(opsLaunchPlan(true, undefined, true, true)).toEqual({ kill: true, decision: 'fresh', refreshed: false, notify: false });
+  expect(opsLaunchPlan(false, 'ref', false, true)).toEqual({ kill: false, decision: 'resume', refreshed: false, notify: true });
 });
 
 test('ops version stamps determine staleness, except unknown identities', () => {
@@ -52,7 +54,12 @@ test('ops context uses documentation tools and preserves human plan approval', (
   for (const tool of ['tack_cli_help', 'search_tack_docs', 'read_tack_docs', 'read_config', 'update_config', 'operational_cost']) expect(context).toContain(tool);
   expect(context).toContain('Never approve plans');
   expect(context).toContain('read files under the Tack home directly with Read, Grep and Glob');
-  expect(context).toContain('never edit them');
+  expect(context).not.toContain('never edit them');
+  expect(context).toContain('never edit files under the Tack home with file tools');
+  expect(context).toContain('Change the Tack config only through update_config');
+  expect(context).toContain('When the human asks to change a config setting, call update_config');
+  expect(context).toContain('Only direct them to tack config edit after update_config returns written: false');
+  expect(context).toContain('relay its error or note');
 });
 
 test('ops can read the Tack home while Claude retains its write restrictions', () => {
