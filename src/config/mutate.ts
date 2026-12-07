@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSy
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { replaceTopLevelProperty, serializeModels, serializeProjects, serializeRoles, serializeRuntimes, toTsLiteral } from "./edit";
+import { topLevelPropertySource, replaceTopLevelProperty, serializeModels, serializeProjects, serializeRoles, serializeRuntimes, toTsLiteral } from "./edit";
 import { loadConfig } from "./load";
 import { ConfigSchema, ModelSchema, ProjectSchema, RolesSchema, RuntimesSchema, type TackConfig } from "./schema";
 
@@ -30,20 +30,10 @@ export const ConfigChangeSchema = z.object({
 });
 export type ConfigChange = z.infer<typeof ConfigChangeSchema>;
 
-/**
- * Keys a session may never change, at any depth, because each one can run or
- * widen something: `supervisorMcpServers` are arbitrary commands whose tools are
- * auto-allowed, a runtime's `bin` is an arbitrary executable, `readAllowlist`
- * widens what the supervisor can read, and `agentSandbox` widens what agent
- * shell commands can reach. These stay with the human, in their editor.
- */
-export const CONFIG_DENYLIST = ["supervisorMcpServers", "supervisorConnectors", "runtimes", "readAllowlist", "agentSandbox", "projects.<name>.agentSandbox"];
-const DENIED_TOP = new Set(["supervisorMcpServers", "supervisorConnectors", "runtimes", "readAllowlist", "agentSandbox"]);
-const DENIED_PROJECT = ["agentSandbox"] as const;
 const KEPT_PROJECT_ON_REPLACE = ["boot", "agentSandbox"] as const;
 
 /** Arrays addressed by an element identifier rather than an index. */
-const IDENTIFIED: Record<string, string> = { projects: "name", personas: "name", models: "key" };
+const IDENTIFIED: Record<string, string> = { projects: "name", personas: "name", models: "key", supervisorMcpServers: "name", supervisorConnectors: "name" };
 
 export interface PreparedConfigChange {
   configPath: string;
@@ -54,6 +44,7 @@ export interface PreparedConfigChange {
   /** Display form of each change's path, e.g. `models["gpt-5.1"].effort`. */
   changedPaths: string[];
   changesBoot: boolean;
+  changesAccess: string[];
   /** SHA-256 of `before`; commit aborts if the file no longer hashes to this. */
   hash: string;
 }
@@ -67,51 +58,21 @@ export function formatConfigPath(path: string[]): string {
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
-function denied(path: string[]): never {
-  throw new Error(`${formatConfigPath(path)} can't be changed by an agent (it can run commands or widen access). Ask the human to edit it with \`tack config edit\`.`);
+function containsRedacted(value: unknown): boolean {
+  if (typeof value === "string") return value.includes(REDACTED);
+  if (Array.isArray(value)) return value.some(containsRedacted);
+  return isObject(value) && Object.values(value).some(containsRedacted);
 }
 
-/**
- * Refuses denylisted paths up front, for a clear error naming what was asked.
- * `checkDenylistInvariant` re-checks the outcome, so an indirect route (setting
- * the whole `projects` array, renaming a project with an agentSandbox) can't slip by.
- */
-function checkDeniedPath(change: ConfigChange): void {
-  const { path } = change;
-  if (DENIED_TOP.has(path[0]!)) denied(path);
-  if (path[0] === "projects" && path.length >= 3 && (DENIED_PROJECT as readonly string[]).includes(path[2]!)) denied(path);
-  for (const key of DENIED_PROJECT) {
-    const carries = (v: unknown) => isObject(v) && key in v;
-    if (change.op === "set" && path[0] === "projects") {
-      if (path.length === 2 && carries(change.value)) denied([...path, key]);
-      if (path.length === 1 && Array.isArray(change.value) && change.value.some(carries)) denied(["projects", "<name>", key]);
-    }
-  }
-  if (change.op === "set" && path.length === 1 && isObject(change.value)) {
-    // Setting a whole top-level object can't smuggle denylisted keys in either.
-    for (const k of Object.keys(change.value)) if (DENIED_TOP.has(k)) denied([k]);
-  }
-}
-
-/** Every denylisted value must come out of the change exactly as it went in. */
-function checkDenylistInvariant(before: Record<string, unknown>, after: Record<string, unknown>): void {
-  for (const key of DENIED_TOP) if (!isDeepStrictEqual(before[key], after[key])) denied([key]);
-  for (const key of DENIED_PROJECT) {
-    const blocks = (raw: Record<string, unknown>) =>
-      new Map(
-        (Array.isArray(raw.projects) ? raw.projects : [])
-          .filter((p): p is Record<string, unknown> => isObject(p) && p[key] !== undefined)
-          .map((p) => [String(p.name), p[key]]),
-      );
-    const was = blocks(before);
-    const now = blocks(after);
-    for (const [name, block] of was) {
-      // Dropping a project's block (removing the project, or overwriting the
-      // array) is refused too: the human decides what happens to it.
-      if (!now.has(name) || !isDeepStrictEqual(now.get(name), block)) denied(["projects", name, key]);
-    }
-    for (const name of now.keys()) if (!was.has(name)) denied(["projects", name, key]);
-  }
+function hasComputedValues(source: string): boolean {
+  if (/`(?:\\.|[^`])*\$\{/.test(source)) return true;
+  const tokens = source.match(/(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\/|[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|\.\.\.|[^\s])/g) ?? [];
+  const code = tokens.filter((token) => !token.startsWith("//") && !token.startsWith("/*"));
+  return code.some((token, i) => {
+    if (token === "...") return true;
+    if (!/^[A-Za-z_$]/.test(token)) return false;
+    return code[i + 1] !== ":" && !["true", "false", "null"].includes(token);
+  });
 }
 
 /** Applies one change to `root` in place. */
@@ -251,7 +212,7 @@ async function writeValidated(configPath: string, src: string): Promise<{ temp: 
 /**
  * Computes `changes` against the config file and validates the result, without
  * writing it. Changes apply in order, all or nothing (in memory). Throws on a
- * denylisted path, a bad path, a change that leaves the file as it is, or a
+ * redacted value, a bad path, a change that leaves the file as it is, or a
  * result `loadConfig` rejects.
  */
 export async function prepareConfigChange(configPath: string, changes: ConfigChange[]): Promise<PreparedConfigChange> {
@@ -261,15 +222,18 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   const original = await importRaw(configPath, before);
   const next = structuredClone(original);
   for (const change of changes) {
-    checkDeniedPath(change);
+    if (containsRedacted(change.value)) throw new Error("Env/header values in read_config are redacted; set a specific env or header key to its real value, or leave env/headers untouched.");
     applyChange(next, change);
   }
-  checkDenylistInvariant(original, next);
 
   let after = before;
   const touched = [...new Set(changes.map((c) => c.path[0]!))];
   for (const key of touched) {
     if (isDeepStrictEqual(original[key], next[key])) continue;
+    if (key === "supervisorMcpServers") {
+      const source = topLevelPropertySource(before, key);
+      if (source && hasComputedValues(source)) throw new Error("Use `tack config edit` for supervisorMcpServers: rewriting computed values would bake evaluated secrets into the file as literals.");
+    }
     after = replaceTopLevelProperty(after, key, next[key] === undefined ? null : (indent) => renderTopLevel(key, next[key], indent));
   }
   if (after === before) throw new Error("These changes leave the config unchanged.");
@@ -290,7 +254,16 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   );
   const changesBoot = !isDeepStrictEqual(original.bootRecipes, next.bootRecipes) ||
     !isDeepStrictEqual(bootBlocks(original), bootBlocks(next));
-  return { configPath, before, after, diff: unifiedDiff(before, after, basename(configPath)), changedPaths: changes.map((c) => formatConfigPath(c.path)), changesBoot, hash };
+  const changesAccess = ["supervisorMcpServers", "supervisorConnectors", "runtimes", "readAllowlist", "agentSandbox"].filter((key) => !isDeepStrictEqual(original[key], next[key]));
+  const sandboxBlocks = (config: Record<string, unknown>) => new Map(
+    (Array.isArray(config.projects) ? config.projects : []).filter((p): p is Record<string, unknown> => isObject(p) && p.agentSandbox !== undefined).map((p) => [String(p.name), p.agentSandbox]),
+  );
+  const oldSandboxes = sandboxBlocks(original);
+  const newSandboxes = sandboxBlocks(next);
+  for (const name of new Set([...oldSandboxes.keys(), ...newSandboxes.keys()])) {
+    if (!isDeepStrictEqual(oldSandboxes.get(name), newSandboxes.get(name))) changesAccess.push(`projects.${name}.agentSandbox`);
+  }
+  return { configPath, before, after, changesAccess, diff: unifiedDiff(before, after, basename(configPath)), changedPaths: changes.map((c) => formatConfigPath(c.path)), changesBoot, hash };
 }
 
 /**

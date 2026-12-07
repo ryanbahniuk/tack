@@ -50,7 +50,7 @@ export type AllowAuthors = z.infer<typeof AllowAuthorsSchema>;
 /**
  * Extra network hosts and paths a worktree agent's shell commands may use, for
  * toolchains (private gem/npm registries, version managers) the default sandbox
- * blocks. Human-only: it widens the agent sandbox, so sessions can't change it.
+ * blocks. Ops changes require human confirmation because it widens the agent sandbox.
  */
 export const DEFAULT_UNSANDBOXED_COMMANDS = [
   "bundle install", "bundle update", "bundle lock", "bundle add", "gem install",

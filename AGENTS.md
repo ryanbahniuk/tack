@@ -114,7 +114,7 @@ src/artifacts/store.ts   refs → files (the DB only stores paths)
 - **Edit config programmatically:** use `prepareConfigChange` / `commitConfigChange`
   (`src/config/mutate.ts`, behind ops `read_config` / `update_config`): segment paths,
   raw-authored edits, temp-file `loadConfig` validation, hash-checked atomic rename,
-  and a denylist for anything that runs commands or widens access. Block writers in
+  redaction and computed-secret guards, and access warnings in confirmation. Block writers in
   `src/config/edit.ts` rewrite one top-level property via `replaceTopLevelProperty`.
 - **Add a supervisor capability:** add a tool to
   `src/mcp/supervisor-server.ts` and document it in the supervisor context

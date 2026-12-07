@@ -4,7 +4,7 @@ import { blockedTlsTrust } from "../config/tls-trust";
 import { effectiveAgentSandbox, loadConfig } from "../config/load";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
 import { DEFAULT_UNSANDBOXED_COMMANDS, type AgentSandbox } from "../config/schema";
-import { CONFIG_DENYLIST, commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConfig, type ConfigChange } from "../config/mutate";
+import { commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConfig, type ConfigChange } from "../config/mutate";
 import { CONFIG_PATH } from "../paths";
 
 /** What agents actually get after glob expansion and pruning; `readable` includes `writable`. */
@@ -45,14 +45,13 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
     path: configPath,
     authored,
     effective,
-    denylisted: CONFIG_DENYLIST,
-    note: opts.canWrite ? "Change settings with update_config only when the human asks. Denylisted paths can be changed only by the human with `tack config edit`." : "This session can't change the Tack config. To change a setting, the human asks the Tack ops agent (`tack ops`, dashboard `O`) or edits it with `tack config edit`.",
+    note: opts.canWrite ? "Change any setting with update_config only when the human asks; the human confirms the diff." : "This session can't change the Tack config. To change a setting, the human asks the Tack ops agent (`tack ops`, dashboard `O`) or edits it with `tack config edit`.",
   };
 }
 
 const CONFIG_ELICITATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
-export function configUpdateMessage(reason: string, changedPaths: string[], diff: string, changesBoot: boolean): string {
+export function configUpdateMessage(reason: string, changedPaths: string[], diff: string, changesBoot: boolean, changesAccess: string[] = []): string {
   return [
     "The Tack ops agent wants to change your Tack config. Accept to write it; decline to leave the config as it is.",
     "",
@@ -63,6 +62,7 @@ export function configUpdateMessage(reason: string, changedPaths: string[], diff
     "",
     ...(changesBoot
       ? ["This change sets shell commands Tack runs when booting session apps, so review them before accepting.", ""] : []),
+    ...(changesAccess.length ? [`This change affects ${changesAccess.join(", ")}; these settings run commands or widen what agents, supervisors or the sandbox can reach, so review carefully.`, ""] : []),
     diff,
   ].join("\n");
 }
@@ -89,10 +89,10 @@ export async function requestConfigUpdate(
   const { changedPaths, diff } = prepared;
   try {
     if (!client.getClientCapabilities()?.elicitation) {
-      return { written: false, changedPaths, diff, note: `Confirmation prompt unavailable in this session. ${fallback}` };
+      return { written: false, changedPaths, note: `Confirmation prompt unavailable in this session. ${fallback}` };
     }
     const result = await client.elicitInput({
-      message: configUpdateMessage(reason, changedPaths, diff, prepared.changesBoot),
+      message: configUpdateMessage(reason, changedPaths, diff, prepared.changesBoot, prepared.changesAccess),
       requestedSchema: {
         type: "object",
         properties: {

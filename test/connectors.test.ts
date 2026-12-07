@@ -49,8 +49,6 @@ describe("connector configuration", () => {
         writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, supervisorConnectors: ${value} }`);
         await expect(loadConfig(path)).rejects.toThrow("docs");
       }
-      const { CONFIG_DENYLIST } = await import("../src/config/mutate");
-      expect(CONFIG_DENYLIST).toContain("supervisorConnectors");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
