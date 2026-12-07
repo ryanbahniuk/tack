@@ -153,7 +153,7 @@ test("workers have separate logs, affect state, and stop with the server", async
   } finally { unbootSession(config, session.id); mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("worker spawn failure stops the main process and earlier workers", () => {
+test("worker spawn failure stops the main process and earlier workers", async () => {
   const root = mkdtempSync(join(tmpdir(), "tack-worker-failure-")); const db = new Database(":memory:"); migrate(db);
   const mock = spyOn(connection, "getDb").mockReturnValue(db);
   const session = createSession({}); const agent = createAgent({ sessionId: session.id, projectName: "web" });
@@ -162,6 +162,6 @@ test("worker spawn failure stops the main process and earlier workers", () => {
   try {
     mkdirSync(bootLogPath(session.id, "web", "b"), { recursive: true });
     expect(bootSession(config, session.id, { onProgress: msg => { if (msg === "web: sleep 30") Bun.sleepSync(100); } })[0]?.status).toBe("failed");
-    for (const file of ["main.pid", "worker.pid"]) { const pid = Number(readFileSync(join(root, file), "utf8")); expect(processAlive(pid)).toBe(false); }
+    for (const file of ["main.pid", "worker.pid"]) { const pid = Number(readFileSync(join(root, file), "utf8")); for (let i = 0; i < 50 && processAlive(pid); i++) await Bun.sleep(10); expect(processAlive(pid)).toBe(false); }
   } finally { unbootSession(config, session.id); mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
 });
