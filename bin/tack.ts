@@ -5,6 +5,7 @@ import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
 import { launchOps } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
 import { bootSession, unbootSession, bootStatus, bootedFrontends, listSessionServers, restartServers } from "../src/boot";
+import { restoreDisplaced } from "../src/screenshot/boot";
 import { bootLogPath } from "../src/boot/exec";
 import { decodePreflight } from "../src/agent/preflight";
 import { followAgent } from "../src/cli/follow";
@@ -2085,6 +2086,9 @@ if (hidden === "__mcp") {
 } else if (hidden === "__supervisor-mcp") {
   const [, , , sessionId] = process.argv;
   await runSupervisorServer(sessionId!);
+} else if (hidden === "__restore-screenshot-servers") {
+  const [, , , sessionId, agentId] = process.argv;
+  try { restoreDisplaced(await loadConfig(), sessionId!, agentId!); } catch {}
 } else if (hidden === "__run-agent") {
   const [, , , agentId] = process.argv;
   const config = await loadConfig();

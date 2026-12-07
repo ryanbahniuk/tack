@@ -18,6 +18,10 @@ import { BrowserSession, isAllowedBrowserUrl, screenshotSlug } from "../src/scre
 import { chromeArgs, parseDevToolsActivePort, resolveChromePath, type CdpTransport } from "../src/screenshot/chrome";
 import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, screenshotOutput } from "../src/screenshot/attach";
 import { ensureScreenshotBranch, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
+import * as screenshotBoot from "../src/screenshot/boot";
+import * as restoreRunner from "../src/screenshot/restore-runner";
+import * as bootModule from "../src/boot";
+import { stopAgent } from "../src/session/lifecycle";
 import { resolveBootTarget } from "../src/boot/resolve";
 import { startScreenshot } from "../src/session/screenshot";
 import { prepareContinuation } from "../src/agent/continue";
@@ -339,7 +343,7 @@ async function toolNames(sessionId: string, agentId: string): Promise<string[]> 
   const client = new Client({ name: "test", version: "1.0.0" });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try { return (await client.listTools()).tools.map((t) => t.name); }
-  finally { await client.close(); await cleanup(); }
+  finally { await client.close(); cleanup(); }
 }
 
 describe("coordination server", () => {
@@ -388,6 +392,42 @@ describe("coordination server", () => {
     restoreDisplaced(config(), shot.session.id, shot.agent.id, restore);
     restoreDisplaced(config(), shot.session.id, shot.agent.id, restore);
     expect(calls).toEqual([{ session: original.session.id, opts: { projects: ["web"], agents: { web: original.agent.id } } }]);
+  });
+
+  test("restoration skips an original agent whose worktree is missing", async () => {
+    const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
+    const shot = fixture();
+    const original = fixture({ kind: null });
+    setAgentWorktree(original.agent.id, join(tmpdir(), `missing-${original.agent.id}`), "original");
+    await bootForAgent(config(), shot.session.id, shot.agent.id, [], { boot: (() => [{ project: "web", status: "booted", displaced: { sessionId: original.session.id, agentId: original.agent.id } }]) as any });
+    const calls: any[] = [];
+    restoreDisplaced(config(), shot.session.id, shot.agent.id, ((...args: any[]) => { calls.push(args); return []; }) as any);
+    expect(calls).toEqual([]);
+  });
+
+  test("stopping a screenshot agent schedules restoration without booting inline", () => {
+    const shot = fixture();
+    const spawn = spyOn(restoreRunner, "spawnDisplacedRestore").mockImplementation(() => {});
+    const boot = spyOn(bootModule, "bootSession");
+    try {
+      stopAgent(shot.agent.id);
+      expect(spawn).toHaveBeenCalledWith(shot.session.id, shot.agent.id);
+      expect(boot).not.toHaveBeenCalled();
+    } finally { spawn.mockRestore(); boot.mockRestore(); }
+  });
+
+  test("coordination cleanup unboots synchronously without restoring", () => {
+    const shot = fixture();
+    const unboot = spyOn(screenshotBoot, "unbootForAgent").mockReturnValue([]);
+    const restore = spyOn(screenshotBoot, "restoreDisplaced");
+    const load = spyOn(restoreRunner, "spawnDisplacedRestore").mockImplementation(() => {});
+    try {
+      const { cleanup } = createCoordinationServer(shot.session.id, shot.agent.id);
+      cleanup();
+      expect(unboot).toHaveBeenCalledWith(shot.session.id, shot.agent.id);
+      expect(restore).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+    } finally { unboot.mockRestore(); restore.mockRestore(); load.mockRestore(); }
   });
 
   test("restoration skips a deleted original session", async () => {
