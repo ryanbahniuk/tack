@@ -144,8 +144,8 @@ describe("operational repositories", () => {
     db.query("INSERT INTO sessions (id,status,cost,created_at,updated_at) VALUES ('s','active',2,?,?)").run("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
     db.query("INSERT INTO agents (id,session_id,project_name,status,cost,created_at,updated_at) VALUES ('a','s','p','done',3,?,?)").run("2026-01-02T00:00:00.000Z", "2026-01-02T00:00:00.000Z");
     recordOperationalRun({ kind: "title", usd: 9, ok: true }, db);
-    expect(sessionWorkCost(undefined, db)).toEqual({ total: 5, supervisor: 2, agents: 3 });
-    expect(sessionWorkCost("2026-01-02T00:00:00.000Z", db)).toEqual({ total: 3, supervisor: 0, agents: 3 });
+    expect(sessionWorkCost(undefined, db)).toEqual({ total: 5, supervisor: 2, agents: 3, connectors: 0 });
+    expect(sessionWorkCost("2026-01-02T00:00:00.000Z", db)).toEqual({ total: 3, supervisor: 0, agents: 3, connectors: 0 });
     db.close();
   });
 });
@@ -176,7 +176,7 @@ describe("opsCost insights", () => {
 describe("tack cost output", () => {
   const report = {
     since: null,
-    sessionWork: { total: 5.5, supervisor: 2, agents: 3.5 },
+    sessionWork: { total: 5.5, supervisor: 2, agents: 3.5, connectors: 0 },
     operational: { total: 0.62, tokens: 3300, runs: 4, byKind: [{ kind: "readme", runs: 1, tokens: 3000, cost: 0.5 }, { kind: "inbox_summary", runs: 3, tokens: 300, cost: 0.12 }] },
   };
   const plain = (lines: string[]) => lines.map(l => l.replace(/\x1b\[[0-9;]*m/g, ""));

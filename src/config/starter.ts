@@ -111,6 +111,12 @@ export default ({
     // },
   ],
 
+  // Connect the service to your claude.ai account first; copy exact tool names from /mcp.
+  // supervisorConnectors: [{
+  //   name: "claude_ai_Google_Docs",
+  //   tools: [{ name: "read_document", readOnly: true }, "create_document"],
+  // }],
+
   // PR watch: every session with open PRs polls them in the background. New review
   // comments (bots included), failing CI or a merge conflict spawn a fix agent (roles.agent) that
   // fixes what's warranted — or merges the base branch to resolve the conflict — and

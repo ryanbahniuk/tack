@@ -49,6 +49,7 @@ export interface SessionRow {
   /** When the human approved this session's plan (gates `spawn_agent`); null = not
    * yet approved. Background sessions are stamped up front — no human in the loop. */
   plan_approved_at: string | null;
+  plan_ref: string | null;
   /** Ephemeral "supervisor is blocked on a human decision" toggle (e.g. a plan
    * presented via `request_plan_approval`). Set when it blocks, cleared when it proceeds, so it
    * re-arms every iteration. null = not currently waiting. See `awaiting_reason`. */
@@ -495,14 +496,15 @@ export function deleteSession(id: string): void {
 
 /** Total cost of a session: supervisor conversation + all its agents. Derived on
  * read so background agents stay authoritative for their own spend. */
-export function sessionTotalCost(id: string): { supervisor: number; agents: number; total: number } {
+export function sessionTotalCost(id: string): { supervisor: number; agents: number; connectors: number; total: number } {
   const db = getDb();
   const s = (db.prepare(`SELECT cost FROM sessions WHERE id = ?`).get(id) as { cost: number } | null)?.cost ?? 0;
   const a =
     (db.prepare(`SELECT COALESCE(SUM(cost), 0) AS c FROM agents WHERE session_id = ?`).get(id) as {
       c: number;
     }).c ?? 0;
-  return { supervisor: s, agents: a, total: s + a };
+  const connectors = (db.query(`SELECT COALESCE(SUM(cost), 0) AS c FROM connector_runs WHERE session_id = ?`).get(id) as { c: number }).c;
+  return { supervisor: s, agents: a, connectors, total: s + a + connectors };
 }
 
 // ---------------------------------------------------------------------------
@@ -1857,12 +1859,46 @@ export function operationalCostSummary(sinceIso?: string, db: Database = getDb()
   };
 }
 
-export interface SessionWorkCost { total: number; supervisor: number; agents: number }
+export interface SessionWorkCost { total: number; supervisor: number; agents: number; connectors: number }
 
 /** Session work (supervisor + agents) by row creation time, for comparison with operational cost. */
 export function sessionWorkCost(sinceIso?: string, db: Database = getDb()): SessionWorkCost {
   const since = sinceIso ?? "";
   const supervisor = (db.query(`SELECT COALESCE(SUM(cost), 0) AS c FROM sessions WHERE created_at >= ?`).get(since) as { c: number }).c;
   const agents = (db.query(`SELECT COALESCE(SUM(cost), 0) AS c FROM agents WHERE created_at >= ?`).get(since) as { c: number }).c;
-  return { total: supervisor + agents, supervisor, agents };
+  const connectors = (db.query(`SELECT COALESCE(SUM(cost), 0) AS c FROM connector_runs WHERE created_at >= ?`).get(since) as { c: number }).c;
+  return { total: supervisor + agents + connectors, supervisor, agents, connectors };
+}
+
+
+export interface ConnectorRunRow {
+  id: string; session_id: string; connector: string; mode: "read" | "write";
+  status: "running" | "done" | "failed"; model: string | null; runtime: string | null;
+  task_ref: string | null; output_ref: string | null; transcript_ref: string | null;
+  cost: number; cost_source: string | null; tokens_input: number; tokens_output: number;
+  cache_read: number; cache_write: number; error: string | null;
+  created_at: string; updated_at: string; finished_at: string | null;
+}
+export function insertConnectorRun(row: { id: string; sessionId: string; connector: string; mode: string; model: string; taskRef: string; transcriptRef: string }): void {
+  const now = nowIso();
+  getDb().query(`INSERT INTO connector_runs (id, session_id, connector, mode, status, model, runtime, task_ref, transcript_ref, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', ?, 'claude', ?, ?, ?, ?)`).run(row.id, row.sessionId, row.connector, row.mode, row.model, row.taskRef, row.transcriptRef, now, now);
+}
+export function finishConnectorRun(id: string, row: { status: "done" | "failed"; outputRef: string; cost: number; costSource: string | null; input: number; output: number; cacheRead: number; cacheWrite: number; error?: string }): void {
+  const now = nowIso();
+  getDb().query(`UPDATE connector_runs SET status=?, output_ref=?, cost=?, cost_source=?, tokens_input=?, tokens_output=?, cache_read=?, cache_write=?, error=?, updated_at=?, finished_at=? WHERE id=?`).run(row.status, row.outputRef, row.cost, row.costSource, row.input, row.output, row.cacheRead, row.cacheWrite, row.error ?? null, now, now, id);
+}
+export function listConnectorRuns(sessionId: string): ConnectorRunRow[] {
+  return getDb().query(`SELECT * FROM connector_runs WHERE session_id=? ORDER BY created_at`).all(sessionId) as ConnectorRunRow[];
+}
+export function listConnectorRunsBySession(ids: readonly string[]): Map<string, ConnectorRunRow[]> {
+  return groupBySession(getDb().prepare(`SELECT * FROM connector_runs WHERE session_id ${IN_IDS} ORDER BY created_at, rowid`).all(JSON.stringify(ids)) as ConnectorRunRow[]);
+}
+export function connectorCostBySession(ids: readonly string[]): Map<string, number> {
+  const rows = getDb().prepare(`SELECT session_id, COALESCE(SUM(cost), 0) AS c FROM connector_runs WHERE session_id ${IN_IDS} GROUP BY session_id`).all(JSON.stringify(ids)) as { session_id: string; c: number }[];
+  return new Map(rows.map(row => [row.session_id, row.c]));
+}
+export function setSessionPlanRef(id: string, ref: string): void { getDb().query(`UPDATE sessions SET plan_ref=? WHERE id=?`).run(ref, id); }
+export function failInterruptedConnectorRuns(sessionId: string): void {
+  const now = nowIso();
+  getDb().query(`UPDATE connector_runs SET status='failed', error='interrupted', updated_at=?, finished_at=? WHERE session_id=? AND status='running'`).run(now, now, sessionId);
 }

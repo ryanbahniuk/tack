@@ -84,7 +84,27 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
       throw new Error(`projects.${project.name}.frontend is true but it has no boot url; set boot.url (or a url on its boot recipe) to the address the app serves`);
   }
 
+  const connectorNames = new Set<string>();
+  const supervisorConnectors = parsed.supervisorConnectors.map((connector) => {
+    if (connectorNames.has(connector.name)) throw new Error(`Duplicate supervisor connector "${connector.name}".`);
+    connectorNames.add(connector.name);
+    if (!connector.tools.length) throw new Error(`Connector "${connector.name}" has empty tools.`);
+    const names = new Set<string>();
+    const prefix = `mcp__${connector.name}__`;
+    const tools = connector.tools.map((entry) => {
+      const value = typeof entry === "string" ? entry : entry.name;
+      if (!value || value.includes("*") || (value.startsWith("mcp__") && (!value.startsWith(prefix) || value.length === prefix.length)))
+        throw new Error(`Connector "${connector.name}" has invalid tool "${value}".`);
+      const name = value.startsWith("mcp__") ? value : prefix + value;
+      if (names.has(name)) throw new Error(`Connector "${connector.name}" has duplicate tool "${value}".`);
+      names.add(name);
+      return { name, readOnly: typeof entry !== "string" && entry.readOnly === true };
+    });
+    return { name: connector.name, ...(connector.description === undefined ? {} : { description: connector.description }), tools };
+  });
+
   return {
+    supervisorConnectors,
     bootRecipes: parsed.bootRecipes,
     projects: parsed.projects.map((p) => ({
       ...p,
@@ -161,7 +181,7 @@ export function resolveModel(config: TackConfig, key: string): Model {
 
 /** Returns the distinct candidate keys for a functional role, in config order. */
 export function roleModelKeys(config: TackConfig, role: keyof ResolvedRoles): string[] {
-  return config.roles[role];
+  return config.roles[role] ?? [];
 }
 
 /** Picks uniformly among a role's models; a single candidate is always used. */

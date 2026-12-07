@@ -21,6 +21,7 @@ import { existsSync } from "node:fs";
 import { Box, Text, render, useApp, useInput, useStdout } from "ink";
 import {
   agentCostBySession,
+  connectorCostBySession, listConnectorRunsBySession, type ConnectorRunRow,
   countOpenPrFeedbackByPr,
   getSession,
   listAgents,
@@ -85,6 +86,7 @@ interface View {
   /** Jira tickets the supervisor linked to this session. */
   tickets: SessionJiraTicketRow[];
   documents: SessionDocumentRow[];
+  connectorRuns: ConnectorRunRow[];
   cost: number;
   /** Supervisor cost > 0 or any agent has a cost_source; until then `cost` is just column defaults. */
   costReported: boolean;
@@ -140,6 +142,8 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
   const documentsBy = listSessionDocumentsBySession(ids);
   const amendmentsBy = listPendingAmendmentsBySession(ids);
   const agentCost = agentCostBySession(ids);
+  const connectorCosts = connectorCostBySession(ids);
+  const connectorRuns = listConnectorRunsBySession(ids);
   const openFeedback = countOpenPrFeedbackByPr(ids);
   const fixRuns = countPrFixRunsBySessionPr(ids);
   const stale = staleSessionIds(sessions);
@@ -158,12 +162,13 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
         prs,
         tickets: ticketsBy.get(session.id) ?? [],
         documents: documentsBy.get(session.id) ?? [],
+        connectorRuns: connectorRuns.get(session.id) ?? [],
         // Same sum as `sessionTotalCost`: the supervisor's own cost plus its agents'.
-        cost: (session.cost ?? 0) + (agentCost.get(session.id) ?? 0),
-        costReported: (session.cost ?? 0) > 0 || agents.some((a) => a.cost_source != null),
+        cost: (session.cost ?? 0) + (agentCost.get(session.id) ?? 0) + (connectorCosts.get(session.id) ?? 0),
+        costReported: (session.cost ?? 0) > 0 || agents.some((a) => a.cost_source != null) || (connectorRuns.get(session.id) ?? []).some(r => r.cost_source != null),
         live: sessionLive(session),
-        active: sessionActive(session, agents),
-        working: sessionWorking(session),
+        active: sessionActive(session, agents) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
+        working: sessionWorking(session) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
         stale: stale.has(session.id),
         needsInput: sessionNeedsInput(session),
         unread: sessionUnread(session, agents),
@@ -224,7 +229,8 @@ function signature(views: View[]): string {
         ";" +
         v.tickets.map((t) => `${t.key}/${t.status ?? ""}/${t.title ?? ""}/${t.check_result ?? ""}/${t.check_reason ?? ""}`).join(",") +
         ";" +
-        v.documents.map((d) => `${d.id}/${d.title ?? ""}/${d.local_ref ?? ""}`).join(","),
+        v.documents.map((d) => `${d.id}/${d.title ?? ""}/${d.local_ref ?? ""}`).join(",") + ";" +
+        v.connectorRuns.map(r => `${r.id}/${r.status}/${r.cost}`).join(","),
     )
     .join("|");
 }
@@ -515,6 +521,8 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
             <Text dimColor underline={d.kind !== "file"}>{documentLocation(d)}</Text>
           </Text>
         ))}
+      {selected && v.connectorRuns.slice(-3).reverse().map(r => <Text key={r.id}>{"    └─ CONNECTOR "}{r.status === "running" ? "●" : r.status === "done" ? "✔" : "✖"} {r.connector} {r.mode} {usd(r.cost)}</Text>)}
+      {selected && v.connectorRuns.length > 3 && <Text dimColor>{"    └─ +"}{v.connectorRuns.length - 3} more connector runs</Text>}
       {selected && v.servers.map(s => <Text key={`srv-${s.project}`}>{"    └─ SRV "}{s.project} <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.url ? ` ${s.url}` : ""}{s.state === "failed" && s.error ? <Text dimColor> · {oneLine(s.error, 60)}</Text> : null}</Text>)}
     </Box>
   );

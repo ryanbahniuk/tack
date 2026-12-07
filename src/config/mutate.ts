@@ -37,8 +37,8 @@ export type ConfigChange = z.infer<typeof ConfigChangeSchema>;
  * widens what the supervisor can read, and `agentSandbox` widens what agent
  * shell commands can reach. These stay with the human, in their editor.
  */
-export const CONFIG_DENYLIST = ["supervisorMcpServers", "runtimes", "readAllowlist", "agentSandbox", "projects.<name>.agentSandbox"];
-const DENIED_TOP = new Set(["supervisorMcpServers", "runtimes", "readAllowlist", "agentSandbox"]);
+export const CONFIG_DENYLIST = ["supervisorMcpServers", "supervisorConnectors", "runtimes", "readAllowlist", "agentSandbox", "projects.<name>.agentSandbox"];
+const DENIED_TOP = new Set(["supervisorMcpServers", "supervisorConnectors", "runtimes", "readAllowlist", "agentSandbox"]);
 const DENIED_PROJECT = ["agentSandbox"] as const;
 const KEPT_PROJECT_ON_REPLACE = ["boot", "agentSandbox"] as const;
 

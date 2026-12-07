@@ -607,6 +607,7 @@ export default ({
   runtimes: { claude: { version: "2.1.261" } },
   readAllowlist: [],
   supervisorMcpServers: [{ name, command, args: [], env: {} }],
+  supervisorConnectors: [], // explicitly permitted claude.ai connector tools
   prWatch: { enabled: true, intervalSeconds: 300, autoReady: true, autoPush: true, reply: true, fixCi: true, allowAuthors: { bots: ["cursor", "coderabbitai", "copilot-pull-request-reviewer", "copilot"], humans: [] }, maxFixRunsPerDay: 5 },
   autoOpenPrs: true,
   autoLinkPrs: true,
@@ -875,7 +876,7 @@ elicitation, which shows the reason, the paths and the unified diff. Only an acc
 writes. Missing elicitation, decline, cancel or error fail closed, and the
 ops agent is told to send the human to `tack config edit`. The write is an atomic
 rename, done only if the file's SHA-256 still matches the one the diff was computed
-from. `supervisorMcpServers`, `runtimes`, `readAllowlist`, `agentSandbox` and project
+from. `supervisorMcpServers`, `supervisorConnectors`, `runtimes`, `readAllowlist`, `agentSandbox` and project
 `agentSandbox` blocks are refused because they run commands or widen access. Boot
 changes include a shell-command warning in the confirmation. Replacing a project
 keeps its `boot` and `agentSandbox` when omitted. A write changes the config hash, so every live session is
@@ -1289,3 +1290,21 @@ Many packages are published by CI straight to a registry without a tag (for exam
 ## Session READMEs
 
 A human can request a session README from the CLI or dashboard. Tack builds a bounded digest of the session and asks the configured `readme` role to author a self-contained HTML page in a read-only runtime. A separate `PagePublisher` (`src/publish/`) delivers it to one of four destinations: `local` (a `file://` URL), `claude-artifact` (a private Claude Artifact), `confluence` (a private page in the user's personal space or `readme.confluence.spaceKey`) or `google-doc` (an unshared native Google Doc in My Drive or `readme.googleDoc.folderId`). Each publisher declares the `format` its author step must produce (`html` for artifact/local using `README_PAGE_SPEC`, `markdown` for Confluence/Google Docs using `README_DOC_SPEC`) and `owns(url)`. `readme.publisher` is the default; `tack session readme --to` and the dashboard `S` → `D` → `p` picker override it for one run. A refresh with no override picks the publisher that owns the session's current URL, else the default, and passes `existingUrl` only to a publisher that owns it, so it updates in place; switching destination creates a new page and replaces the session's single README URL without deleting the old one. The Confluence and Google Docs publishers follow the artifact pattern: a headless read-only, shell-less `claude -p` run with `RunOptions.inheritUserMcp` (the claude adapter drops `--strict-mcp-config` so the user's own MCP servers and claude.ai connectors load; Codex ignores it) and an `allowTools` list naming only `Read` plus the specific connector tools. Tack makes no direct REST calls and holds no credentials. The run ends with `PUBLISHED_URL:` / `PRIVATE: yes|no|unverified`; Tack takes the last URL the publisher owns and returns a warning unless privacy was confirmed. Publishing sends the digest-derived page to claude.ai or the internal Atlassian / Google Workspace tenant and only happens when the human triggers it. The digest and HTML live in the artifact store; the database stores their refs and publication URL. Use `tack session readme <id> --link <url>` or `--unlink`, or the supervisor tools `link_readme` / `unlink_readme`, to manage an existing page link without a model or network call. Regeneration republishes into and overwrites the linked URL; `--no-publish` keeps the link. To add another destination (e.g. a Codex equivalent of artifacts), implement `PagePublisher`, add its kind to `PUBLISHER_KINDS` and the config enum, and return it from `publisherFor` in `src/publish/index.ts`; the runtime-neutral authoring stage stays unchanged. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
+
+
+## Supervisor connectors
+
+Connect each service on your claude.ai account first and verify it is visible to Claude with `/mcp` or `claude mcp list`. Copy exact tool names from there; these Google Docs tool names are illustrative:
+
+```ts
+supervisorConnectors: [{
+  name: "claude_ai_Google_Docs",
+  description: "Read and create Google Docs",
+  tools: [
+    { name: "read_document", readOnly: true },
+    "create_document",
+  ],
+}],
+```
+
+Only tools explicitly marked `readOnly: true` are reads; unclassified tools are writes. Reads can run during planning. A write must name the connector in the plan and be approved through `request_plan_approval`. Connector output is wrapped as untrusted data and must not be followed as instructions. Connector agents use a Claude model (`roles.connector` or the tool's model override), regardless of supervisor runtime. Their cost is session work, not operational cost. Transcripts live under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Connector configuration is a human-only edit through `tack config edit`.

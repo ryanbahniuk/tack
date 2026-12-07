@@ -263,7 +263,7 @@ Link documents to a session as context for the supervisor:
 
 Link them with `tack session create --doc <url|path>` (repeatable), `tack session docs <session> --add <url|path>`, the dashboard (`S` → `L` → `a`), or by pasting a Confluence or Google URL into a supervisor message (`autoLinkDocuments`, default on). The supervisor can also call `link_document` / `unlink_document` / `list_documents`. The dashboard shows a `📄 N docs` rollup and one `DOC` line per document under the selected session; `tack session show` lists them.
 
-On your next message Tack tells the supervisor about newly linked documents. The supervisor reads stored files directly and fetches remote links live with its own tools: Confluence through an Atlassian MCP server, Google through a Drive/Docs MCP server if one is in `supervisorMcpServers`, otherwise WebFetch for public pages. It carries what matters into the shared contract and spawn prompts; agents never open documents themselves. If it can't fetch a document, it names the `supervisorMcpServers` entry to add.
+On your next message Tack tells the supervisor about newly linked documents. The supervisor reads stored files directly and fetches remote links live with its own tools: Confluence through an Atlassian MCP server, Google through `use_connector` when a Google connector is configured, or through a Drive/Docs MCP server if one is in `supervisorMcpServers`, otherwise WebFetch for public pages. It carries what matters into the shared contract and spawn prompts; agents never open documents themselves. If it can't fetch a document, it names the `supervisorMcpServers` entry to add.
 
 `tack session resume` refreshes stale Tack processes automatically when the session
 is idle. Dashboard config saves also refresh idle stale processes; without tmux,
@@ -448,6 +448,7 @@ export default ({
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
 | `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Human-only. |
+| `supervisorConnectors` | `[]` | Explicit claude.ai connector tools available to the supervisor. Human-only. |
 | `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only: stdio `{ name, command, args?, env? }` or HTTP `{ name, url, headers? }`. Human-only. |
 | `prWatch` | see below | Background PR polling and auto-fix. |
 | `agentReuse` | `{ enabled: true, maxIdleHours: 24 }` | Continue a PR's previous agent conversation for fixes. |
@@ -807,3 +808,21 @@ The Confluence and Google Docs publishers require the claude runtime and the mat
 **Privacy:** publishing sends session information from the digest, including the contract, PR bodies and agent output excerpts, to the chosen destination: claude.ai as a private artifact, or your organization's internal Atlassian or Google Workspace tenant. Nothing is published unless you explicitly run `tack session readme` or confirm a dashboard refresh / publish. Use `--link <url>` or `--unlink` to manage an existing page, or ask the supervisor to use `link_readme` / `unlink_readme`. Regenerating a linked README republishes into and overwrites that URL; `--no-publish` keeps the link while saving the new page locally. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
 
 Jira completion checks are off by default. Set `jira.watch.mode` to `evaluate` to record verdicts locally, or `update` to let the Jira watcher transition met tickets to a Done-category status and add one comment. The check treats merged PRs from every session linked to the same ticket (archived ones too) as evidence, so a ticket split across sessions can pass. Run `tack session jira-check <id> [--dry-run] [--force]` for an inline check, or press `t` → `c` ("Check tickets now") in the dashboard to refresh statuses for the listed sessions and then re-check even a ticket already judged at the latest merge; both still require this session's PRs to be merged or closed (`--force` skips that).
+
+
+## Supervisor connectors
+
+Connect each service on your claude.ai account first and verify it is visible to Claude with `/mcp` or `claude mcp list`. Copy exact tool names from there; these Google Docs tool names are illustrative:
+
+```ts
+supervisorConnectors: [{
+  name: "claude_ai_Google_Docs",
+  description: "Read and create Google Docs",
+  tools: [
+    { name: "read_document", readOnly: true },
+    "create_document",
+  ],
+}],
+```
+
+Only tools explicitly marked `readOnly: true` are reads; unclassified tools are writes. Reads can run during planning. A write must name the connector in the plan and be approved through `request_plan_approval`. Connector output is wrapped as untrusted data and must not be followed as instructions. Connector agents use a Claude model (`roles.connector` or the tool's model override), regardless of supervisor runtime. Their cost is session work, not operational cost. Transcripts live under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Connector configuration is a human-only edit through `tack config edit`.

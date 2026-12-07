@@ -43,6 +43,7 @@ import {
   listPendingAmendments,
   listSessionJiraTickets,
   listSessionDocuments,
+  listConnectorRuns,
   listSessionPrs,
   listSessions,
   listSharedContext,
@@ -1446,9 +1447,17 @@ const sessionShow = defineCommand({
       pc.dim(`  ${s.supervisor_model ?? "?"} (${s.runtime ?? "?"})  ·  ${s.created_at}`),
     );
     console.log(
-      `  cost ${usd(cost.total)} ${pc.dim(`(supervisor ${cost.supervisor.toFixed(4)} + agents ${cost.agents.toFixed(4)})`)}`,
+      `  cost ${usd(cost.total)} ${pc.dim(`(supervisor ${cost.supervisor.toFixed(4)} + agents ${cost.agents.toFixed(4)} + connectors ${cost.connectors.toFixed(4)})`)}`,
     );
 
+    const connectorRuns = listConnectorRuns(id);
+    console.log(pc.bold(`\nConnector runs (${connectorRuns.length})`));
+    if (connectorRuns.length === 0) console.log(pc.dim("  none yet"));
+    for (const run of connectorRuns) {
+      console.log(`  ${run.id}  ${run.status}  ${run.connector}  ${run.mode}  ${run.runtime}:${run.model}  ${usd(run.cost)}  ${run.created_at}`);
+      if (run.transcript_ref) console.log(pc.dim(`    ${run.transcript_ref}`));
+      if (run.error) console.log(`    ${run.error}`);
+    }
     const boots = listSessionServers(await loadConfig(), id);
     if (boots.length) {
       console.log(pc.bold("\nServers"));
