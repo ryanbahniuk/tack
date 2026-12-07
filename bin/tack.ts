@@ -81,6 +81,7 @@ import { checkDocumentInput, documentLabel, documentLocation, linkSessionDocumen
 import { repeatedStringArg } from "../src/cli/args";
 import { AUTO_LINK_BUDGET_MS, autoLinkNote, autoLinkPromptPrs, autoLinkablePrompt, extractPrUrls } from "../src/session/auto-link-prs";
 import { summarizeProject } from "../src/projects/summarize";
+import { cloneDestination, materializeRepo, parseGitHubRepo, type GitHubRepoRef } from "../src/projects/clone";
 import {
   archiveSession,
   closeSessionPrs,
@@ -453,11 +454,12 @@ function gitRootOf(dir: string): string | null {
 /** Summarizes each candidate repo and adds the not-yet-configured ones to the
  * config, skipping anything already present (by name or path). Prints per-repo
  * progress with a spinner and a final summary; returns the projects added. */
-async function addProjects(config: TackConfig, candidates: string[]): Promise<Project[]> {
+async function addProjects(config: TackConfig, candidates: (string | { path: string; repo?: string })[]): Promise<Project[]> {
   const knownNames = new Set(config.projects.map((p) => p.name));
   const knownPaths = new Set(config.projects.map((p) => p.path));
   const entries: Project[] = [];
-  for (const path of candidates) {
+  for (const candidate of candidates) {
+    const { path, repo } = typeof candidate === "string" ? { path: candidate, repo: undefined } : candidate;
     const name = basename(path);
     if (knownNames.has(name) || knownPaths.has(path) || knownPaths.has(collapseHome(path))) {
       console.log(pc.dim(`skipped ${name}: already configured`));
@@ -473,7 +475,7 @@ async function addProjects(config: TackConfig, candidates: string[]): Promise<Pr
       spin.succeed("done");
       console.log(`  ${description}`);
       console.log(pc.dim(`  ${metadata.language} · ${metadata.frameworks.join(", ")}`));
-      entries.push({ name, path: collapseHome(path), description, metadata });
+      entries.push({ name, path: collapseHome(path), ...(repo ? { repo } : {}), description, metadata });
       knownNames.add(name);
     } catch (err) {
       spin.fail("failed");
@@ -510,14 +512,38 @@ async function ensureCwdProject(config: TackConfig): Promise<TackConfig> {
   return await loadConfig();
 }
 
+async function addProjectFromGitHub(config: TackConfig, input: string, ref: GitHubRepoRef): Promise<void> {
+  const dest = cloneDestination(ref, config.projectsDir);
+  if (config.projects.some((p) => p.name === ref.repo || p.path === dest)) {
+    console.log(pc.dim(`skipped ${ref.repo}: already configured`));
+    return;
+  }
+  const spin = startSpinner(`Cloning ${ref.owner}/${ref.repo}`);
+  const result = materializeRepo(input, ref, dest);
+  if (result.status === "skipped") {
+    spin.fail("skipped");
+    console.log(pc.dim(`  ${result.reason}`));
+    return;
+  }
+  spin.succeed(result.status === "reused" ? `reusing ${collapseHome(dest)}` : `cloned to ${collapseHome(dest)}`);
+  const added = await addProjects(config, [{ path: dest, repo: ref.canonicalUrl }]);
+  if (added.length === 0) console.log(pc.dim(`The clone stays at ${collapseHome(dest)}; re-run to reuse it.`));
+}
+
 const projectsAdd = defineCommand({
-  meta: { name: "add", description: "Add a project by path, auto-describing it with a summary model" },
+  meta: { name: "add", description: "Add a project by path or GitHub URL (cloned locally), auto-describing it with a summary model" },
   args: {
-    path: { type: "positional", required: false, description: "Path to the repo to add" },
+    path: { type: "positional", required: false, description: "Path or GitHub URL of the repo to add" },
     all: { type: "boolean", description: "Add every git repo in the current directory" },
   },
   async run({ args }) {
     const config = await requireConfig();
+    const ref = args.path ? parseGitHubRepo(String(args.path)) : null;
+    if (ref && args.all) {
+      console.error(pc.red("--all can't be combined with a GitHub URL."));
+      return process.exit(1);
+    }
+    if (ref) return addProjectFromGitHub(config, String(args.path), ref);
 
     // Resolve the candidate repo paths: every git repo under the current directory
     // with `--all`, otherwise the single path the user named.

@@ -411,13 +411,14 @@ function extraFields(row: object, known: readonly string[]): string[] {
     .map(([k, v]) => `${formatKey(k)}: ${inlineTsLiteral(v)}`);
 }
 
-const PROJECT_FIELDS = ["name", "path", "description", "metadata"] as const;
+const PROJECT_FIELDS = ["name", "path", "repo", "description", "metadata"] as const;
 
 /** Serializes one project to a single-line object literal, keeping every field. */
 function serializeProject(p: Project): string {
   const parts = [
     `name: ${JSON.stringify(p.name)}`,
     `path: ${JSON.stringify(p.path)}`,
+    ...(p.repo ? [`repo: ${JSON.stringify(p.repo)}`] : []),
     `description: ${JSON.stringify(p.description)}`,
   ];
   if (p.metadata) parts.push(`metadata: ${serializeMetadata(p.metadata)}`);

@@ -33,6 +33,8 @@ export const WORKTREES_DIR = join(TACK_HOME, "worktrees");
  * session then per project. Kept apart from WORKTREES_DIR so the supervisor's read
  * grant covers only fresh upstream code, never the agents' in-progress branches. */
 export const SNAPSHOTS_DIR = join(TACK_HOME, "snapshots");
+/** Default home for repos cloned by `tack projects add <github-url>`, as `<owner>/<repo>`. */
+export const REPOS_DIR = join(TACK_HOME, "repos");
 
 /** Expands a leading `~` to the user's home directory. */
 export function expandHome(p: string): string {

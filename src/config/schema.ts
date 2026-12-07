@@ -70,6 +70,8 @@ export type AgentSandbox = z.infer<typeof AgentSandboxSchema>;
 export const ProjectSchema = z.object({
   name: z.string().min(1),
   path: z.string().min(1),
+  /** Canonical GitHub URL, set when the project was added from one. */
+  repo: z.string().min(1).optional(),
   /** Load-bearing: the supervisor reasons over this to pick relevant repos. */
   description: z.string().min(1),
   /** Auto-filled tech-stack facts; optional so hand-authored configs stay valid. */
@@ -300,6 +302,8 @@ export type SupervisorConnector = { name: string; description?: string; tools: {
 
 export const ConfigSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
+  /** Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `REPOS_DIR/<owner>/<repo>`. */
+  projectsDir: z.string().min(1).optional(),
   bootRecipes: z.record(z.string(), BootRecipeSchema).default({}),
   models: z.array(ModelSchema).default([]),
   roles: RolesSchema,
@@ -358,6 +362,7 @@ export type TackConfigInput = z.input<typeof ConfigSchema>;
 /** Fully resolved config used throughout the app (paths home-expanded, roles normalized). */
 export interface TackConfig {
   projects: Project[];
+  projectsDir?: string;
   bootRecipes: Record<string, BootRecipe>;
   models: Model[];
   roles: ResolvedRoles;

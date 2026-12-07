@@ -72,6 +72,7 @@ Tack uses your existing logins and never manages credentials itself.
 
 ```bash
 tack projects add ~/Code/my-app   # add a repo by path
+tack projects add https://github.com/owner/repo   # or clone from GitHub
 tack projects add --all           # or every git repo in the current directory
 ```
 
@@ -444,6 +445,7 @@ export default ({
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `projects` | `[]` | Repos the supervisor can reason over. |
+| `projectsDir` | unset | Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `~/.tack/repos/<owner>/<repo>`. |
 | `models` | `[]` | Models available to roles and personas. |
 | `roles` | **required** | `supervisor`, `agent`, `summary`: model key(s). |
 | `personas` | `[]` | Reviewer lenses for persona reviews. |
@@ -465,7 +467,7 @@ export default ({
 
 ```bash
 tack projects                    # list (same as `tack projects list`)
-tack projects add <path> | --all
+tack projects add <path|github-url> | --all
 tack projects refresh <name|path> | --all   # re-summarize description + metadata in place
 tack projects remove <name|path>
 ```
@@ -474,6 +476,7 @@ tack projects remove <name|path>
 | --- | --- | --- |
 | `name` | yes | Shown in the dashboard and used by the supervisor. |
 | `path` | yes | `~` is expanded. |
+| `repo` | no | Set when added from a GitHub URL; the canonical repo URL. |
 | `description` | yes | **This field is load-bearing.** The supervisor uses it to choose which repos to snapshot *before* reading any code. |
 | `metadata` | no | `{ language, frameworks[] }`, used to route on tech stack. |
 | `projects[].prWatch.allowAuthors` | no | GitHub authors added to the global `bots` and `humans` allow-lists for this project. |
@@ -482,7 +485,14 @@ tack projects remove <name|path>
 For example, set `prWatch: { allowAuthors: { bots: ["project-review-bot"], humans: ["alice"] } }` on a project.
 
 `projects add` and `projects refresh` have the summary model write `description`
-and `metadata` for you. `tack session create` also auto-registers the current git
+and `metadata` for you.
+
+Given a GitHub URL (`https://`, `git@github.com:`, `ssh://` or bare `github.com/owner/repo`),
+`projects add` clones it with `git clone` to `<projectsDir>/<repo>`, or to
+`~/.tack/repos/<owner>/<repo>` when `projectsDir` is unset, then registers it like a
+path. A project with the same name or destination is skipped without cloning. An
+existing destination is reused when its `origin` is the same GitHub repo, and skipped
+otherwise. If summarizing fails, the clone stays in place so a re-run reuses it. `tack session create` also auto-registers the current git
 repo if it isn't configured yet.
 
 ### Agent sandbox
