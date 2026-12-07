@@ -347,6 +347,11 @@ describe("buildPrFixPrompt", () => {
     expect(prompt.slice(prompt.indexOf("## Rules"))).toContain("report_pr_description");
   });
 
+  test("tells the fix agent to keep an existing screenshots section verbatim in a reported description", () => {
+    const prompt = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items: [], description: "Body\n\n## Screenshots\n\n![home](https://x)" });
+    expect(prompt).toContain("Keep an existing `## Screenshots` section verbatim in any body you report.");
+  });
+
   test("without a conflict: lists every item and the reporting rules, no merge step", () => {
     const p = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items });
     expect(p).toContain("Add widgets");

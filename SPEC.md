@@ -696,6 +696,28 @@ original teardown even after config changes. Archive and delete unboot; stop doe
 not. `tack session servers list <session> [--probe] [--json]` shows server states and optional health probes. The `stop`, `restart`, `logs`, and `open` subcommands manage servers. In the session list, `S` → `b` opens the Servers panel, with worktree choices, lock-steal confirmation, and confirmed teardown. The booted project badge updates on the normal dashboard
 refresh tick. Projects marked `frontend: true` must specify `boot.url` or a URL on their referenced recipe. Use `S` → `w` or `w` to open booted frontend apps; a picker offers individual apps or all when several are running. `tack session servers open <session> [project]` opens them from the CLI.
 
+#### PR screenshots for frontend projects
+
+When the plan touches a `frontend: true` project, the supervisor passes `projects` to
+`request_plan_approval` and the first form gains a boolean "Attach a screenshot of the
+new feature to the PR for <projects>?" (default no). Accept stores the answer in
+`sessions.screenshots_requested` (NULL = never asked, 0/1) and returns `screenshots`;
+approval through `/approve` or `tack session approve` leaves it NULL, and the supervisor
+asks once in chat before opening a frontend PR. Background sessions skip screenshots.
+
+`capture_screenshot { agentId, path?, name?, width?, height?, waitSeconds? }` refuses review
+and `pr_fix` agents, non-frontend projects, agents without a worktree and sessions that
+answered no. Unless a boot row for that agent is already running, it boots the agent's
+worktree for that project and stops it again afterwards. It polls the stored plan's
+`url` + `path` until any HTTP response (or `waitSeconds`, default 90, naming the url and
+boot log), then runs the browser headless (`--headless=new`, a fresh temporary profile,
+`--window-size`, `--virtual-time-budget=5000`, 60s kill timeout). The PNG lands at
+`artifacts/<session>/screenshots/<agent>/<name>.png` (same name overwrites) and is returned
+as MCP image content plus `{ ok, name, path, url }`. The supervisor looks at it and attaches
+it only when it shows the feature. The browser is `screenshotBrowser` (top-level config),
+else the first installed Chrome, Chromium, Edge or Brave app bundle on macOS, else
+`google-chrome`, `chromium` or `chromium-browser` on PATH.
+
 
 - **`tack dashboard`** — an Ink dashboard: live Session → Agent → PR tree, pid-based
   liveness and a change-driven refresh loop. Live supervisors mid-turn show a cyan
@@ -1016,6 +1038,18 @@ origin `auto` and enforces this cap.
 PRs opened through `open_pr` default to drafts: `draftPrs` (default true) forces
 `--draft` even when its `draft` argument is false. With `draftPrs: false`, the
 argument is honored. The tool persists the resulting state as draft or open.
+
+`open_pr.screenshots` names images captured for that agent; an unknown name fails before
+anything is pushed. In the project checkout, using plumbing and a temporary
+`GIT_INDEX_FILE` (the human's worktree, index and HEAD are untouched), Tack fetches
+`tack-screenshots` into `refs/tack/screenshots`, commits the images at
+`<session>/<agent>/<name>.png` on top of it (an orphan root commit the first time, signed
+when `commit.gpgsign` is true), and pushes it to `refs/heads/tack-screenshots` without
+force. A rejected push is rebuilt on the refetched tip once. The PR body gains a
+`## Screenshots` section of `https://github.com/<owner>/<repo>/blob/<commit>/<path>?raw=true`
+images, and the stored PR body is that final body. If the upload fails, the PR opens
+without the section and the result carries `screenshotError`. PR-fix agents keep an
+existing `## Screenshots` section verbatim when they report a new description.
 
 With `prWatch.enabled` and `prWatch.autoReady` (both default true), the watcher
 runs a readiness gate after gathering feedback and before spawning fixes. It calls

@@ -1,6 +1,25 @@
 import { writeContextFile } from "../artifacts/store";
 import type { TackConfig } from "../config/schema";
 import { userGuidanceSection } from "../context/user-guidance";
+import { getSession } from "../db";
+
+export function screenshotPreferenceLabel(value: number | null | undefined): string {
+  return value === 1 ? "yes" : value === 0 ? "no" : "not asked";
+}
+
+function screenshotStep(autoOpenPrs: boolean): string[] {
+  const when = autoOpenPrs ? "Before each `open_pr`" : "After the human approves opening PRs, before each `open_pr`";
+  return [
+    `   Screenshots: ${when} for an agent in a frontend project, when the human said yes`,
+    "   on the plan form (or said yes in chat), call `capture_screenshot` with that agent and the",
+    "   route its diff shows the feature at. LOOK at the returned image. Pass its name in",
+    "   `open_pr.screenshots` only if it shows the feature; if it shows a login wall, an error or a",
+    "   blank page, don't attach it and say so in one line. If the human was never asked (`not asked`)",
+    "   and the work touches a frontend project, ask once in chat before opening that PR. A",
+    "   background session skips screenshots. A `screenshotError` from `open_pr` means the PR",
+    "   opened without them; mention it in one line.",
+  ];
+}
 
 /**
  * The supervisor's system context, materialized to a file and injected by path.
@@ -8,7 +27,9 @@ import { userGuidanceSection } from "../context/user-guidance";
  * agents through its `tack-supervisor` tools — never editing code itself.
  */
 export function buildSupervisorContext(sessionId: string, config: TackConfig, opts?: { artifactsDir?: string; guidancePath?: string }): string {
-  const projects = config.projects.map((p) => `- ${p.name}: ${p.description}`).join("\n");
+  const projects = config.projects.map((p) => `- ${p.name}${p.frontend ? " (frontend)" : ""}: ${p.description}`).join("\n");
+  const hasFrontend = config.projects.some((p) => p.frontend);
+  const screenshotPreference = screenshotPreferenceLabel(getSession(sessionId)?.screenshots_requested);
   const body = [
     "# Tack supervisor",
     "",
@@ -57,6 +78,9 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "  Write it BEFORE spawning agents; revise it when the plan changes.",
     "- `request_plan_approval` — present your full plan to the human for",
     "  approval (see step 3). `spawn_agent` is blocked until they approve.",
+    "- `capture_screenshot` — boot a frontend project agent's worktree if it isn't running,",
+    "  screenshot `path` (a route on the app's url) in a headless browser and return the image",
+    "  plus its `name`. Stops the app again if it booted it. Pass the name to `open_pr.screenshots`.",
     "- `spawn_agent` — delegate a self-contained task to a new agent in a project.",
     "  Each agent runs autonomously in its own git worktree, branched from the",
     "  project's up-to-date default branch, and becomes one PR. Returns immediately.",
@@ -90,6 +114,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
         ]
       : ["  PRs; agents never open their own. Only after you've summarized and the human has", "  approved (see step 6)."]),
     "  PRs open as drafts by default (`draftPrs`); PR watch promotes them once comments are addressed and CI is green.",
+    "  `screenshots` attaches images taken with `capture_screenshot` under a `## Screenshots` section.",
     "  Merges the latest base before pushing; returns `baseSync` and starts a guarded fix on conflict.",
     "  In your final summary, plainly flag PRs with baseSync.status=conflict and whether a fix agent started; don't narrate clean merges.",
     "- `list_amendments` / `resolve_amendment` — adjudicate agents' proposed changes",
@@ -201,7 +226,8 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "   interfaces and conventions, and any risk, trade-off, or irreversible step.",
     "   Write the same full plan as plain chat text in the same response immediately",
     "   before calling `request_plan_approval`, and pass it as `summary`; the dialog",
-    "   shows the whole plan. Call the tool",
+    "   shows the whole plan. Also pass `projects` (the projects the plan touches): for",
+    "   frontend projects the form asks whether to attach a screenshot to the PR. Call the tool",
     "   with it — that call IS the approval gate: it shows the human an Accept/Decline",
     "   form; Accept approves, so don't also ask for approval in text. If the human says",
     "   no prompt appeared, they can type `/approve` in the session or run",
@@ -254,6 +280,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
           "   open these PRs through `open_pr`. Any general rule like \"don't commit/push",
           "   unless explicitly asked\" is already satisfied by it — don't ask again or offer",
           "   to let them commit it themselves.",
+          ...(hasFrontend ? screenshotStep(true) : []),
         ]
       : [
           "6. When the agents are done, summarize for the human what each one actually did",
@@ -262,6 +289,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
           "   once per unit of work with a clear title and body — reference any linked ticket",
           "   key (e.g. `ABC-123: …`) in the title and body. Never open a PR before that",
           "   approval, and never ask the agents to open their own.",
+          ...(hasFrontend ? screenshotStep(false) : []),
         ]),
     "7. Finish with a concise summary of what landed, per project, with the PR links.",
     "",
@@ -304,6 +332,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "  Never suggest copying or renaming the cert, unsetting the variable, or switching runtime.",
     "  Never suggest ways around such a rule.",
     "",
+    ...(hasFrontend ? [`PR screenshots for this session: ${screenshotPreference}.`, ""] : []),
     "## Projects",
     "This list is as of session start. `list_projects` is always current; check it and sync from it when the human names a project not listed here.",
     projects || "(none configured)",

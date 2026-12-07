@@ -50,6 +50,8 @@ export interface SessionRow {
    * yet approved. Background sessions are stamped up front — no human in the loop. */
   plan_approved_at: string | null;
   plan_ref: string | null;
+  /** The human's answer to the plan form's screenshot question: null = never asked, 0/1. */
+  screenshots_requested: number | null;
   /** Ephemeral "supervisor is blocked on a human decision" toggle (e.g. a plan
    * presented via `request_plan_approval`). Set when it blocks, cleared when it proceeds, so it
    * re-arms every iteration. null = not currently waiting. See `awaiting_reason`. */
@@ -460,6 +462,10 @@ export function clearSessionAwaitingInput(id: string): void {
 
 export function setSessionAwaitingSummary(id: string, awaitingAt: string, summary: string): void {
   getDb().prepare(`UPDATE sessions SET awaiting_summary = ? WHERE id = ? AND awaiting_input_at = ?`).run(summary, id, awaitingAt);
+}
+
+export function setSessionScreenshotsRequested(id: string, requested: boolean): void {
+  getDb().prepare(`UPDATE sessions SET screenshots_requested = ? WHERE id = ?`).run(requested ? 1 : 0, id);
 }
 
 export function setSessionPlanFeedback(id: string, feedback: string): void {

@@ -29,7 +29,7 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
     effective = {
       supervisorConnectors: c.supervisorConnectors.map(({ name, description, tools }) => ({ name, description, read: tools.filter(t => t.readOnly).map(t => t.name), write: tools.filter(t => !t.readOnly).map(t => t.name) })),
       projectsDir: c.projectsDir, prWatch: c.prWatch, baseCache: c.baseCache, agentReuse: c.agentReuse, dashboard: c.dashboard,
-      autoOpenPrs: c.autoOpenPrs, autoLinkPrs: c.autoLinkPrs, autoLinkDocuments: c.autoLinkDocuments, draftPrs: c.draftPrs, roles: c.roles,
+      autoOpenPrs: c.autoOpenPrs, autoLinkPrs: c.autoLinkPrs, autoLinkDocuments: c.autoLinkDocuments, draftPrs: c.draftPrs, screenshotBrowser: c.screenshotBrowser, roles: c.roles,
       agentSandbox: {
         ...resolvedAgentSandbox(c.agentSandbox),
         claudeReadDenies: denies,

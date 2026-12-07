@@ -140,6 +140,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     autoLinkPrs: parsed.autoLinkPrs,
     autoLinkDocuments: parsed.autoLinkDocuments,
     draftPrs: parsed.draftPrs,
+    ...(parsed.screenshotBrowser ? { screenshotBrowser: expandHome(parsed.screenshotBrowser) } : {}),
     jira: parsed.jira,
   };
 }

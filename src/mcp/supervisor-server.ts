@@ -38,6 +38,7 @@ import {
   prFeedbackSourceIds,
   setAgentRefs,
   setSessionPrBodyRef,
+  setSessionScreenshotsRequested,
   resolveAmendment,
   unlinkSessionJiraTicket,
   upsertSessionJiraTicket,
@@ -88,6 +89,9 @@ import { JIRA_KEY_RE, jiraTicketUrl } from "../projects/jira";
 import { linkSessionPr, unlinkSessionPr } from "../session/link-pr";
 import { documentListing, linkSessionDocument, listDocumentsForSession, unlinkSessionDocument } from "../session/documents";
 import { linkSessionReadme, unlinkSessionReadme } from "../session/readme";
+import { captureScreenshot, SCREENSHOT_NAME_RE, type CaptureDeps } from "../screenshot/capture";
+import { screenshotsSection, uploadScreenshots, type UploadDeps } from "../screenshot/upload";
+import { screenshotArtifactPath } from "../artifacts/store";
 
 /** Select untouched baselines still actionable in the current GitHub snapshot. */
 export function liveBaselineSourceIds(
@@ -189,8 +193,9 @@ export async function requestPlanApproval(
   client: Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">,
   sessionId: string,
   summary: string,
+  opts: { frontendProjects?: string[] } = {},
 ) {
-  const approved = { approved: true, note: "Plan approved — proceed to spawn agents." };
+  const approved: { approved: true; note: string; screenshots?: boolean } = { approved: true, note: "Plan approved — proceed to spawn agents." };
   if (getSession(sessionId)?.plan_approved_at) {
     clearSessionAwaitingInput(sessionId);
     return approved;
@@ -224,9 +229,17 @@ export async function requestPlanApproval(
   let decision: Awaited<ReturnType<typeof client.elicitInput>>;
   try {
     if (!client.getClientCapabilities()?.elicitation) return nonApproval(unavailable, false);
+    const frontends = opts.frontendProjects ?? [];
     const first = await elicit({
       message: planApprovalMessage(summary),
-      requestedSchema: { type: "object", properties: {} },
+      requestedSchema: frontends.length
+        ? {
+            type: "object",
+            properties: {
+              screenshots: { type: "boolean", title: `Attach a screenshot of the new feature to the PR for ${frontends.join(", ")}?`, default: false },
+            },
+          }
+        : { type: "object", properties: {} },
     });
     if ("external" in first) return first.external === "approved" ? approved : nonApproval(revise(typeof first.feedback === "string" ? first.feedback : ""), true);
     decision = first;
@@ -235,6 +248,11 @@ export async function requestPlanApproval(
   }
   if (decision.action === "accept") {
     approveSessionPlan(sessionId);
+    if ((opts.frontendProjects ?? []).length) {
+      const screenshots = decision.content?.screenshots === true;
+      setSessionScreenshotsRequested(sessionId, screenshots);
+      return { ...approved, screenshots };
+    }
     return approved;
   }
   if (decision.action === "cancel") {
@@ -312,7 +330,7 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   transport.onclose = () => { stopBaseCache(); previousClose?.(); };
 }
 
-export function createSupervisorServer(sessionId: string, config: TackConfig, configPath = CONFIG_PATH, deps: { connectorRunner?: PublishRunner } = {}): McpServer {
+export function createSupervisorServer(sessionId: string, config: TackConfig, configPath = CONFIG_PATH, deps: { connectorRunner?: PublishRunner; capture?: CaptureDeps; upload?: UploadDeps } = {}): McpServer {
   failInterruptedConnectorRuns(sessionId);
   const reloader = createConfigReloader(configPath, config);
   const server = new McpServer({ name: "tack-supervisor", version: "1.0.0" });
@@ -465,11 +483,45 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
               "the bar for done and any dependsOn/ordering; plus cross-project contracts and conventions and " +
               "any risk, trade-off or irreversible step.",
           ),
+        projects: z.array(z.string()).optional().describe("Project names the plan touches; frontend projects add a screenshot question to the form"),
       },
     },
-    async ({ summary }) => {
+    async ({ summary, projects }) => {
       setSessionPlanRef(sessionId, writeSessionPlan(sessionId, summary));
-      return text(await requestPlanApproval(server.server, sessionId, summary));
+      const config = await reloader.get();
+      const frontendProjects = [...new Set(projects ?? [])].filter((name) => config.projects.some((p) => p.name === name && p.frontend));
+      return text(await requestPlanApproval(server.server, sessionId, summary, { frontendProjects }));
+    },
+  );
+
+  server.registerTool(
+    "capture_screenshot",
+    {
+      title: "Capture screenshot",
+      description:
+        "Screenshot a frontend project agent's work in a headless browser for its PR. Boots the agent's worktree " +
+        "when it isn't already running (and stops it again afterwards), waits for the app's url to answer, then " +
+        "captures `path` on it. Returns the image so you can check it shows the feature; pass `name` to " +
+        "open_pr's `screenshots` only if it does. Refused when the human declined screenshots.",
+      inputSchema: {
+        agentId: z.string(),
+        path: z.string().optional().describe("Route appended to the app's boot url, e.g. /settings/billing"),
+        name: z.string().regex(SCREENSHOT_NAME_RE).optional().describe("Slug for the image ([a-z0-9-]); default screenshot. Reusing a name overwrites it"),
+        width: z.number().int().positive().max(4000).optional(),
+        height: z.number().int().positive().max(4000).optional(),
+        waitSeconds: z.number().positive().max(600).optional().describe("How long to wait for the app to answer; default 90"),
+      },
+    },
+    async (args) => {
+      const config = await reloader.get();
+      requireSession();
+      const { data, ...result } = await captureScreenshot(config, sessionId, args, deps.capture);
+      return {
+        content: [
+          { type: "image" as const, data, mimeType: "image/png" },
+          { type: "text" as const, text: JSON.stringify(result, null, 2) },
+        ],
+      };
     },
   );
 
@@ -626,9 +678,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         slug: z.string().optional().describe("Short branch description; derived from the title if omitted. Used in <TICKET>_<description> with a linked Jira ticket, else tack/pr/<session>/<slug>"),
         base: z.string().optional().describe("Base branch to target; defaults to the repo's default branch"),
         draft: z.boolean().optional().describe("Request a draft PR; draftPrs forces drafts even when false. The watcher promotes addressed PRs with green CI."),
+        screenshots: z.array(z.string()).optional().describe("Names from capture_screenshot for this agent to embed under ## Screenshots"),
       },
     },
-    async ({ agentId, title, body, slug, base, draft, awaitsRelease }) => {
+    async ({ agentId, title, body, slug, base, draft, awaitsRelease, screenshots }) => {
       const config = await reloader.get();
       const session = requireSession();
       let a = getAgent(agentId);
@@ -664,6 +717,12 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         if (!upstreamPr) throw new Error(`Upstream agent ${upstreamId} has no session PR; open it first`);
         return { upstreamPr, inferred: inferReleaseDependency(config, a!.project_name, a!.worktree_path!, upstreamPr, upstreamId) };
       });
+      const shotNames = [...new Set(screenshots ?? [])];
+      const shotFiles = shotNames.map((name) => {
+        const file = SCREENSHOT_NAME_RE.test(name) ? screenshotArtifactPath(sessionId, agentId, name) : "";
+        if (!file || !existsSync(file)) throw new Error(`Unknown screenshot "${name}" for agent ${agentId}; capture it with capture_screenshot first.`);
+        return { name, file };
+      });
       const worktreePath = a.worktree_path!;
       const branch = a.branch!;
       // Safety net: fold any changes the agent left uncommitted into its branch so
@@ -681,6 +740,15 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const prBranch = ticket
         ? await uniquePrBranch(proj.path, jiraPrBranchName(ticket.key, slug ?? title), listProjectPrHeadBranches(proj.name))
         : sessionPrBranch(sessionId, slug ?? title);
+      let screenshotError: string | undefined;
+      if (shotFiles.length) {
+        try {
+          const uploaded = await uploadScreenshots({ repoPath: proj.path, sessionId, agentId, files: shotFiles }, deps.upload);
+          body += screenshotsSection(uploaded.screenshots);
+        } catch (err) {
+          screenshotError = (err as Error).message;
+        }
+      }
       const pr = await openSessionPr({
         repoPath: proj.path,
         localBranch: branch,
@@ -752,6 +820,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       return text({
         ok: true, url: pr.url, number: pr.number, branch: pr.headBranch,
         prWatch: config.prWatch.enabled, baseSync,
+        ...(screenshotError ? { screenshotError } : {}),
       });
     },
   );

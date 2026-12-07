@@ -154,6 +154,9 @@ export default ({
   autoLinkDocuments: true,
   // Force drafts even if open_pr requests ready; PR watch promotes when ready.
   draftPrs: true,
+  // Browser the supervisor uses for headless PR screenshots of frontend projects.
+  // Unset = auto-detect Chrome, Chromium, Edge or Brave.
+  // screenshotBrowser: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 
   // Optional session Jira tracking. In update mode the watcher may transition a
   // ticket to Done and add one comment. The supervisor links tickets a session works on;

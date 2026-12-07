@@ -129,6 +129,17 @@ export function writeBootPlan(sessionId: string, project: string, body: string):
   return write(join(ARTIFACTS_DIR, sessionId, "boot", `${encodeURIComponent(project)}-${crypto.randomUUID()}.json`), body);
 }
 
+/** Where `capture_screenshot` writes an agent's PNG; the same name overwrites. */
+export function screenshotArtifactPath(sessionId: string, agentId: string, name: string): string {
+  return join(ARTIFACTS_DIR, sessionId, "screenshots", agentId, `${name}.png`);
+}
+export function prepareScreenshotArtifact(sessionId: string, agentId: string, name: string): string {
+  const path = screenshotArtifactPath(sessionId, agentId, name);
+  mkdirSync(dirname(path), { recursive: true });
+  rmSync(path, { force: true });
+  return path;
+}
+
 /** Persist the page and its bounded source separately from the database. */
 export function writeSessionReadme(id: string, html: string): string {
   return write(join(ARTIFACTS_DIR, id, "readme", "readme.html"), html);

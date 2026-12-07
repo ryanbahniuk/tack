@@ -1,4 +1,4 @@
-import { afterEach, expect, test, mock } from "bun:test";
+import { afterEach, describe, expect, test, mock } from "bun:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { approveSessionPlan, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionPlanFeedback } from "../src/db";
 import { planApprovalMessage, requestPlanApproval } from "../src/mcp/supervisor-server";
@@ -214,4 +214,45 @@ test("out-of-band feedback aborts the follow-up feedback form", async () => {
   } as unknown as Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">;
   expect(await requestPlanApproval(c, id, "Plan")).toMatchObject({ keepPlanning: true, feedback: "revise it" });
   expect(signal?.aborted).toBe(true);
+});
+
+describe("screenshot question on the plan form", () => {
+  const SHOT_SCHEMA = {
+    type: "object",
+    properties: {
+      screenshots: { type: "boolean", title: "Attach a screenshot of the new feature to the PR for web, admin?", default: false },
+    },
+  };
+
+  test("frontend projects add the boolean field and a yes is persisted as 1", async () => {
+    const id = fixture();
+    const c = client({ action: "accept", content: { screenshots: true } });
+    expect(await requestPlanApproval(c, id, "Plan", { frontendProjects: ["web", "admin"] })).toEqual({ approved: true, note: expect.any(String), screenshots: true });
+    expect(c.elicitInput).toHaveBeenCalledWith({ message: `${PROMPT}\n\nPlan`, requestedSchema: SHOT_SCHEMA }, TIMEOUT);
+    expect(getSession(id)?.screenshots_requested).toBe(1);
+  });
+
+  test("accepting with the box unticked (or absent) persists 0", async () => {
+    const id = fixture();
+    expect(await requestPlanApproval(client({ action: "accept", content: {} }), id, "Plan", { frontendProjects: ["web", "admin"] }))
+      .toMatchObject({ approved: true, screenshots: false });
+    expect(getSession(id)?.screenshots_requested).toBe(0);
+  });
+
+  test("no frontend projects keeps the field-less form and never records an answer", async () => {
+    const id = fixture();
+    const c = client({ action: "accept", content: {} });
+    expect(await requestPlanApproval(c, id, "Plan", { frontendProjects: [] })).toEqual({ approved: true, note: expect.any(String) });
+    expect(c.elicitInput).toHaveBeenCalledWith({ message: `${PROMPT}\n\nPlan`, requestedSchema: { type: "object", properties: {} } }, TIMEOUT);
+    expect(getSession(id)?.screenshots_requested).toBeNull();
+  });
+
+  test("external approval (/approve, tack session approve) leaves the answer unasked", async () => {
+    const id = fixture();
+    approveSessionPlan(id);
+    const c = client();
+    expect(await requestPlanApproval(c, id, "Plan", { frontendProjects: ["web"] })).toEqual({ approved: true, note: expect.any(String) });
+    expect(c.elicitInput).not.toHaveBeenCalled();
+    expect(getSession(id)?.screenshots_requested).toBeNull();
+  });
 });

@@ -352,6 +352,8 @@ export const ConfigSchema = z.object({
   autoLinkDocuments: z.boolean().default(true),
   /** Force new PRs to draft; the watcher promotes addressed, green PRs. */
   draftPrs: z.boolean().default(true),
+  /** Browser binary for `capture_screenshot`; unset = auto-detect Chrome/Chromium/Edge/Brave. */
+  screenshotBrowser: z.string().min(1).optional(),
   /** Optional JIRA ticket tracking via one of `supervisorMcpServers` (see `JiraConfigSchema`). */
   jira: JiraConfigSchema.optional(),
 });
@@ -385,6 +387,7 @@ export interface TackConfig {
   autoLinkPrs: boolean;
   autoLinkDocuments: boolean;
   draftPrs: boolean;
+  screenshotBrowser?: string;
   jira?: JiraConfig;
 }
 

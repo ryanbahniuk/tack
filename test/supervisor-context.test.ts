@@ -214,3 +214,48 @@ describe("supervisor context: linked documents", () => {
     expect(body).toContain("auto-links Confluence and Google document URLs");
   });
 });
+
+const { createSession, deleteSession, setSessionScreenshotsRequested } = await import("../src/db");
+describe("supervisor context: PR screenshots", () => {
+  const frontend = (autoOpenPrs: boolean, sessionId = "ses_test") => {
+    buildSupervisorContext(sessionId, { projects: [{ name: "web", description: "Web app", frontend: true }], autoOpenPrs } as unknown as TackConfig);
+    return written;
+  };
+
+  test("always describes capture_screenshot and passing projects to request_plan_approval", () => {
+    const body = context(true);
+    expect(body).toContain("- `capture_screenshot` —");
+    expect(body).toContain("Also pass `projects` (the projects the plan touches)");
+    expect(body).toContain("`screenshots` attaches images taken with `capture_screenshot`");
+    expect(body).not.toContain("PR screenshots for this session");
+    expect(body).not.toContain("LOOK at the returned image");
+  });
+
+  for (const autoOpenPrs of [true, false]) {
+    test(`frontend projects, autoOpenPrs=${autoOpenPrs}: step 6 captures, looks, attaches only real feature shots, and never mentions the branch`, () => {
+      const body = frontend(autoOpenPrs);
+      const step6 = body.split("6. ")[1]!.split("\n7. ")[0]!;
+      expect(step6).toContain("call `capture_screenshot`");
+      expect(step6).toContain("LOOK at the returned image");
+      expect(step6).toContain("`open_pr.screenshots` only if it shows the feature");
+      expect(step6).toContain("login wall, an error or a");
+      expect(step6).toContain("ask once in chat before opening that PR");
+      expect(step6).toContain("background session skips screenshots");
+      expect(body).toContain("- web (frontend): Web app");
+      expect(body).not.toContain("tack-screenshots");
+    });
+  }
+
+  test("renders the session's answer: not asked, yes or no", () => {
+    const session = createSession({});
+    try {
+      expect(frontend(true, session.id)).toContain("PR screenshots for this session: not asked.");
+      setSessionScreenshotsRequested(session.id, true);
+      expect(frontend(true, session.id)).toContain("PR screenshots for this session: yes.");
+      setSessionScreenshotsRequested(session.id, false);
+      expect(frontend(true, session.id)).toContain("PR screenshots for this session: no.");
+    } finally {
+      deleteSession(session.id);
+    }
+  });
+});
