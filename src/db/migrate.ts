@@ -501,6 +501,7 @@ const migrations: Migration[] = [
     );
     CREATE INDEX IF NOT EXISTS connector_runs_session ON connector_runs(session_id);
   `, addColumns: [{ table: "sessions", column: "plan_ref", type: "TEXT" }] },
+  { version: 35, name: "boot_worker_pids", sql: ``, addColumns: [{ table: "boot_links", column: "worker_pids", type: "TEXT" }] },
 ];
 
 /** Applies any pending migrations in a single transaction. */

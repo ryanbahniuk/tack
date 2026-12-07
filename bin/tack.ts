@@ -1461,7 +1461,10 @@ const sessionShow = defineCommand({
     const boots = listSessionServers(await loadConfig(), id);
     if (boots.length) {
       console.log(pc.bold("\nServers"));
-      for (const boot of boots) console.log(`  ${boot.project} · ${boot.lock ?? "-"} · ${boot.state} · pid ${boot.pid ?? "-"} · ${boot.url ?? "-"} · ${boot.logPath ?? "-"}`);
+      for (const boot of boots) {
+        console.log(`  ${boot.project} · ${boot.lock ?? "-"} · ${boot.state} · pid ${boot.pid ?? "-"} · ${boot.url ?? "-"} · ${boot.logPath ?? "-"}`);
+        for (const worker of boot.workers) console.log(`    ${worker.name} ${worker.alive ? "● running" : "⚠ down"} · pid ${worker.pid ?? "-"} · ${worker.logPath}`);
+      }
     }
     console.log(pc.bold(`\nAgents (${agents.length})`));
     if (agents.length === 0) console.log(pc.dim("  none yet"));
@@ -1871,6 +1874,7 @@ const sessionBootStatus = defineCommand({
       const glyph = { running: "●", booting: "◌", failed: "✖", down: "⚠", stopped: "○" }[server.state];
       const elapsed = server.startedAt ? `  up ${Math.max(0, Math.floor((Date.now() - Date.parse(server.startedAt)) / 60000))}m` : "";
       console.log(`${server.project}  ${glyph} ${server.state}${server.healthy == null ? "" : server.healthy ? "  ✓ healthy" : "  ✗ unhealthy"}${server.url ? `  ${server.url}` : ""}${server.agentId ? `  agent ${server.agentId}` : ""}${elapsed}${server.logPath ? `  log ${server.logPath}` : ""}${server.state === "failed" && server.error ? `  ${server.error.split("\n")[0]}` : ""}`);
+      for (const worker of server.workers) console.log(`  ${worker.name}  ${worker.alive ? "● running" : "⚠ down"}  log ${worker.logPath}`);
     }
   },
 });
@@ -1897,10 +1901,13 @@ const serverRestart = defineCommand({
 });
 const serverLogs = defineCommand({
   meta: { name: "logs", description: "Show a server log" },
-  args: { session: { type: "positional", required: true }, project: { type: "positional", required: true }, lines: { type: "string", alias: "n", default: "200" }, follow: { type: "boolean", alias: "f" } },
+  args: { session: { type: "positional", required: true }, project: { type: "positional", required: true }, worker: { type: "string" }, lines: { type: "string", alias: "n", default: "200" }, follow: { type: "boolean", alias: "f" } },
   async run({ args }) {
     const id = String(args.session); requireSession(id);
-    const path = listSessionServers(await loadConfig(), id).find(s => s.project === String(args.project))?.logPath ?? bootLogPath(id, String(args.project));
+    const server = listSessionServers(await loadConfig(), id).find(s => s.project === String(args.project));
+    const worker = args.worker ? server?.workers.find(w => w.name === args.worker) : undefined;
+    if (args.worker && !worker) { console.error(`Unknown worker ${args.worker}. Valid workers: ${server?.workers.map(w => w.name).join(", ") || "none"}`); process.exitCode = 1; return; }
+    const path = worker?.logPath ?? server?.logPath ?? bootLogPath(id, String(args.project));
     if (!existsSync(path)) { console.error(`No server log found at ${path}`); process.exitCode = 1; return; }
     if (!/^\d+$/.test(String(args.lines))) { console.error("--lines must be a non-negative integer"); process.exitCode = 1; return; }
     const child = spawn("tail", ["-n", String(args.lines), ...(args.follow ? ["-f"] : []), path], { stdio: "inherit" });

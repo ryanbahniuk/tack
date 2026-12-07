@@ -518,7 +518,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
             <Text dimColor underline={d.kind !== "file"}>{documentLocation(d)}</Text>
           </Text>
         ))}
-      {selected && v.servers.map(s => <Text key={`srv-${s.project}`}>{"    └─ SRV "}{s.project} <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.url ? ` ${s.url}` : ""}{s.state === "failed" && s.error ? <Text dimColor> · {oneLine(s.error, 60)}</Text> : null}</Text>)}
+      {selected && v.servers.map(s => <Text key={`srv-${s.project}`}>{"    └─ SRV "}{s.project} <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.workers.map(w => ` ${w.name} ${w.alive ? "●" : "⚠"}`)}{s.url ? ` ${s.url}` : ""}{s.state === "failed" && s.error ? <Text dimColor> · {oneLine(s.error, 60)}</Text> : null}</Text>)}
     </Box>
   );
 }
@@ -644,7 +644,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [prPick, setPrPick] = useState<PrPick | null>(null);
   const [sessionPick, setSessionPick] = useState<{ sessionId: string; cursor: number } | null>(null);
   const [ticketPick, setTicketPick] = useState<{ cursor: number } | null>(null);
-  const [serverPick, setServerPick] = useState<{ sessionId: string; cursor: number; health: Record<string, boolean | null> } | null>(null);
+  const [serverPick, setServerPick] = useState<{ sessionId: string; cursor: number; health: Record<string, boolean | null>; logCursor?: number } | null>(null);
   const healthBusy = useRef(false);
   const [docPick, setDocPick] = useState<{ sessionId: string; cursor: number; adding: string | null } | null>(null);
   const [readmePick, setReadmePick] = useState<{ sessionId: string; url: string | null; cursor: number; step?: "action" | "destination" } | null>(null);
@@ -1305,6 +1305,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       const cursor = Math.max(0, Math.min(serverPick.cursor, servers.length - 1));
       const server = servers[cursor];
       const id = serverPick.sessionId;
+      if (serverPick.logCursor !== undefined && server) {
+        const logs = [{ name: "main", logPath: server.logPath }, ...server.workers];
+        if (key.escape || input === "q") return setServerPick({ ...serverPick, logCursor: undefined });
+        if (key.downArrow || input === "j") return setServerPick({ ...serverPick, logCursor: Math.min(serverPick.logCursor + 1, logs.length - 1) });
+        if (key.upArrow || input === "k") return setServerPick({ ...serverPick, logCursor: Math.max(0, serverPick.logCursor - 1) });
+        if (key.return) { const log = logs[serverPick.logCursor]!; if (!log.logPath || !existsSync(log.logPath)) return setRowStatus(id, "info", "server log is missing"); onLaunch({ kind: "output", ref: log.logPath, title: `${server.project} ${log.name} boot log` }); exit(); }
+        return;
+      }
       if (input === "q" || key.escape) return setServerPick(null);
       if (key.downArrow || input === "j") return setServerPick({ ...serverPick, cursor: Math.min(cursor + 1, Math.max(0, servers.length - 1)) });
       if (key.upArrow || input === "k") return setServerPick({ ...serverPick, cursor: Math.max(0, cursor - 1) });
@@ -1324,7 +1332,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (!server) return;
       if (input === "o" || key.return) { if (server.state !== "running" || !server.url) return setRowStatus(id, "info", "server is not running or has no URL"); openUrl(server.url); return setRowStatus(id, "ok", `opened ${server.project} · ${server.url}`); }
       if (input === "c") { if (!server.url) return setRowStatus(id, "info", "server has no URL"); const url = server.url; void copyToClipboard(url).then(ok => ok ? setRowStatus(id, "ok", `copied ${server.project} URL`) : setRowStatus(id, "error", `no clipboard tool found · ${url}`)); return; }
-      if (input === "l") { if (!server.logPath || !existsSync(server.logPath)) return setRowStatus(id, "info", "server log is missing"); onLaunch({ kind: "output", ref: server.logPath, title: `${server.project} boot log` }); exit(); }
+      if (input === "l") { if (server.workers.length) return setServerPick({ ...serverPick, logCursor: 0 }); if (!server.logPath || !existsSync(server.logPath)) return setRowStatus(id, "info", "server log is missing"); onLaunch({ kind: "output", ref: server.logPath, title: `${server.project} boot log` }); exit(); }
       return;
     }
     if (docPick) {
@@ -1672,10 +1680,15 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   if (serverPick && serverPickView) {
     const status = sessionStatus.get(serverPick.sessionId);
     const cursor = Math.max(0, Math.min(serverPick.cursor, serverPickView.servers.length - 1));
+    if (serverPick.logCursor !== undefined) {
+      const server = serverPickView.servers[cursor];
+      const logs = server ? ["main", ...server.workers.map(w => w.name)] : [];
+      return <Picker hint="j/k move · enter open · esc back"><Text bold>Logs · {server?.project}</Text>{logs.map((name, i) => <Text key={name} color={i === serverPick.logCursor ? "cyan" : undefined}>{i === serverPick.logCursor ? "❯ " : "  "}{name}</Text>)}</Picker>;
+    }
     return <Picker hint="j/k move · b/B boot · r/R restart · x/X stop · o open · c copy · l log · p health · esc/q close">
       <Text bold>Servers · {serverPick.sessionId}</Text>
       {!serverPickView.servers.length ? <Text dimColor>No boot-configured projects in this session · add boot to a project in your Tack config</Text> : null}
-      {serverPickView.servers.map((s, i) => <Text key={s.project} color={i === cursor ? "cyan" : undefined} wrap="truncate">{i === cursor ? "❯ " : "  "}{s.project}  <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>  {serverPick.health[s.project] == null ? "" : serverPick.health[s.project] ? "✓" : "✗"}  {s.url ?? ""}  {s.agentId ?? ""}  {s.startedAt ? `up ${turnElapsed(s.startedAt)}` : ""}</Text>)}
+      {serverPickView.servers.map((s, i) => <Text key={s.project} color={i === cursor ? "cyan" : undefined} wrap="truncate">{i === cursor ? "❯ " : "  "}{s.project}  <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.workers.map(w => ` ${w.name} ${w.alive ? "●" : "⚠"}`)}  {serverPick.health[s.project] == null ? "" : serverPick.health[s.project] ? "✓" : "✗"}  {s.url ?? ""}  {s.agentId ?? ""}  {s.startedAt ? `up ${turnElapsed(s.startedAt)}` : ""}</Text>)}
       {status ? <StatusLine status={status} frame={frame} /> : null}
       {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
     </Picker>;
