@@ -596,6 +596,7 @@ export default ({
   bootRecipes: { compose: { up: ["docker compose up -d"], down: ["docker compose down"], lock: "compose:{project}" } },
   projects: [
     { name, path, description, boot: { recipe: "compose" }, prWatch: { allowAuthors: { bots: ["project-review-bot"], humans: ["alice"] } } },
+    { name: "backend", path, description, boot: { run: "bin/rails server -p 5000", workers: { temporal: "bin/temporal_worker" } } },
     { name: "web", path, description, frontend: true, boot: { run: "bun run dev", url: "http://localhost:3001", env: { PORT: "3001" } } },
   ],
   models: [

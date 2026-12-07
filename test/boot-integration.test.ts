@@ -1,12 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as connection from "../src/db/connection";
 import { migrate, createSession, createAgent, setAgentWorktree, getBootLink } from "../src/db";
 import { bootSession, unbootSession, listSessionServers, restartServers } from "../src/boot";
-import { processAlive } from "../src/boot/exec";
+import { bootLogPath, processAlive, stopRun } from "../src/boot/exec";
 import { loadConfig } from "../src/config/load";
 import type { TackConfig } from "../src/config/schema";
 
@@ -130,4 +130,38 @@ test("server health probes report successful and failed status commands", () => 
   try {
     expect(listSessionServers(null, session.id, { probe: true }).map(s => [s.project, s.healthy])).toEqual([["false", false], ["true", true]]);
   } finally { mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test("workers have separate logs, affect state, and stop with the server", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tack-workers-")); const db = new Database(":memory:"); migrate(db);
+  const mock = spyOn(connection, "getDb").mockReturnValue(db);
+  const session = createSession({}); const agent = createAgent({ sessionId: session.id, projectName: "web" });
+  setAgentWorktree(agent.id, root, "main");
+  const config = { bootRecipes: {}, projects: [{ name: "web", path: root, boot: { run: "echo main; exec sleep 30", workers: { job: "echo worker; exec sleep 30" } } }] } as unknown as TackConfig;
+  try {
+    expect(bootSession(config, session.id)[0]?.status).toBe("booted");
+    const row = getBootLink("web")!; const worker = JSON.parse(row.worker_pids!).job as number;
+    await Bun.sleep(100);
+    expect(readFileSync(row.log_path!, "utf8")).toContain("main");
+    expect(readFileSync(bootLogPath(session.id, "web", "job"), "utf8")).toContain("worker");
+    expect(listSessionServers(config, session.id)[0]?.state).toBe("running");
+    stopRun(worker); await Bun.sleep(50);
+    expect(listSessionServers(config, session.id)[0]?.state).toBe("down");
+    expect(unbootSession(config, session.id)[0]?.status).toBe("booted");
+    await Bun.sleep(50); expect(processAlive(row.pid)).toBe(false); expect(processAlive(worker)).toBe(false);
+  } finally { unbootSession(config, session.id); mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("worker spawn failure stops the main process and earlier workers", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tack-worker-failure-")); const db = new Database(":memory:"); migrate(db);
+  const mock = spyOn(connection, "getDb").mockReturnValue(db);
+  const session = createSession({}); const agent = createAgent({ sessionId: session.id, projectName: "web" });
+  setAgentWorktree(agent.id, root, "main");
+  const config = { bootRecipes: {}, projects: [{ name: "web", path: root, boot: { run: "echo $$ > main.pid; exec sleep 30", workers: { a: "echo $$ > worker.pid; exec sleep 30", b: "sleep 30" } } }] } as unknown as TackConfig;
+  try {
+    mkdirSync(bootLogPath(session.id, "web", "b"), { recursive: true });
+    expect(bootSession(config, session.id, { onProgress: msg => { if (msg === "web: sleep 30") Bun.sleepSync(100); } })[0]?.status).toBe("failed");
+    for (const file of ["main.pid", "worker.pid"]) { const pid = Number(readFileSync(join(root, file), "utf8")); for (let i = 0; i < 50 && processAlive(pid); i++) await Bun.sleep(10); expect(processAlive(pid)).toBe(false); }
+  } finally { unbootSession(config, session.id); mock.mockRestore(); db.close(); rmSync(root, { recursive: true, force: true }); }
 });
