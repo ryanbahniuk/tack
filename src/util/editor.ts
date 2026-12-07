@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 /** The editor command to launch, honoring $VISUAL then $EDITOR, falling back to
  * a sensible default per platform. Split on whitespace so values like
@@ -26,7 +26,7 @@ function vimOnPath(): boolean {
  * place — used for `tack config edit`. Throws if no editor could be launched.
  */
 export function openInEditor(path: string): void {
-  const { command, args } = editorInvocation(path);
+  const { command, args } = configEditorInvocation(path);
   execFileSync(command, args, { stdio: "inherit" });
 }
 
@@ -34,6 +34,12 @@ export function openInEditor(path: string): void {
 export function editorInvocation(target: string): { command: string; args: string[] } {
   const [command, ...args] = editorCommand();
   return { command: command!, args: [...args, target] };
+}
+
+export function configEditorInvocation(target: string, env: NodeJS.ProcessEnv = process.env): { command: string; args: string[] } {
+  const [command, ...args] = editorCommand(env);
+  const vimArgs = ["-c", "setlocal filetype=typescript", "-c", "syntax enable", "-c", "setlocal shiftwidth=2 tabstop=2 softtabstop=2 expandtab autoindent"];
+  return { command: command!, args: [...args, ...(["vim", "nvim", "vi"].includes(basename(command!)) ? vimArgs : []), target] };
 }
 
 /** Root the editor at the worktree so directory browsing and editor shell commands
