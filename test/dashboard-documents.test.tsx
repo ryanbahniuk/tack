@@ -124,17 +124,16 @@ test("S → L lists documents; o opens the selected one, a links a new one and x
   } finally { ui.cleanup(); }
 });
 
-test("selected session shows only its three most recent connector runs and the remaining count", async () => {
+test("selected session hides connector runs while counting their cost and activity", async () => {
   const ui = await mount(120);
   try {
     for (let i = 1; i <= 5; i++) repositories.insertConnectorRun({ id: `cn_dash_${i}`, sessionId: ui.id, connector: `connector_${i}`, mode: "read", model: "claude", taskRef: "", transcriptRef: "" });
+    repositories.finishConnectorRun("cn_dash_1", { status: "done", outputRef: "", cost: 1.25, costSource: "reported", input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
     await ui.start();
     const frame = ui.frame();
-    expect(frame).toContain("CONNECTOR ● connector_5 read");
-    expect(frame).toContain("CONNECTOR ● connector_4 read");
-    expect(frame).toContain("CONNECTOR ● connector_3 read");
-    expect(frame).not.toContain("CONNECTOR ● connector_2 read");
-    expect(frame).not.toContain("CONNECTOR ● connector_1 read");
-    expect(frame).toContain("└─ +2 more connector runs");
+    expect(frame).not.toContain("CONNECTOR");
+    expect(frame).not.toContain("more connector runs");
+    expect(sessionRow(frame, ui.id)).toContain("$1.25");
+    expect(sessionRow(frame, ui.id)).toContain("working");
   } finally { ui.cleanup(); }
 });
