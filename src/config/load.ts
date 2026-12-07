@@ -111,6 +111,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
       path: expandHome(p.path),
       ...(p.agentSandbox ? { agentSandbox: expandSandbox(p.agentSandbox) } : {}),
     })),
+    ...(parsed.projectsDir ? { projectsDir: expandHome(parsed.projectsDir) } : {}),
     models: parsed.models,
     roles,
     readme: {

@@ -11,6 +11,9 @@ export default ({
     // { name: "my-app", path: "~/Code/my-app", description: "What this repo is." },
   ],
 
+  // Where \`tack projects add <github-url>\` clones; defaults to ~/.tack/repos/<owner>/<repo>.
+  // projectsDir: "~/Code",
+
   // Background refresh of project default branches.
   baseCache: { enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 },
 
