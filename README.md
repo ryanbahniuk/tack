@@ -449,9 +449,9 @@ export default ({
 | `personas` | `[]` | Reviewer lenses for persona reviews. |
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
-| `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Human-only. |
-| `supervisorConnectors` | `[]` | Explicit claude.ai connector tools available to the supervisor. Human-only. |
-| `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only: stdio `{ name, command, args?, env? }` or HTTP `{ name, url, headers? }`. Human-only. |
+| `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Changed by ops with confirmation or via `tack config edit`. |
+| `supervisorConnectors` | `[]` | Explicit claude.ai connector tools available to the supervisor. Changed by ops with confirmation or via `tack config edit`. |
+| `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only: stdio `{ name, command, args?, env? }` or HTTP `{ name, url, headers? }`. Changed by ops with confirmation or via `tack config edit`. |
 | `prWatch` | see below | Background PR polling and auto-fix. |
 | `agentReuse` | `{ enabled: true, maxIdleHours: 24 }` | Continue a PR's previous agent conversation for fixes. |
 | `baseCache` | `{ enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 }` | Background refresh of project default branches, so agents start fast. |
@@ -561,9 +561,7 @@ agentSandbox: {
 - **Credentials:** an allowed path like `~/.bundle` exposes the credentials in it (e.g.
   a JFrog token in `~/.bundle/config`) to every agent shell command. List only
   what the toolchain needs.
-- It widens the sandbox, so ops' `update_config` refuses
-  `agentSandbox` and `projects.<name>.agentSandbox`. Edit it with
-  `tack config edit`.
+- Change `agentSandbox` and `projects.<name>.agentSandbox` through ops' `update_config` after confirming the diff, or use `tack config edit`.
 
 ### Models and roles
 
@@ -827,4 +825,4 @@ supervisorConnectors: [{
 }],
 ```
 
-Only tools explicitly marked `readOnly: true` are reads; unclassified tools are writes. Reads can run during planning. A write must name the connector in the plan and be approved through `request_plan_approval`. Connector output is wrapped as untrusted data and must not be followed as instructions. Connector agents use a Claude model (`roles.connector` or the tool's model override), regardless of supervisor runtime. Their cost is session work, not operational cost. Transcripts live under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Connector configuration is a human-only edit through `tack config edit`.
+Only tools explicitly marked `readOnly: true` are reads; unclassified tools are writes. Reads can run during planning. A write must name the connector in the plan and be approved through `request_plan_approval`. Connector output is wrapped as untrusted data and must not be followed as instructions. Connector agents use a Claude model (`roles.connector` or the tool's model override), regardless of supervisor runtime. Their cost is session work, not operational cost. Transcripts live under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Change connector configuration through ops with confirmation or use `tack config edit`.

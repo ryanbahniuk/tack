@@ -866,8 +866,7 @@ Ops has read-only, prompt-free access to all of `TACK_HOME`.
 The ops source tools list, search and read the running Tack build. Compiled builds embed the source; `bun run compile` builds a standalone binary.
 
 Ops config edits: `read_config` returns the raw authored config (with
-`supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings, and
-the denylist. `update_config` takes ordered `set`/`unset` changes on segment paths;
+`supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings. `update_config` takes ordered `set`/`unset` changes on segment paths;
 `projects`/`personas` entries are addressed by `name` and `models` by `key`, since
 keys like `gpt-5.1` contain dots. It edits the raw export, so defaults are never
 written, and rewrites only the touched top-level properties, keeping comments and
@@ -877,9 +876,7 @@ elicitation, which shows the reason, the paths and the unified diff. Only an acc
 writes. Missing elicitation, decline, cancel or error fail closed, and the
 ops agent is told to send the human to `tack config edit`. The write is an atomic
 rename, done only if the file's SHA-256 still matches the one the diff was computed
-from. `supervisorMcpServers`, `supervisorConnectors`, `runtimes`, `readAllowlist`, `agentSandbox` and project
-`agentSandbox` blocks are refused because they run commands or widen access. Boot
-changes include a shell-command warning in the confirmation. Replacing a project
+from. Redacted placeholders cannot be written back. Rewriting computed `supervisorMcpServers` values requires `tack config edit` to avoid baking secrets into literals. Changes to access settings carry a warning in the confirmation; boot changes include a shell-command warning. Supervisors have no config write tool. Replacing a project
 keeps its `boot` and `agentSandbox` when omitted. A write changes the config hash, so every live session is
 marked stale; this is not restamped. Launch-time settings (`autoOpenPrs`,
 `autoLinkPrs`, `autoLinkDocuments`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.
@@ -1193,7 +1190,7 @@ supervisor never uses them to change an existing one.
 - **Agent sandbox allowlist.** Claude worktree agents run with `sandbox.enabled`,
   `failIfUnavailable`, `allowUnsandboxedCommands: false` and
   `permissions.blockReadsOutsideWorkingDirectories`, so Bash has no network and
-  no reads or writes outside the worktree except the grants below. The human-only `agentSandbox` config
+  no reads or writes outside the worktree except the grants below. The `agentSandbox` config (changed by the human or by ops with confirmation)
   (top-level unioned with `projects[].agentSandbox`, paths home-expanded) passes
   through `RunOptions.sandbox`, which only `runAgent` sets. Claude merges it into
   the same `--settings` blob: `sandbox.network.allowedDomains`,
@@ -1308,4 +1305,4 @@ supervisorConnectors: [{
 }],
 ```
 
-Only tools explicitly marked `readOnly: true` are reads; unclassified tools are writes. Reads can run during planning. A write must name the connector in the plan and be approved through `request_plan_approval`. Connector output is wrapped as untrusted data and must not be followed as instructions. Connector agents use a Claude model (`roles.connector` or the tool's model override), regardless of supervisor runtime. Their cost is session work, not operational cost. Transcripts live under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Connector configuration is a human-only edit through `tack config edit`.
+Only tools explicitly marked `readOnly: true` are reads; unclassified tools are writes. Reads can run during planning. A write must name the connector in the plan and be approved through `request_plan_approval`. Connector output is wrapped as untrusted data and must not be followed as instructions. Connector agents use a Claude model (`roles.connector` or the tool's model override), regardless of supervisor runtime. Their cost is session work, not operational cost. Transcripts live under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Change connector configuration through ops with confirmation or use `tack config edit`.

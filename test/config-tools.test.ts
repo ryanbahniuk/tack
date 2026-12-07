@@ -32,7 +32,7 @@ function client(result: unknown, capable = true) {
 }
 const change = [{ op: "set" as const, path: ["models", "gpt-6.1-sol", "effort"], value: "high" }];
 
-test("read_config redacts MCP server env and reports effective values and the denylist", async () => {
+test("read_config redacts MCP server env and reports effective values without a denylist", async () => {
   const path = configFile(STARTER_CONFIG.replace(
     "supervisorMcpServers: [",
     'supervisorMcpServers: [\n    { name: "Atlassian", command: "uvx", env: { TOKEN: "s3cret", SITE: "x" } },',
@@ -43,10 +43,7 @@ test("read_config redacts MCP server env and reports effective values and the de
   expect(view.effective).toMatchObject({ draftPrs: true, roles: { agent: ["gpt-6.1-sol"] }, prWatch: { autoReady: true } });
   expect(view.note).toContain("This session can't change the Tack config");
   expect((await readConfigView(path, { canWrite: true })).note).toContain("update_config");
-  expect(view.denylisted).toContain("supervisorMcpServers");
-  expect(view.denylisted).not.toContain("projects.<name>.boot");
-  expect(view.denylisted).not.toContain("bootRecipes");
-  expect(view.denylisted).toContain("projects.<name>.agentSandbox");
+  expect(view).not.toHaveProperty("denylisted");
   // Authored, not parsed: defaults the user never wrote aren't reported as authored.
   expect(view.authored.prWatch).toEqual({});
 });
@@ -149,13 +146,27 @@ for (const [label, c] of [
 test("update_config returns validation errors without prompting", async () => {
   const path = configFile();
   const c = client({ action: "accept", content: { confirm: true } });
-  const denied = await requestConfigUpdate(c, [{ op: "set", path: ["readAllowlist"], value: ["/"] }], "why", path);
-  expect(denied).toMatchObject({ written: false });
-  expect(denied.error).toContain("tack config edit");
   const invalid = await requestConfigUpdate(c, [{ op: "set", path: ["roles", "agent"], value: "nope" }], "why", path);
   expect(invalid.error).toContain("is not a defined model");
   expect(c.elicitInput).not.toHaveBeenCalled();
   expect(readFileSync(path, "utf8")).toBe(STARTER_CONFIG);
+});
+
+test("access changes prompt with a warning and are written", async () => {
+  const path = configFile();
+  const c = client({ action: "accept", content: { confirm: true } });
+  const result = await requestConfigUpdate(c, [{ op: "set", path: ["readAllowlist"], value: ["/"] }], "why", path);
+  expect(result.written).toBe(true);
+  expect(c.elicitInput.mock.calls[0]![0].message).toContain("readAllowlist");
+  expect(c.elicitInput.mock.calls[0]![0].message).toContain("review carefully");
+});
+
+test("MCP server changes never return a diff when elicitation is unavailable", async () => {
+  const path = configFile();
+  const c = client({ action: "accept", content: { confirm: true } });
+  c.getClientCapabilities = () => ({});
+  const result = await requestConfigUpdate(c, [{ op: "set", path: ["supervisorMcpServers", "s"], value: { name: "s", command: "echo" } }], "why", path);
+  expect(result).not.toHaveProperty("diff");
 });
 
 test("smoke: a scratch TACK_HOME starter config edited through the engine still loads", async () => {

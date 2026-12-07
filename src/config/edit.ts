@@ -180,6 +180,13 @@ function topLevelProperties(src: string, masked: string, open: number, close: nu
   return props;
 }
 
+export function topLevelPropertySource(src: string, key: string): string | undefined {
+  const masked = maskNonCode(src);
+  const [open, close] = findConfigObject(masked);
+  const hit = topLevelProperties(src, masked, open, close).find((p) => p.key === key);
+  return hit && src.slice(hit.valueStart, hit.valueEnd);
+}
+
 /** Renders an object key: bare when it's an identifier, quoted otherwise. */
 function formatKey(key: string): string {
   return IDENT.test(key) ? key : JSON.stringify(key);

@@ -237,10 +237,10 @@ describe("boot changes", () => {
 
 });
 
-describe("denylist", () => {
-  const refused = [
-    { op: "set", path: ["supervisorMcpServers"], value: [] },
-    { op: "unset", path: ["runtimes"] },
+describe("access settings", () => {
+  const permitted = [
+    { op: "set", path: ["supervisorMcpServers"], value: [{ name: "server", command: "echo" }] },
+    { op: "set", path: ["runtimes", "claude", "version"], value: "1.0.0" },
     { op: "set", path: ["runtimes", "claude", "bin"], value: "/bin/sh" },
     { op: "set", path: ["readAllowlist"], value: ["/"] },
     { op: "set", path: ["agentSandbox"], value: { allowedDomains: ["*"] } },
@@ -252,19 +252,42 @@ describe("denylist", () => {
     { op: "set", path: ["projects", "new"], value: { name: "new", path: "/n", description: "N.", agentSandbox: { writePaths: ["/"] } } },
     { op: "set", path: ["projects"], value: [{ name: "tack", path: "/t", description: "T.", agentSandbox: { writePaths: ["/"] } }] },
   ] as ConfigChange[];
-  for (const change of refused) {
-    test(`refuses ${change.op} ${JSON.stringify(change.path)}`, async () => {
+  for (const change of permitted) {
+    test(`allows ${change.op} ${JSON.stringify(change.path)}`, async () => {
       const path = configFile(BASE);
-      await expect(prepareConfigChange(path, [change])).rejects.toThrow("tack config edit");
-      expect(readFileSync(path, "utf8")).toBe(BASE);
+      await apply(path, [change]);
     });
   }
 
-  test("refuses dropping a project's agentSandbox block", async () => {
+  test("allows dropping or unsetting a project sandbox", async () => {
     const src = BASE.replace('description: "Tack." }', 'description: "Tack.", agentSandbox: { allowedDomains: ["rubygems.org"] } }');
     const path = configFile(src);
-    await expect(prepareConfigChange(path, [{ op: "unset", path: ["projects", "tack"] }])).rejects.toThrow("tack config edit");
-    await expect(prepareConfigChange(path, [{ op: "unset", path: ["projects", "tack", "agentSandbox"] }])).rejects.toThrow("tack config edit");
+    expect((await prepareConfigChange(path, [{ op: "unset", path: ["projects", "tack"] }])).changesAccess).toEqual(["projects.tack.agentSandbox"]);
+    await apply(path, [{ op: "unset", path: ["projects", "tack", "agentSandbox"] }]);
+    expect((await loadConfig(path)).projects.find(p => p.name === "tack")?.agentSandbox).toBeUndefined();
+  });
+
+  test("addresses MCP servers and connectors by name and reports changed access", async () => {
+    const path = configFile(BASE);
+    const prepared = await prepareConfigChange(path, [
+      { op: "set", path: ["supervisorMcpServers", "Atlassian"], value: { name: "Atlassian", command: "uvx" } },
+      { op: "set", path: ["supervisorMcpServers", "Atlassian", "args"], value: ["serve"] },
+      { op: "set", path: ["supervisorConnectors", "docs"], value: { name: "docs", tools: ["read"] } },
+      { op: "set", path: ["readAllowlist"], value: ["/tmp"] },
+    ]);
+    expect(prepared.changesAccess).toEqual(["supervisorMcpServers", "supervisorConnectors", "readAllowlist"]);
+    await commitConfigChange(prepared);
+    expect((await readAuthoredConfig(path)).supervisorMcpServers).toEqual([{ name: "Atlassian", command: "uvx", args: ["serve"] }]);
+  });
+
+  test("rejects redacted values at any depth", async () => {
+    const path = configFile(BASE);
+    await expect(prepareConfigChange(path, [{ op: "set", path: ["supervisorMcpServers"], value: [{ name: "s", command: "echo", env: { TOKEN: "<redacted>" } }] }])).rejects.toThrow("redacted");
+  });
+
+  test("rejects rewriting computed MCP values", async () => {
+    const path = configFile(BASE.replace("export default {", 'export default { supervisorMcpServers: [{ name: "s", command: "echo", env: { TOKEN: process.env.TEST_TOKEN ?? "secret" } }],'));
+    await expect(prepareConfigChange(path, [{ op: "set", path: ["supervisorMcpServers", "s", "args"], value: ["x"] }])).rejects.toThrow("tack config edit");
   });
 
   test("replacing a project keeps its agentSandbox block", async () => {

@@ -965,7 +965,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       title: "Read Tack config",
       description:
         "Show the human's Tack config: the raw authored config (MCP server env and header values redacted), the effective " +
-        "values of scalar settings, and the denylisted paths.",
+        "values of scalar settings.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
