@@ -77,6 +77,7 @@ test("session tree shows one pr-fix line per PR with the total run count and the
   const { session } = legacySession();
   const ui = await mount(session.id);
   try {
+    await ui.press(" ");
     const fixLines = ui.lines().filter(l => l.includes("├─") && l.includes("pr-fix"));
     expect(fixLines).toHaveLength(2);
     const pr179 = fixLines.find(l => l.includes("pr-fix #179"))!;

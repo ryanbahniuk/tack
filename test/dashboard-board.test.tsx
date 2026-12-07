@@ -164,3 +164,31 @@ test("board pluralizes a single open PR comment", async () => {
     expect(row).not.toContain("1 comments");
   } finally { ui.cleanup(); }
 });
+
+test("focused On hold tile grows to fit its session card", async () => {
+  const ui = await mount(200, 50);
+  try {
+    await ui.press("\t");
+    await ui.press("\t");
+    const held = ui.text().split("\n").slice(ui.text().split("\n").findIndex(line => line.includes("On hold"))).join("\n");
+    expect(held).toContain(ui.held.id);
+    expect(held).toContain("    no agents");
+    expect(held).toContain("    space expand · o open · v agents");
+    await ui.press(" ");
+    expect(ui.text()).toContain("└─ PR 44");
+  } finally { ui.cleanup(); }
+});
+
+test("space in the Inbox expands its item without expanding the session card", async () => {
+  const ui = await mount(200, 50);
+  try {
+    repositories.setSessionAwaitingInput(ui.active.id, "plan", { kind: "plan", summary: "Review this plan" });
+    await Bun.sleep(1100);
+    await ui.press("\x01l");
+    expect(ui.text()).toContain("Review this plan");
+    await ui.press(" ");
+    expect(ui.text()).toContain("space collapse");
+    await ui.press("\x01h");
+    expect(ui.text()).toContain("space expand · o open · v agents");
+  } finally { ui.cleanup(); }
+});

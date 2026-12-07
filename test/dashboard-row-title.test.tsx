@@ -67,7 +67,7 @@ test("split dashboard shows the start of an unselected session's title ahead of 
   }
 });
 
-test("selected session's long title wraps onto at most three indented lines within the frame height", async () => {
+test("selected session's long title wraps onto at most two indented lines within the frame height", async () => {
   const title = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
   const session = createSession({ title });
   const ui = await mount([session.id]);
@@ -76,11 +76,11 @@ test("selected session's long title wraps onto at most three indented lines with
     const summary = pane.findIndex(line => line.includes(`❯ ● ${session.id}`) || line.includes(`❯ ○ ${session.id}`));
     expect(summary).toBeGreaterThanOrEqual(0);
     expect(pane[summary]).not.toContain("word0");
-    const titleLines = pane.slice(summary + 1, summary + 4);
+    const titleLines = pane.slice(summary + 1, summary + 3).map(line => line.replace(/^│/, "").trimEnd().replace(/│$/, "").trimEnd());
     expect(titleLines[0]).toStartWith("    word0 word1");
     for (const line of titleLines) expect(line).toStartWith("    word");
-    expect(titleLines[2]).toEndWith("…");
-    expect(pane[summary + 4] ?? "").not.toContain("word");
+    expect(titleLines[1]).toEndWith("…");
+    expect(pane[summary + 3] ?? "").toContain("no agents");
     expect(ui.frame().split("\n").length).toBeLessThanOrEqual(ROWS);
   } finally {
     ui.cleanup();
@@ -94,7 +94,8 @@ test("selected session with an empty title renders no title line", async () => {
   try {
     const pane = ui.listPane();
     const summary = pane.findIndex(line => line.includes(session.id));
-    expect(pane[summary + 1]).toContain(other.id);
+    expect(pane[summary + 1]).toContain("no agents");
+    expect(pane.slice(summary + 2).join("\n")).toContain(other.id);
   } finally {
     ui.cleanup();
   }

@@ -36,7 +36,7 @@ for (const columns of [160, 80]) {
       for (let i = 0; i < 6; i++) {
         await app.waitUntilRenderFlush();
         const lines = frame.trimEnd().split("\n");
-        expect(lines.some(line => line.includes("q quit"))).toBe(true);
+        expect(lines.join(" ")).toContain("q quit");
         positions.push({ lastFooterRow: lines.length - 1, frameLines: lines.length });
         if (i < 5) {
           input.write("s");
@@ -175,7 +175,7 @@ test("short dashboard fits split, list and insights frames while navigating over
     const first = checkFrame();
     expect(first.split("\n")[0]).toContain("╭");
     expect(first).toContain(`❯ ● ${sessions[0]!.id}`);
-    expect(first).toContain("↓ 44 more");
+    expect(first).toContain("↓ 39 more");
     expect(first).toContain("No prompts awaiting input.");
     expect(await press("s")).toContain("Insights");
     for (let i = 0; i < 25; i++) await press("j");

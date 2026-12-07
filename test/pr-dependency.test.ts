@@ -168,10 +168,11 @@ test("queued dependency starts despite the automatic fix cap", async () => {
     spyOn(prs, "fetchReviewThreads").mockResolvedValue([]),
     spyOn(detached, "spawnAgentRunner").mockReturnValue(123),
     spyOn(worktrees, "fastForwardPrWorktree").mockResolvedValue({ base: "head" }),
+    spyOn(worktrees, "resetPrWorktree").mockResolvedValue({ path: "/tmp/worktree", branch: "test", base: "head" }),
   ];
   try {
     expect(prFixCapReached(f.downstream.id, config).reached).toBe(true);
-    await watchPr(f.session, f.downstream, config, () => {});
+    await watchPr(f.session, { ...f.downstream, head_branch: "pr" }, config, () => {});
     expect(listPrFixAgents(f.downstream.id).some(a => a.fix_origin === "dependency")).toBe(true);
     expect(prFixCapReached(f.downstream.id, config)).toEqual({ reached: true, runs: 1 });
   } finally { for (const spy of spies.reverse()) spy.mockRestore(); }

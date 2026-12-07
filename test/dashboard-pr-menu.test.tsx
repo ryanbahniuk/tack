@@ -204,6 +204,7 @@ test("toggle on a single PR flips only that PR's flag", async () => {
     expect(getSessionPr(ui.prs[1]!.id)!.pr_fix_enabled).toBe(1);
     expect(getSession(ui.id)!.pr_fix_enabled).toBe(1);
     expect(ui.frame()).toContain("PR auto-fix off for #1");
+    await ui.press(" ");
     expect(ui.frame()).toContain("pr-fix off"); // the expanded PR detail line
   } finally { ui.cleanup(); }
 });

@@ -74,6 +74,7 @@ for (const [layout, columns] of [["list", 120], ["board", 400]] as const) {
     try {
       const { file } = seed(ui.id);
       await ui.start();
+      await ui.press(" ");
       expect(sessionRow(ui.frame(), ui.id)).toContain("📄 2 docs");
       expect(ui.frame()).toContain(`└─ DOC file brief.pdf  ${file.local_ref!.slice(0, 60)}`);
       expect(ui.frame()).toContain("└─ DOC confluence Design  https://acme.atlassian.net/wiki/spaces/E/pages/1");
