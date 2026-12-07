@@ -1824,7 +1824,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     ];
     const body = expanded ? full.slice(1) : [
       ...wrapTitle(v.session.title ?? "", innerWidth - TITLE_INDENT.length, 2).map((line, i) => <Text key={i} dimColor>{TITLE_INDENT}{line}</Text>),
-      <Text key="agents">{v.shownAgents.length ? <>agents {v.shownAgents.length}{groups.filter(g => g.count).map(g => <Text key={g.label} color={g.color}> · {g.count} {g.label}</Text>)}</> : "no agents"}</Text>,
+      <Text key="agents">{TITLE_INDENT}{v.shownAgents.length ? <>agents {v.shownAgents.length}{groups.filter(g => g.count).map(g => <Text key={g.label} color={g.color}> · {g.count} {g.label}</Text>)}</> : "no agents"}</Text>,
     ];
     const height = Math.min(Math.max(0, available), body.length + 4);
     const room = Math.max(0, height - 4);
@@ -1844,7 +1844,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       {above > 0 && <Text dimColor wrap="truncate">↑ {above} more</Text>}
       {shown.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}
       {below > 0 && <Text dimColor wrap="truncate">↓ {below} more</Text>}
-      <Text dimColor wrap="truncate">{expanded ? `space collapse · ${overflow ? "ctrl-d/u scroll · " : ""}o open · v agents` : "space expand · o open · v agents"}</Text>
+      <Text dimColor wrap="truncate">{TITLE_INDENT}{expanded ? `space collapse · ${overflow ? "ctrl-d/u scroll · " : ""}o open · v agents` : "space expand · o open · v agents"}</Text>
     </Box>;
     return { node, height };
   };

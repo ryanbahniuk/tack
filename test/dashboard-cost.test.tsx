@@ -147,14 +147,14 @@ test("session card summarizes agents, expands, and collapses when the cursor mov
   const ui = await mount([session.id, other.id]);
   try {
     await ui.press("s");
-    expect(ui.frame()).toContain("agents 12 · 12 working");
+    expect(ui.frame()).toContain("    agents 12 · 12 working");
     expect(ui.frame()).not.toContain("├─ Agent");
     await ui.press(" ");
     expect(ui.frame().match(/├─ Agent/g)).toHaveLength(12);
     await ui.press("j");
     expect(ui.frame()).not.toContain("├─ Agent");
     await ui.press("k");
-    expect(ui.frame()).toContain("space expand · o open · v agents");
+    expect(ui.frame()).toContain("    space expand · o open · v agents");
     expect(ui.frame()).not.toContain("├─ Agent");
   } finally { ui.cleanup(); }
 });
@@ -167,7 +167,7 @@ test("expanded session card scrolls its body while keeping its summary and hint 
     await ui.press("s");
     await ui.press(" ");
     expect(ui.frame()).toContain("↓ ");
-    expect(ui.frame()).toContain("ctrl-d/u scroll");
+    expect(ui.frame()).toContain("    space collapse · ctrl-d/u scroll");
     await ui.press("\x04");
     expect(ui.frame()).toContain("↑ 5 more");
     expect(ui.frame()).toContain(session.id);

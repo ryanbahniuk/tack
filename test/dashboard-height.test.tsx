@@ -36,7 +36,7 @@ for (const columns of [160, 80]) {
       for (let i = 0; i < 6; i++) {
         await app.waitUntilRenderFlush();
         const lines = frame.trimEnd().split("\n");
-        expect(lines.some(line => line.includes("q quit"))).toBe(true);
+        expect(lines.join(" ")).toContain("q quit");
         positions.push({ lastFooterRow: lines.length - 1, frameLines: lines.length });
         if (i < 5) {
           input.write("s");

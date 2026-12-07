@@ -172,8 +172,8 @@ test("focused On hold tile grows to fit its session card", async () => {
     await ui.press("\t");
     const held = ui.text().split("\n").slice(ui.text().split("\n").findIndex(line => line.includes("On hold"))).join("\n");
     expect(held).toContain(ui.held.id);
-    expect(held).toContain("no agents");
-    expect(held).toContain("space expand · o open · v agents");
+    expect(held).toContain("    no agents");
+    expect(held).toContain("    space expand · o open · v agents");
     await ui.press(" ");
     expect(ui.text()).toContain("└─ PR 44");
   } finally { ui.cleanup(); }

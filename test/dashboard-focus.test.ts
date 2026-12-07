@@ -48,6 +48,7 @@ describe("dashboard focus", () => {
   });
   test("sessions focus in the split inbox shows the session key hint", () => {
     expect(dashboardFooterHint("inbox", true, false, nav)).toStartWith(KEY_HINT);
+    expect(dashboardFooterHint("inbox", true, false, nav)).toContain("j/k move · space expand");
   });
   test("pane markers are controlled independently", () => {
     const oldTmux = process.env.TMUX, oldPane = process.env.TMUX_PANE;
