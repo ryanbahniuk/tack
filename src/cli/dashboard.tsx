@@ -521,7 +521,8 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
             <Text dimColor underline={d.kind !== "file"}>{documentLocation(d)}</Text>
           </Text>
         ))}
-      {selected && v.connectorRuns.map(r => <Text key={r.id}>{"    └─ CONNECTOR "}{r.status === "running" ? "●" : r.status === "done" ? "✔" : "✖"} {r.connector} {r.mode} {usd(r.cost)}</Text>)}
+      {selected && v.connectorRuns.slice(-3).reverse().map(r => <Text key={r.id}>{"    └─ CONNECTOR "}{r.status === "running" ? "●" : r.status === "done" ? "✔" : "✖"} {r.connector} {r.mode} {usd(r.cost)}</Text>)}
+      {selected && v.connectorRuns.length > 3 && <Text dimColor>{"    └─ +"}{v.connectorRuns.length - 3} more connector runs</Text>}
       {selected && v.servers.map(s => <Text key={`srv-${s.project}`}>{"    └─ SRV "}{s.project} <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.url ? ` ${s.url}` : ""}{s.state === "failed" && s.error ? <Text dimColor> · {oneLine(s.error, 60)}</Text> : null}</Text>)}
     </Box>
   );

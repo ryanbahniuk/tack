@@ -1452,6 +1452,7 @@ const sessionShow = defineCommand({
 
     const connectorRuns = listConnectorRuns(id);
     console.log(pc.bold(`\nConnector runs (${connectorRuns.length})`));
+    if (connectorRuns.length === 0) console.log(pc.dim("  none yet"));
     for (const run of connectorRuns) {
       console.log(`  ${run.id}  ${run.status}  ${run.connector}  ${run.mode}  ${run.runtime}:${run.model}  ${usd(run.cost)}  ${run.created_at}`);
       if (run.transcript_ref) console.log(pc.dim(`    ${run.transcript_ref}`));

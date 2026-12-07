@@ -119,3 +119,15 @@ test("connector timeout and usage pricing are recorded as session work", async (
   expect(timed).toMatchObject({ status: "failed", error: "timed out after 0.01s" });
   expect(listConnectorRuns(session.id).find(r => r.id === timed.runId)).toMatchObject({ status: "failed", error: "timed out after 0.01s" });
 });
+
+test("failed connector errors are collapsed to one line and limited to 500 characters", async () => {
+  const { createSession, listConnectorRuns } = await import("../src/db");
+  const { runConnector } = await import("../src/connectors/run");
+  const config = { models: [{ key: "claude", provider: "p", name: "Claude", version: "1", runtime: "claude", id: "claude" }], roles: {} } as unknown as TackConfig;
+  const session = createSession({});
+  const result = await runConnector(config, { sessionId: session.id, connector, task: "read", mode: "read" }, {
+    runner: async function* () { throw new Error(`failure\n  ${"x".repeat(600)}`); },
+  });
+  expect(result.error).toBe(`failure ${"x".repeat(492)}`);
+  expect(listConnectorRuns(session.id)[0]?.error).toBe(result.error);
+});
