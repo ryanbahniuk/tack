@@ -1839,6 +1839,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     const body = expanded ? full.slice(1) : [
       ...wrapTitle(v.session.title ?? "", innerWidth - TITLE_INDENT.length, 2).map((line, i) => <Text key={i} dimColor>{TITLE_INDENT}{line}</Text>),
       <Text key="agents">{TITLE_INDENT}{v.shownAgents.length ? <>agents {v.shownAgents.length}{groups.filter(g => g.count).map(g => <Text key={g.label} color={g.color}> · {g.count} {g.label}</Text>)}</> : "no agents"}</Text>,
+      ...(v.prs.length ? [<Text key="prs">{TITLE_INDENT}PRs {v.prs.length}{v.prs.map(pr => {
+        const { glyph, color, label } = prStateDisplay(pr.state);
+        return <React.Fragment key={pr.id}> · #{pr.number ?? "?"} <Text color={color}>{glyph} {label}</Text>{prHasConflicts(pr) && <Text color="red"> ⚠ conflicts</Text>}</React.Fragment>;
+      })}</Text>] : []),
     ];
     const height = Math.min(Math.max(0, available), body.length + 4);
     const room = Math.max(0, height - 4);

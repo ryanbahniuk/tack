@@ -100,3 +100,43 @@ test("selected session with an empty title renders no title line", async () => {
     ui.cleanup();
   }
 });
+
+test("collapsed selected session lists PR states directly below agents", async () => {
+  const session = createSession({ title: "PR summary" });
+  upsertSessionPr({ sessionId: session.id, url: "https://github.com/acme/repo/pull/11", state: "merged", number: 11 });
+  upsertSessionPr({ sessionId: session.id, url: "https://github.com/acme/repo/pull/12", state: "open", number: 12 });
+  const ui = await mount([session.id]);
+  try {
+    const pane = ui.listPane();
+    const agents = pane.findIndex(line => line.includes("no agents"));
+    expect(agents).toBeGreaterThanOrEqual(0);
+    expect(pane[agents + 1]).toContain("PRs 2 · #11 ✔ merged · #12 ● open");
+  } finally {
+    ui.cleanup();
+  }
+});
+
+test("collapsed selected session omits the PR line when there are no PRs", async () => {
+  const session = createSession({ title: "No PRs" });
+  const ui = await mount([session.id]);
+  try {
+    expect(ui.listPane().some(line => line.replace(/^│/, "").trimStart().startsWith("PRs "))).toBe(false);
+    expect(ui.listPane().some(line => line.includes("no agents"))).toBe(true);
+  } finally {
+    ui.cleanup();
+  }
+});
+
+test("collapsed selected session shows conflicts after the PR state", async () => {
+  const session = createSession({ title: "Conflicting PR" });
+  upsertSessionPr({ sessionId: session.id, url: "https://github.com/acme/repo/pull/13", state: "open", number: 13 });
+  getDb().prepare("UPDATE session_prs SET mergeable = ? WHERE session_id = ?").run("CONFLICTING", session.id);
+  const ui = await mount([session.id]);
+  try {
+    const pane = ui.listPane();
+    const agents = pane.findIndex(line => line.includes("no agents"));
+    expect(pane[agents + 1]).toContain("PRs 1 · #13 ● open ⚠ conflicts");
+  } finally {
+    ui.cleanup();
+  }
+});
