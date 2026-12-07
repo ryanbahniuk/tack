@@ -146,7 +146,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "- Agents can't open documents themselves: carry the relevant requirements into the",
     "  shared contract and the spawn prompts.",
     "- If a document can't be fetched, say so in one line and name the `supervisorMcpServers`",
-    "  entry the human could add when the human asks the Tack ops agent (`tack ops`, dashboard `O`) or runs `tack config edit`. Never suggest",
+    "  entry the human could add through the Tack ops agent (`tack ops`, dashboard `O`) or `tack config edit`. Never suggest",
     "  workarounds.",
     "- After reading a document you may call `link_document` with its `source` and a `title`",
     "  to record what it is.",

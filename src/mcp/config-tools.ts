@@ -89,7 +89,7 @@ export async function requestConfigUpdate(
   const { changedPaths, diff } = prepared;
   try {
     if (!client.getClientCapabilities()?.elicitation) {
-      return { written: false, changedPaths, ...(changes.some((c) => c.path[0] === "supervisorMcpServers") ? {} : { diff }), note: `Confirmation prompt unavailable in this session. ${fallback}` };
+      return { written: false, changedPaths, note: `Confirmation prompt unavailable in this session. ${fallback}` };
     }
     const result = await client.elicitInput({
       message: configUpdateMessage(reason, changedPaths, diff, prepared.changesBoot, prepared.changesAccess),

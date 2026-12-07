@@ -161,12 +161,15 @@ test("access changes prompt with a warning and are written", async () => {
   expect(c.elicitInput.mock.calls[0]![0].message).toContain("review carefully");
 });
 
-test("MCP server changes never return a diff when elicitation is unavailable", async () => {
+test("no diff is returned to the agent when elicitation is unavailable", async () => {
   const path = configFile();
   const c = client({ action: "accept", content: { confirm: true } });
   c.getClientCapabilities = () => ({});
   const result = await requestConfigUpdate(c, [{ op: "set", path: ["supervisorMcpServers", "s"], value: { name: "s", command: "echo" } }], "why", path);
   expect(result).not.toHaveProperty("diff");
+  const other = await requestConfigUpdate(c, [{ op: "set", path: ["readAllowlist"], value: ["/"] }], "why", path);
+  expect(other.changedPaths).toEqual(["readAllowlist"]);
+  expect(other).not.toHaveProperty("diff");
 });
 
 test("smoke: a scratch TACK_HOME starter config edited through the engine still loads", async () => {
