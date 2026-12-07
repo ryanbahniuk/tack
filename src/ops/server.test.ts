@@ -192,7 +192,7 @@ test('operational_cost is read-only and reports operational spend by kind beside
   expect(all.since).toBeNull();
   expect(all.operational.byKind).toContainEqual(expect.objectContaining({ kind: 'jira_check', runs: expect.any(Number) }));
   expect(all).toEqual(JSON.parse(JSON.stringify(costReport())));
-  expect(Object.keys(all.sessionWork).sort()).toEqual(['agents', 'supervisor', 'total']);
+  expect(Object.keys(all.sessionWork).sort()).toEqual(['agents', 'connectors', 'supervisor', 'total']);
   const recent = await call('operational_cost', { days: 1 });
   expect(typeof recent.since).toBe('string');
   expect(recent.operational.total).toBeGreaterThanOrEqual(0.125);

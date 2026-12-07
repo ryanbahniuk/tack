@@ -135,9 +135,10 @@ export const RolesSchema = z.object({
   agent: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   summary: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   readme: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+  connector: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
 });
 export type Roles = z.infer<typeof RolesSchema>;
-export type ResolvedRoles = Record<keyof Roles, string[]>;
+export type ResolvedRoles = Record<Exclude<keyof Roles, "connector">, string[]> & { connector?: string[] };
 
 /**
  * How Tack reacts when a runtime's installed `--version` doesn't satisfy its
@@ -290,6 +291,13 @@ export const JiraConfigSchema = z.object({
 });
 export type JiraConfig = z.infer<typeof JiraConfigSchema>;
 
+export const SupervisorConnectorSchema = z.object({
+  name: z.string().regex(/^[A-Za-z0-9_.-]+$/),
+  description: z.string().optional(),
+  tools: z.array(z.union([z.string(), z.object({ name: z.string(), readOnly: z.boolean().optional() })])),
+});
+export type SupervisorConnector = { name: string; description?: string; tools: { name: string; readOnly: boolean }[] };
+
 export const ConfigSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
   bootRecipes: z.record(z.string(), BootRecipeSchema).default({}),
@@ -310,6 +318,7 @@ export const ConfigSchema = z.object({
   agentSandbox: AgentSandboxSchema.optional(),
   /** Extra MCP servers mounted for the supervisor only (see `McpServerSchema`). */
   supervisorMcpServers: z.array(McpServerSchema).default([]),
+  supervisorConnectors: z.array(SupervisorConnectorSchema).default([]),
   /** Background PR polling + auto-fix (see `PrWatchSchema`). */
   prWatch: PrWatchSchema,
   baseCache: z.object({ enabled: z.boolean().default(true), intervalSeconds: z.number().positive().default(120), maxAgeSeconds: z.number().nonnegative().default(600) }).default({ enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 }),
@@ -362,6 +371,7 @@ export interface TackConfig {
   readAllowlist: string[];
   agentSandbox?: AgentSandbox;
   supervisorMcpServers: McpServer[];
+  supervisorConnectors: SupervisorConnector[];
   prWatch: PrWatch;
   baseCache: { enabled: boolean; intervalSeconds: number; maxAgeSeconds: number };
   dashboard: { shellAfterEdit: boolean; shellInTmux: boolean };

@@ -9,7 +9,7 @@ export function renderCostReport(report: CostReport, days?: number): string[] {
   const scope = days === undefined ? "all time" : `last ${days} day${days === 1 ? "" : "s"}`;
   const lines = [
     pc.bold(`Cost · ${scope}`),
-    `Session work  ${pc.green(usd(work.total))}  ${pc.dim(`supervisor ${usd(work.supervisor)} + agents ${usd(work.agents)}`)}`,
+    `Session work  ${pc.green(usd(work.total))}  ${pc.dim(`supervisor ${usd(work.supervisor)} + agents ${usd(work.agents)} + connectors ${usd(work.connectors)}`)}`,
     `Operational   ${pc.green(usd(ops.total))}  ${pc.dim("Tack's own LLM calls, never added to session cost")}`,
   ];
   if (ops.byKind.length === 0) return [...lines, pc.dim("No operational runs recorded.")];

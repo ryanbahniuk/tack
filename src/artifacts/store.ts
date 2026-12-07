@@ -143,3 +143,13 @@ export function writeSessionReadmeDigest(id: string, digest: string): string {
 export function writeJiraCheckArtifact(sessionId: string, key: string, body: string): string {
   return write(join(ARTIFACTS_DIR, sessionId, "jira-check", `${key.replace(/[^A-Za-z0-9._-]/g, "_")}.md`), body);
 }
+
+export function connectorRunArtifactPath(sessionId: string, runId: string, kind: "task" | "output" | "transcript"): string {
+  return join(ARTIFACTS_DIR, sessionId, "connectors", runId, `${kind}.${kind === "transcript" ? "log" : "md"}`);
+}
+export function writeConnectorRunArtifact(sessionId: string, runId: string, kind: "task" | "output" | "transcript", body: string): string {
+  return write(connectorRunArtifactPath(sessionId, runId, kind), body);
+}
+export function writeSessionPlan(sessionId: string, body: string): string {
+  return write(join(ARTIFACTS_DIR, sessionId, "plan.md"), body);
+}

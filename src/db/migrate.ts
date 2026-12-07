@@ -490,6 +490,17 @@ const migrations: Migration[] = [
     );
     CREATE INDEX IF NOT EXISTS session_documents_session ON session_documents(session_id);
   ` },
+  { version: 34, name: "connector_runs", sql: `
+    CREATE TABLE IF NOT EXISTS connector_runs (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      connector TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL, model TEXT, runtime TEXT,
+      task_ref TEXT, output_ref TEXT, transcript_ref TEXT, cost REAL NOT NULL DEFAULT 0, cost_source TEXT,
+      tokens_input INTEGER NOT NULL DEFAULT 0, tokens_output INTEGER NOT NULL DEFAULT 0,
+      cache_read INTEGER NOT NULL DEFAULT 0, cache_write INTEGER NOT NULL DEFAULT 0,
+      error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS connector_runs_session ON connector_runs(session_id);
+  `, addColumns: [{ table: "sessions", column: "plan_ref", type: "TEXT" }] },
 ];
 
 /** Applies any pending migrations in a single transaction. */
