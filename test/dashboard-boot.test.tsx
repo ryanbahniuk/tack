@@ -76,3 +76,24 @@ test("boot all leaves running servers alone", async () => {
     expect(frame).toContain("all servers already running · R to restart");
   } finally { app.unmount(); for (const spy of spies) spy.mockRestore(); deleteSession(session.id); }
 });
+
+test("session row hides never-booted servers while the servers picker still offers them as stopped", async () => {
+  const session = createSession({});
+  const dir = mkdtempSync(join(tmpdir(), "tack-dashboard-boot-"));
+  const agent = { ...createAgent({ sessionId: session.id, projectName: "web" }), worktree_path: dir };
+  const spies = [
+    spyOn(repositories, "listSessions").mockReturnValue([session]),
+    spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [agent]]])),
+    spyOn(repositories, "listBootLinksBySession").mockReturnValue(new Map()),
+  ];
+  const config = { projects: [{ name: "web", boot: { run: "sleep 30" } }], prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
+  const output = new PassThrough(); Object.assign(output, { columns: 240, rows: 60, isTTY: false });
+  const input = new PassThrough(); Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  let frame = ""; output.on("data", chunk => { frame += chunk.toString(); });
+  const app = render(<Dashboard config={config} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
+  const press = async (key: string) => { frame = ""; input.write(key); await Bun.sleep(30); await app.waitUntilRenderFlush(); };
+  try {
+    await app.waitUntilRenderFlush(); await press("s"); await press(" "); expect(frame).toContain(agent.id); expect(frame).not.toContain("SRV web");
+    await press("S"); await press("b"); expect(frame).toContain("Servers ·"); expect(frame).toContain("web"); expect(frame).toContain("stopped");
+  } finally { app.unmount(); for (const spy of spies) spy.mockRestore(); deleteSession(session.id); rmSync(dir, { recursive: true, force: true }); }
+});
