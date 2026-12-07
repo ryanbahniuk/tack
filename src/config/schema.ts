@@ -194,7 +194,9 @@ export type Runtimes = z.infer<typeof RuntimesSchema>;
  *    owns any OAuth sign-in and token cache; `headers` is only for static,
  *    non-secret headers.
  */
-export type McpStdioServer = { name: string; command: string; args: string[]; env?: Record<string, string> };
+/** `toolTimeoutSec` is Tack-internal (never user config): a per-call budget for slow
+ * Tack tools such as a screenshot agent's `boot_app`, for runtimes that cap MCP calls. */
+export type McpStdioServer = { name: string; command: string; args: string[]; env?: Record<string, string>; toolTimeoutSec?: number };
 export type McpHttpServer = { name: string; url: string; headers?: Record<string, string> };
 export type McpServer = McpStdioServer | McpHttpServer;
 
@@ -354,6 +356,8 @@ export const ConfigSchema = z.object({
   draftPrs: z.boolean().default(true),
   /** Optional JIRA ticket tracking via one of `supervisorMcpServers` (see `JiraConfigSchema`). */
   jira: JiraConfigSchema.optional(),
+  /** Headless Chrome for screenshot agents; `chromePath` overrides autodetection. */
+  browser: z.object({ chromePath: z.string().min(1).optional() }).optional(),
 });
 
 /** Shape accepted from a user's config file. */
@@ -386,6 +390,7 @@ export interface TackConfig {
   autoLinkDocuments: boolean;
   draftPrs: boolean;
   jira?: JiraConfig;
+  browser?: { chromePath?: string };
 }
 
 /** Identity helper for config authoring: `export default defineConfig({...})`. */

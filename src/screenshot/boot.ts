@@ -1,0 +1,136 @@
+import { existsSync, readFileSync } from "node:fs";
+import type { TackConfig } from "../config/schema";
+import { getAgent, listAgents, listBootLinks, type BootLink } from "../db";
+import { readArtifact } from "../artifacts/store";
+import { bootSession, unbootSession } from "../boot";
+import { bootLogPath, processAlive, probe } from "../boot/exec";
+import { resolveBootTarget } from "../boot/resolve";
+import type { BootPlan } from "../boot/recipe";
+
+export interface AppStatus {
+  project: string;
+  /** ready = the status probe passed; started = no probe configured, processes up;
+   * unhealthy = the probe never passed in time; skipped/locked/failed = not usable. */
+  status: "ready" | "started" | "unhealthy" | "failed" | "locked" | "skipped";
+  url: string | null;
+  error?: string;
+  logTail?: string;
+  note?: string;
+}
+
+export interface BootDeps {
+  boot?: typeof bootSession;
+  probe?: (plan: BootPlan, log: string) => boolean | null;
+  alive?: (pid: number | null) => boolean;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  timeoutMs?: number;
+  pollMs?: number;
+}
+
+export const BOOT_HEALTH_TIMEOUT_MS = 180_000;
+
+function logTail(sessionId: string, project: string, lines = 30): string | undefined {
+  try { return readFileSync(bootLogPath(sessionId, project), "utf8").trimEnd().split("\n").slice(-lines).join("\n") || undefined; }
+  catch { return undefined; }
+}
+
+function planOf(row: BootLink | undefined): BootPlan | null {
+  try { return row?.plan_path ? JSON.parse(readArtifact(row.plan_path)) as BootPlan : null; } catch { return null; }
+}
+
+/**
+ * `boot_app`: boots the screenshot agent's own PR checkout through the same
+ * `bootSession` the dashboard uses — running in Tack's process, so recipes reach
+ * nvm, Docker and ports the agent's sandbox can't — then waits for each status
+ * probe. Extra projects (e.g. an API the frontend needs) come up from the session
+ * worktree they'd boot from anyway; one already running in the session is left
+ * alone. Never steals another session's lock.
+ */
+export async function bootForAgent(config: TackConfig, sessionId: string, agentId: string, extra: string[] = [], deps: BootDeps = {}): Promise<AppStatus[]> {
+  const agent = getAgent(agentId);
+  if (!agent || agent.session_id !== sessionId || agent.kind !== "screenshot") throw new Error("boot_app is only available to screenshot agents in this session.");
+  const own = agent.project_name;
+  if (!config.projects.find((p) => p.name === own)?.boot) throw new Error(`Project ${own} has no boot configuration, so Tack can't start it.`);
+  const boot = deps.boot ?? bootSession;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = deps.now ?? Date.now;
+  const alive = deps.alive ?? processAlive;
+  const check = deps.probe ?? probe;
+
+  const links = listBootLinks(sessionId);
+  const running = (project: string, owner?: string) => links.find((r) => r.project_name === project && r.status === "running" && (!owner || r.agent_id === owner));
+  const results: AppStatus[] = [];
+  const toBoot: string[] = [];
+  const pins: Record<string, string> = {};
+  const waiting: string[] = [];
+  const notes: Record<string, string> = {};
+
+  if (running(own, agentId)) waiting.push(own);
+  else {
+    toBoot.push(own); pins[own] = agentId;
+    const other = links.find((r) => r.project_name === own && r.agent_id !== agentId);
+    if (other) notes[own] = `Replaced this session's ${own} server (from ${other.agent_id ?? "unknown"}); it is not restarted afterwards.`;
+  }
+  const agents = listAgents(sessionId);
+  for (const name of [...new Set(extra)].filter((n) => n !== own)) {
+    const project = config.projects.find((p) => p.name === name);
+    if (!project) { results.push({ project: name, status: "failed", url: null, error: `Unknown project ${name}.` }); continue; }
+    if (!project.boot) { results.push({ project: name, status: "skipped", url: null, error: `Project ${name} has no boot configuration.` }); continue; }
+    if (running(name)) { waiting.push(name); continue; }
+    const target = resolveBootTarget(agents, name, undefined, existsSync);
+    if (!target.ok) { results.push({ project: name, status: "skipped", url: null, error: `${target.message} Only an existing session worktree can be booted for ${name}.` }); continue; }
+    toBoot.push(name); pins[name] = target.agent.id;
+  }
+
+  for (const outcome of boot(config, sessionId, { projects: toBoot, agents: pins })) {
+    if (outcome.status === "booted") { waiting.push(outcome.project); continue; }
+    results.push({
+      project: outcome.project, status: outcome.status === "locked" ? "locked" : outcome.status === "skipped" ? "skipped" : "failed", url: null,
+      error: outcome.status === "locked"
+        ? `Another session (${outcome.holder ?? "unknown"}) holds the ${outcome.project} boot lock; ask the human to stop that server, then call boot_app again.`
+        : outcome.error ?? "Boot failed.",
+      logTail: logTail(sessionId, outcome.project),
+    });
+  }
+
+  const deadline = now() + (deps.timeoutMs ?? BOOT_HEALTH_TIMEOUT_MS);
+  const pending = new Map<string, { row: BootLink | undefined; plan: BootPlan | null }>();
+  for (const project of waiting) {
+    const row = listBootLinks(sessionId).find((r) => r.project_name === project);
+    pending.set(project, { row, plan: planOf(row) });
+  }
+  const done = (project: string, status: AppStatus["status"], extraFields: Partial<AppStatus> = {}) => {
+    const url = pending.get(project)?.plan?.url ?? null;
+    results.push({ project, status, url, ...(notes[project] ? { note: notes[project] } : {}), ...extraFields });
+    pending.delete(project);
+  };
+  for (;;) {
+    for (const [project, { row, plan }] of [...pending]) {
+      const pids = [row?.pid ?? null, ...Object.values(JSON.parse(row?.worker_pids ?? "{}") as Record<string, number>)].filter((p): p is number => !!p);
+      const dead = pids.find((pid) => !alive(pid));
+      if (dead) { done(project, "failed", { error: `A boot process (pid ${dead}) exited.`, logTail: logTail(sessionId, project) }); continue; }
+      if (!plan?.status) { done(project, "started", { note: [notes[project], "No status probe is configured; wait for the page to load before capturing."].filter(Boolean).join(" ") }); continue; }
+      if (check(plan, row?.log_path ?? bootLogPath(sessionId, project))) done(project, "ready");
+    }
+    if (!pending.size) break;
+    if (now() >= deadline) {
+      for (const project of [...pending.keys()])
+        done(project, "unhealthy", { error: `The status probe did not pass within ${Math.round((deps.timeoutMs ?? BOOT_HEALTH_TIMEOUT_MS) / 1000)}s.`, logTail: logTail(sessionId, project) });
+      break;
+    }
+    await sleep(deps.pollMs ?? 2000);
+  }
+  return results.sort((a, b) => (a.project === own ? -1 : b.project === own ? 1 : a.project.localeCompare(b.project)));
+}
+
+/** Tears down the servers booted from this agent's own checkout. Extra projects
+ * run from sibling worktrees, so they stay up as ordinary session servers. Best
+ * effort and idempotent: rows go away once torn down. */
+export function unbootForAgent(sessionId: string, agentId: string): string[] {
+  try {
+    return unbootSession(null, sessionId, { agentId }).flatMap((r) => (r.error ? [`${r.project}: ${r.error}`] : []));
+  } catch (error) {
+    return [error instanceof Error ? error.message : String(error)];
+  }
+}

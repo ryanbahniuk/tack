@@ -1,4 +1,5 @@
 import { unbootSession } from "../boot";
+import { unbootForAgent } from "../screenshot/boot";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR, sessionDocumentsDir } from "../paths";
@@ -47,6 +48,9 @@ export function stopAgent(agentId: string): void {
   if (!a) return;
   kill(a.pid);
   if (a.status === "running" || a.status === "pending") setAgentStatus(agentId, "stopped");
+  // A killed runner never reaches its post-run step, so release what a screenshot
+  // agent booted here (its MCP server also does when its stdin closes).
+  if (a.kind === "screenshot") unbootForAgent(a.session_id, a.id);
 }
 
 /** Stops a session and every agent under it (best-effort), including its PR

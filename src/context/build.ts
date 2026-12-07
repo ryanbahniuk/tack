@@ -29,6 +29,8 @@ export interface AgentContextParts {
   persona?: { name: string; description: string };
   reviewedPr?: { number: number | null; url: string; headBranch: string; base: string };
   reviewedAgent?: { id: string; branch: string; base: string };
+  /** The PR a screenshot agent captures. */
+  screenshotPr?: { number: number | null; url: string; headBranch: string };
 }
 
 /**
@@ -47,6 +49,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
   const sections: string[] = [];
   const review = parts.kind === "review";
   const prFix = parts.kind === "pr_fix";
+  const screenshot = parts.kind === "screenshot";
 
   sections.push(
     [
@@ -64,8 +67,40 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
             "conflict. Your commits are pushed onto that PR by Tack once you finish.",
           ]
         : []),
+      ...(screenshot
+        ? [
+            "",
+            `You are a screenshot agent for PR #${parts.screenshotPr?.number ?? "?"}${parts.screenshotPr ? ` (${parts.screenshotPr.url})` : ""}: your worktree is`,
+            "checked out at the PR's head. Your task is to show what the PR looks like in the running app:",
+            "boot it, browse to what your task describes, and attach 1–3 clear screenshots. Tack boots",
+            "the app and drives a headless Chrome for you through `tack` MCP tools, outside your",
+            "sandbox; you do not run the app, node or a browser yourself.",
+          ]
+        : []),
     ].join("\n"),
   );
+
+  if (screenshot) {
+    sections.push([
+      "## How to capture",
+      "",
+      "1. `boot_app` — boots this PR's app (pass `projects` for other session projects it needs, e.g. an API).",
+      "   Use the returned `url`. If a project is not `ready`/`started`, stop and report its `error` and `logTail` verbatim.",
+      "2. `browser_navigate` to that url (only localhost, 127.0.0.1 and [::1] are allowed), then `browser_snapshot`",
+      "   to read the page and find selectors; use `browser_click`, `browser_type`, `browser_wait_for` and",
+      "   `browser_set_viewport` to reach the state to show. `browser_eval` is for setup only.",
+      "3. `browser_screenshot` with a short descriptive `name` (a `selector` or `fullPage` when that frames it better).",
+      "4. Look at the returned image. Retake it if it shows a loading state, an error page, a login screen or the wrong view.",
+      "5. `attach_screenshot` with its `path` and a one-sentence caption of what it shows (at most 5; 1–3 is best).",
+      "",
+      "Rules:",
+      "- Do not edit files, commit or push. Never run `gh` or call GitHub; Tack uploads attached screenshots",
+      "  to the PR description after you finish.",
+      "- Never enter credentials. Rely on the project's boot environment (e.g. `AUTH_MODE=dev`) for sign-in;",
+      "  if the app demands a real login, stop and say so.",
+      "- If boot or the browser fails, stop and report the exact error (and log tail) instead of working around it.",
+    ].join("\n"));
+  }
 
   if (review) {
     sections.push([
@@ -108,6 +143,13 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
             "  `not_applicable`) and a short plain reply (1-3 sentences) for EVERY review or CI check item",
             "  in your task, by its `sourceId`. Call it once, before you finish. Tack posts",
             "  each reply on GitHub for you; items you don't report are treated as declined.",
+          ]
+        : []),
+      ...(screenshot
+        ? [
+            "- `boot_app`, `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`,",
+            "  `browser_wait_for`, `browser_eval`, `browser_set_viewport`, `browser_screenshot` and",
+            "  `attach_screenshot` — see How to capture above.",
           ]
         : []),
     ].join("\n"),
@@ -165,7 +207,9 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
   ];
 
   sections.push(
-    review
+    screenshot
+      ? "## Finishing up\n\nDo not commit, push, or open a PR. Finish with a short summary listing each attached screenshot's caption, or the exact error that stopped you."
+      : review
       ? "## Finishing up\n\nDo not commit, push, or open a PR. Call `report_review` exactly once before finishing."
       : prFix
       ? [

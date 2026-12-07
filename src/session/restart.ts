@@ -27,6 +27,8 @@ export { RESTART_MESSAGE } from "./refresh-message";
  *   be skipped by the `!post_fixed_at` filter and its commits never pushed, and a
  *   revive racing the watcher could be failed mid-run. The watcher already owns
  *   recovery for these.
+ * - `screenshot` rows booted servers and a browser that died with them, and Tack
+ *   publishes their images when the run ends; run `screenshot_pr` again instead.
  * - `review` rows ARE revived. They only report through `report_review` and have
  *   no post-step, so a review that finishes late is read like any other result.
  *
@@ -34,7 +36,7 @@ export { RESTART_MESSAGE } from "./refresh-message";
  */
 export function selectAgentsToRevive(agents: AgentRow[], probes: { alive: (pid: number | null | undefined) => boolean } = { alive: isAlive }): AgentRow[] {
   return agents.filter(a => {
-    if (a.kind === "manual" || a.kind === "pr_fix") return false;
+    if (a.kind === "manual" || a.kind === "pr_fix" || a.kind === "screenshot") return false;
     if (a.status === "running" || a.status === "pending") return !probes.alive(a.pid);
     if (a.status === "failed") return isTransientError(a.error);
     return false;

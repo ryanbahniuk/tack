@@ -1,4 +1,5 @@
 import { readArtifact } from "../artifacts/store";
+import { readScreenshotPublish } from "../screenshot/attach";
 import { isAlive } from "../process/self";
 import type { AgentRow, SessionRow } from "../db";
 
@@ -57,6 +58,12 @@ export function agentDisplayStatus(a: AgentRow): { label: string; color?: string
       if (["approve", "changes_requested", "comment"].includes(verdict))
         return { label: verdict, color: verdict === "approve" ? "green" : "yellow" };
     } catch { /* A missing report should not prevent rendering agent status. */ }
+  }
+  if (a.kind === "screenshot" && a.status === "done") {
+    const status = readScreenshotPublish(a.session_id, a.id)?.status;
+    if (status === "published") return { label: "published", color: "green" };
+    if (status === "failed") return { label: "publish failed", color: "red" };
+    if (status === "no_screenshots") return { label: "no screenshots", color: "yellow" };
   }
   if (a.kind === "pr_fix") {
     if (a.status === "done" && !a.post_fixed_at) return { label: a.fix_outcome === "awaiting_signature" ? "awaiting signature" : "pushing", color: "yellow" };

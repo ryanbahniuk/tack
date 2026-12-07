@@ -141,6 +141,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     autoLinkDocuments: parsed.autoLinkDocuments,
     draftPrs: parsed.draftPrs,
     jira: parsed.jira,
+    ...(parsed.browser?.chromePath ? { browser: { chromePath: expandHome(parsed.browser.chromePath) } } : {}),
   };
 }
 

@@ -13,8 +13,10 @@ export type CostSource = "runtime" | "pricing";
 /** NULL = a normal worker; PR-fix agents update an open PR, while review agents
  * inspect another worker through a configured persona and only report findings.
  * `manual` is a human's hand-edited workspace: a worker-shaped row (own worktree,
- * PR-able) that has no runtime conversation and must never be executed. */
-export type AgentKind = "pr_fix" | "review" | "manual";
+ * PR-able) that has no runtime conversation and must never be executed.
+ * `screenshot` agents check out a session PR's head read-only, boot it and capture
+ * screenshots through Tack-run MCP tools; Tack uploads them to the PR afterwards. */
+export type AgentKind = "pr_fix" | "review" | "manual" | "screenshot";
 export type AgentFixOutcome = "pushed" | "awaiting_signature" | "no_changes" | "push_rejected" | "not_pushed" | "stopped" | "failed";
 /** GitHub's mergeability verdict for a PR. UNKNOWN = not computed yet (retry later). */
 export type PrMergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
@@ -140,7 +142,8 @@ export interface AgentRow {
   persona: string | null;
   reviews_agent_id: string | null;
   review_ref: string | null;
-  /** For a `pr_fix` agent, the `session_prs.id` it is fixing. */
+  /** For a `pr_fix` agent, the `session_prs.id` it is fixing (the PR a remote
+   * review or screenshot agent checks out). */
   session_pr_id: string | null;
   /** When the PR watcher finished this fix agent's post-fix step (push + replies) —
    * the idempotency latch that keeps it from ever re-pushing or double-posting. */
@@ -259,7 +262,8 @@ export interface SessionJiraTicketRow {
 }
 
 export type SessionDocumentKind = "confluence" | "google" | "url" | "file";
-export type SessionDocumentAddedBy = "human" | "supervisor";
+/** `agent` = a screenshot agent's `attach_screenshot`. */
+export type SessionDocumentAddedBy = "human" | "supervisor" | "agent";
 
 /** A document linked to a session (see migration v33). Remote kinds are references
  * only; `file` rows point at a copy under `sessionDocumentsDir` via `local_ref`. */

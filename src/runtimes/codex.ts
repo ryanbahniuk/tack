@@ -323,6 +323,8 @@ function sharedFlags(opts: RunOptions): string[] {
     flags.push("-c", `mcp_servers.${s.name}.args=${JSON.stringify(s.args)}`);
     for (const [k, v] of Object.entries(s.env ?? {}))
       flags.push("-c", `mcp_servers.${s.name}.env.${k}=${tomlString(v)}`);
+    // Codex fails an MCP call after 60s by default; claude has no comparable cap.
+    if (s.toolTimeoutSec) flags.push("-c", `mcp_servers.${s.name}.tool_timeout_sec=${s.toolTimeoutSec}`);
   }
   return flags;
 }

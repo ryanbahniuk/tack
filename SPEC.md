@@ -334,7 +334,7 @@ session_jira_tickets(id, session_id→sessions, agent_id, key, url, title, statu
                      updated_at, UNIQUE(session_id, key))
 
 session_documents(id, session_id→sessions, kind[confluence|google|url|file], source,
-                  title, mime, size_bytes, local_ref, added_by[human|supervisor],
+                  title, mime, size_bytes, local_ref, added_by[human|supervisor|agent],
                   announced_at, created_at, updated_at, UNIQUE(session_id, source))
 ```
 
@@ -907,6 +907,61 @@ reason `"permission"` and remove the marker:
 
 `idle_prompt` doesn't clear it. The PostToolUse hook is an `sh` guard on the marker,
 so an ordinary tool call never starts a Tack process.
+
+### Screenshot agents
+
+The supervisor's `screenshot_pr { pr, prompt, model? }` (plan-gated) starts an agent with
+`kind = 'screenshot'` for one open session PR whose project has `boot` configured. It
+refuses closed or merged PRs, projects without `boot`, a PR that already has a pending or
+running screenshot agent, and models the login doesn't offer; the model defaults to
+`roles.agent`. The row carries `session_pr_id`, and its worktree is checked out at the PR
+head (`ensurePrWorktree`), read-only by intent: its diff is never captured.
+
+Running the app or a browser from the agent's shell fails: boot recipes reach outside the
+OS sandbox (nvm, Docker, ports) and launching Chrome raises a permission prompt nobody can
+answer. So every privileged step is a tool on the agent's own coordination MCP server
+(`tack __mcp`), which the runtime CLI spawns outside the shell sandbox, and is registered only
+for this kind. `agentSandbox` is not widened.
+
+- `boot_app { projects? }` runs `bootSession` for the agent's project pinned to its own
+  worktree, plus any other requested project from its existing session worktree (skipped with
+  the reason when there is none; one already running in the session is left alone). It never
+  steals a lock, then polls each plan's `status` probe for up to 180s and returns
+  `{ project, status, url, error?, logTail? }` per project. Screenshot worktrees never count
+  for automatic boot selection or the servers listing; they boot only by explicit agent id.
+- `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_wait_for`,
+  `browser_eval`, `browser_set_viewport` and `browser_screenshot` drive one lazily launched
+  headless Chrome per agent (`--headless=new`, a throwaway `--user-data-dir`, DevTools over
+  Bun's WebSocket; no automation dependency). Chrome comes from `browser.chromePath` or is
+  autodetected (macOS Google Chrome then Chromium; Linux `google-chrome`, `chromium`,
+  `chromium-browser`). Navigation accepts only http(s) on `localhost`, `127.0.0.1` and
+  `[::1]`, and any action that leaves those hosts resets the page to `about:blank`.
+  Screenshots are written to `<artifacts>/<session>/<agent>/screenshots/<slug>.png` and
+  returned as an MCP image so the model can check them.
+- `attach_screenshot { path, caption }` accepts only a PNG whose realpath is in that
+  directory, links it as a session document (`added_by = 'agent'`, title = caption) and
+  appends it to `screenshots.manifest.json`. At most five per run.
+
+When the run ends, `runAgent` publishes before writing the terminal status, so
+`wait_for_agents` returns with the outcome. After a successful run with at least one
+attachment, Tack uses `gh` (an injectable runner) and the PR URL's repository: it creates
+`tack/screenshots/<session>` from the PR base's head if missing, `PUT`s each image to
+`pr-<n>/<agent>-<slug>.png` on that branch (`Add screenshot for #<n>`), and embeds the
+commit-pinned blob URL with `?raw=true`. The PR head branch and diff are never touched. It
+then re-reads the live PR body, replaces or appends the block between
+`<!-- tack:screenshots:start -->` and `<!-- tack:screenshots:end -->` (`## Screenshots`, then
+an image and caption line per entry), patches the body and stores it as the session PR's
+`body_ref`. Text outside the markers is never changed. `screenshots.publish.json` records
+`published`, `no_screenshots` or `failed`, and `read_agent_output` shows
+`screenshots: [{ docId, caption, path, url? }]` and `screenshotPublish`. A failure sets the
+agent error and keeps the documents; a later successful run retries it. The servers booted
+from the agent's own checkout are torn down at the end of every run, on `stopAgent`, and
+when its MCP server exits, which also kills Chrome and removes its profile.
+
+Screenshot agents are excluded from `check_conflicts`, `open_pr`, `continue_agent` (run
+`screenshot_pr` again), `review_agent`, restart revival and PR discovery. The dashboard
+labels them `screenshot #<n>` and shows `published`, `publish failed` or `no screenshots`
+once done.
 
 ### Worktree editing and manual workspaces
 

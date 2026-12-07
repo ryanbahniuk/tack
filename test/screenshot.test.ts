@@ -1,0 +1,395 @@
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { TackConfig } from "../src/config/schema";
+import { ConfigSchema } from "../src/config/schema";
+import {
+  createAgent, createSession, deleteSession, getAgent, getDb, getSessionPr, listSessionDocuments, listSessionPrs,
+  setAgentStatus, setAgentWorktree, upsertSessionPr, type AgentRow,
+} from "../src/db";
+import * as store from "../src/artifacts/store";
+import { agentScreenshotsDir, readArtifact } from "../src/artifacts/store";
+import { createCoordinationServer } from "../src/mcp/coordination-server";
+import { SCREENSHOT_TOOLS } from "../src/screenshot/tools";
+import { BrowserSession, isAllowedBrowserUrl, screenshotSlug } from "../src/screenshot/browser";
+import { chromeArgs, parseDevToolsActivePort, resolveChromePath, type CdpTransport } from "../src/screenshot/chrome";
+import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, screenshotOutput } from "../src/screenshot/attach";
+import { ensureScreenshotBranch, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
+import { resolveBootTarget } from "../src/boot/resolve";
+import { startScreenshot } from "../src/session/screenshot";
+import { prepareContinuation } from "../src/agent/continue";
+import { selectAgentsToRevive } from "../src/session/restart";
+import { buildAgentContext } from "../src/context/build";
+import { agentLabel } from "../src/cli/dashboard";
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+const sessions: string[] = [];
+afterEach(() => { for (const id of sessions.splice(0)) deleteSession(id); });
+
+function fixture(opts: { state?: string; kind?: AgentRow["kind"] } = {}) {
+  const session = createSession({ title: "shots" });
+  sessions.push(session.id);
+  upsertSessionPr({ sessionId: session.id, url: "https://github.com/acme/web/pull/12", projectName: "web", number: 12, state: opts.state ?? "open", headBranch: "feature" });
+  const pr = listSessionPrs(session.id)[0]!;
+  const agent = createAgent({ sessionId: session.id, projectName: "web", kind: "kind" in opts ? opts.kind : "screenshot", sessionPrId: pr.id, model: "m" });
+  return { session, pr, agent };
+}
+
+function config(boot = true): TackConfig {
+  return {
+    projects: [{ name: "web", path: "/repo/web", description: "", ...(boot ? { boot: { run: "bun dev", url: "http://localhost:3000" } } : {}) }],
+    models: [{ key: "m", provider: "anthropic", name: "M", version: "1", runtime: "claude", id: "m" }],
+    roles: { supervisor: ["m"], agent: ["m"], summary: ["m"], readme: ["m"] },
+    personas: [], bootRecipes: {}, readAllowlist: [], supervisorMcpServers: [], supervisorConnectors: [],
+  } as unknown as TackConfig;
+}
+
+describe("browser URL policy", () => {
+  test("only http(s) on loopback hosts, any port", () => {
+    for (const url of ["http://localhost:3000/settings", "https://localhost", "http://127.0.0.1:5173/#/a", "http://[::1]:8080/"])
+      expect(isAllowedBrowserUrl(url)).toBe(true);
+    for (const url of ["https://example.com", "http://localhost.evil.com", "http://localhost@evil.com", "http://user:pw@localhost:3000",
+      "file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "ws://localhost:3000", "http://10.0.0.1", "http://0.0.0.0:3000", "not a url"])
+      expect(isAllowedBrowserUrl(url)).toBe(false);
+  });
+
+  test("screenshot names become safe file slugs", () => {
+    expect(screenshotSlug("Settings Page — dark mode!")).toBe("settings-page-dark-mode");
+    expect(screenshotSlug("../../etc")).toBe("etc");
+    expect(screenshotSlug("***")).toBe("screenshot");
+  });
+});
+
+describe("Chrome path resolution", () => {
+  const mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  test("a configured path wins and must exist", () => {
+    expect(resolveChromePath({ browser: { chromePath: "/opt/chrome" } }, { exists: (p) => p === "/opt/chrome" })).toBe("/opt/chrome");
+    expect(() => resolveChromePath({ browser: { chromePath: "/missing" } }, { exists: () => false })).toThrow("browser.chromePath /missing does not exist");
+  });
+  test("macOS prefers Google Chrome, then Chromium", () => {
+    expect(resolveChromePath({}, { platform: "darwin", exists: () => true })).toBe(mac);
+    expect(resolveChromePath({}, { platform: "darwin", exists: (p) => p.includes("Chromium") })).toBe("/Applications/Chromium.app/Contents/MacOS/Chromium");
+  });
+  test("Linux searches PATH in order", () => {
+    expect(resolveChromePath({}, { platform: "linux", which: (b) => (b === "chromium" || b === "chromium-browser" ? `/usr/bin/${b}` : null) })).toBe("/usr/bin/chromium");
+  });
+  test("no browser is a clear, actionable error", () => {
+    expect(() => resolveChromePath({}, { platform: "linux", which: () => null })).toThrow(/No Chrome or Chromium found.*browser\.chromePath/);
+    expect(() => resolveChromePath({}, { platform: "win32" })).toThrow("No Chrome or Chromium found");
+  });
+  test("launch flags and DevToolsActivePort parsing", () => {
+    expect(chromeArgs("/tmp/p")).toEqual(["--headless=new", "--remote-debugging-port=0", "--user-data-dir=/tmp/p", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800", "about:blank"]);
+    expect(parseDevToolsActivePort("9222\n/devtools/browser/abc\n")).toBe("ws://127.0.0.1:9222/devtools/browser/abc");
+    expect(parseDevToolsActivePort("")).toBeNull();
+  });
+});
+
+/** A fake page: answers the handful of CDP methods the tools use and records calls. */
+function fakePage(state: { href: string; title?: string }) {
+  const calls: { method: string; params: any; sessionId?: string }[] = [];
+  const transport: CdpTransport = {
+    async send(method, params = {}, sessionId) {
+      calls.push({ method, params, sessionId });
+      if (method === "Page.navigate") { state.href = params.url; return {}; }
+      if (method === "Page.captureScreenshot") return { data: Buffer.from(PNG).toString("base64") };
+      if (method === "Runtime.evaluate") {
+        const expr = String(params.expression);
+        if (expr === "document.readyState") return { result: { value: "complete" } };
+        if (expr === "location.href") return { result: { value: state.href } };
+        if (expr === "document.title") return { result: { value: state.title ?? "App" } };
+        if (expr.includes("querySelector")) return { result: { value: expr.includes("#missing") ? null : { x: 10, y: 20, width: 100, height: 50 } } };
+        return { result: { value: 42 } };
+      }
+      return {};
+    },
+    close() {},
+  };
+  return { calls, page: { transport, sessionId: "S1", close() {} } };
+}
+
+describe("BrowserSession over a fake CDP transport", () => {
+  test("refuses non-local URLs without touching the browser", async () => {
+    let connected = false;
+    const browser = new BrowserSession(async () => { connected = true; throw new Error("unreachable"); }, "/unused");
+    await expect(browser.navigate("https://example.com")).rejects.toThrow("only opens http(s) URLs on localhost");
+    expect(connected).toBe(false);
+  });
+
+  test("navigates on the attached page session and resets a redirect off localhost", async () => {
+    const state = { href: "about:blank" };
+    const { calls, page } = fakePage(state);
+    const browser = new BrowserSession(async () => page, "/unused");
+    expect(await browser.navigate("http://localhost:3000/")).toEqual({ url: "http://localhost:3000/", title: "App" });
+    expect(calls.slice(0, 3).map((c) => c.method)).toEqual(["Page.enable", "Runtime.enable", "Emulation.setDeviceMetricsOverride"]);
+    expect(calls.every((c) => c.sessionId === "S1")).toBe(true);
+    state.href = "https://login.example.com";
+    await expect(browser.click("#go")).rejects.toThrow("left the local app");
+    expect(calls.at(-1)).toMatchObject({ method: "Page.navigate", params: { url: "about:blank" } });
+  });
+
+  test("writes screenshots under the agent's dir by slug and clips to an element", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tack-shots-"));
+    try {
+      const { calls, page } = fakePage({ href: "http://localhost:3000/" });
+      const browser = new BrowserSession(async () => page, dir);
+      const shot = await browser.screenshot({ name: "Settings Page", selector: ".card" });
+      expect(shot.path).toBe(join(dir, "settings-page.png"));
+      expect(readFileSync(shot.path)).toEqual(PNG);
+      expect(calls.at(-1)).toMatchObject({ method: "Page.captureScreenshot", params: { format: "png", clip: { x: 10, y: 20, width: 100, height: 50, scale: 1 } } });
+      await expect(browser.screenshot({ name: "x", selector: "#missing" })).rejects.toThrow("No element matches #missing");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("attach_screenshot", () => {
+  test("accepts only PNGs inside the agent's screenshots dir, at most five", () => {
+    const { session, agent } = fixture();
+    const dir = agentScreenshotsDir(session.id, agent.id);
+    mkdirSync(dir, { recursive: true });
+    const outside = join(mkdtempSync(join(tmpdir(), "tack-outside-")), "evil.png");
+    writeFileSync(outside, PNG);
+    writeFileSync(join(dir, "notes.txt"), "x");
+    expect(() => attachScreenshot({ sessionId: session.id, agentId: agent.id, path: outside, caption: "x" })).toThrow("Only screenshots from browser_screenshot");
+    expect(() => attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "..", "..", agent.id, "prompt.md"), caption: "x" })).toThrow();
+    expect(() => attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "notes.txt"), caption: "x" })).toThrow("Only PNG");
+
+    for (let i = 0; i < MAX_SCREENSHOTS; i++) {
+      writeFileSync(join(dir, `s${i}.png`), PNG);
+      expect(attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, `s${i}.png`), caption: `Shot ${i}` }).attached).toBe(i + 1);
+    }
+    writeFileSync(join(dir, "extra.png"), PNG);
+    expect(() => attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "extra.png"), caption: "x" })).toThrow(`Already attached ${MAX_SCREENSHOTS}`);
+    // Re-attaching the same file updates its caption instead of counting again.
+    expect(attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "s0.png"), caption: "Renamed" }).attached).toBe(MAX_SCREENSHOTS);
+
+    const docs = listSessionDocuments(session.id);
+    expect(docs).toHaveLength(MAX_SCREENSHOTS);
+    expect(docs.every((d) => d.added_by === "agent" && d.kind === "file")).toBe(true);
+    expect(docs.find((d) => d.id === readScreenshotManifest(session.id, agent.id)[0]!.docId)?.title).toBe("Renamed");
+    expect(screenshotOutput(session.id, agent.id).screenshots[0]).toMatchObject({ caption: "Renamed" });
+    expect(screenshotOutput(session.id, agent.id)).not.toHaveProperty("screenshotPublish");
+  });
+});
+
+describe("PR body screenshots section", () => {
+  const entries = [{ caption: "Settings page [new]", url: "https://github.com/a/b/blob/c1/pr-1/x.png?raw=true" }];
+  test("appends a marked block, keeping the description", () => {
+    const body = upsertScreenshotSection("## Summary\nDoes things.\n\n", entries);
+    expect(body).toBe([
+      "## Summary", "Does things.", "", SCREENSHOTS_START, "## Screenshots", "",
+      "![Settings page \\[new\\]](https://github.com/a/b/blob/c1/pr-1/x.png?raw=true)", "Settings page [new]", SCREENSHOTS_END, "",
+    ].join("\n"));
+    expect(upsertScreenshotSection("", entries).startsWith(SCREENSHOTS_START)).toBe(true);
+  });
+  test("replaces only between the markers and is idempotent", () => {
+    const body = `Intro\n\n${SCREENSHOTS_START}\nold stuff\n${SCREENSHOTS_END}\n\nFooter <!-- other -->`;
+    const once = upsertScreenshotSection(body, entries);
+    expect(once.startsWith("Intro\n\n")).toBe(true);
+    expect(once.endsWith(`${SCREENSHOTS_END}\n\nFooter <!-- other -->`)).toBe(true);
+    expect(once).not.toContain("old stuff");
+    expect(upsertScreenshotSection(once, entries)).toBe(once);
+  });
+  test("a stray start marker earlier in the body is left alone", () => {
+    const body = `${SCREENSHOTS_START} quoted\nKeep me\n${SCREENSHOTS_START}\nold\n${SCREENSHOTS_END}`;
+    expect(upsertScreenshotSection(body, entries)).toContain("Keep me");
+  });
+});
+
+type Call = string[];
+function fakeGh(responses: (args: Call) => string | Error) {
+  const calls: Call[] = [];
+  const inputs: any[] = [];
+  const gh = async (args: string[]) => {
+    calls.push(args);
+    const i = args.indexOf("--input");
+    if (i >= 0) inputs.push(JSON.parse(readFileSync(args[i + 1]!, "utf8")));
+    const r = responses(args);
+    if (r instanceof Error) throw r;
+    return r;
+  };
+  return { gh, calls, inputs };
+}
+
+describe("publishing screenshots to the PR", () => {
+  test("creates the screenshot branch from the base head when it is missing", async () => {
+    const { gh, calls } = fakeGh((args) => {
+      if (args[1] === "repos/a/b/git/ref/heads/tack/screenshots/ses_1") return new Error("gh: Not Found (HTTP 404)");
+      if (args[1] === "repos/a/b/git/ref/heads/main") return JSON.stringify({ object: { sha: "base123" } });
+      return "{}";
+    });
+    expect(await ensureScreenshotBranch(gh, "/repo", "repos/a/b", "tack/screenshots/ses_1", "main")).toBe("created");
+    expect(calls).toEqual([
+      ["api", "repos/a/b/git/ref/heads/tack/screenshots/ses_1"],
+      ["api", "repos/a/b/git/ref/heads/main"],
+      ["api", "-X", "POST", "repos/a/b/git/refs", "-f", "ref=refs/heads/tack/screenshots/ses_1", "-f", "sha=base123"],
+    ]);
+    const existing = fakeGh(() => "{}");
+    expect(await ensureScreenshotBranch(existing.gh, "/repo", "repos/a/b", "x", "main")).toBe("existing");
+    const broken = fakeGh(() => new Error("gh: Bad credentials (HTTP 401)"));
+    await expect(ensureScreenshotBranch(broken.gh, "/repo", "repos/a/b", "x", "main")).rejects.toThrow("Bad credentials");
+  });
+
+  test("uploads each attached PNG, rewrites the PR body block and records URLs", async () => {
+    const { session, pr, agent } = fixture();
+    const dir = agentScreenshotsDir(session.id, agent.id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "home.png"), PNG);
+    const { docId } = attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "home.png"), caption: "Home page" });
+    const branch = screenshotBranch(session.id);
+    const path = `pr-12/${agent.id}-home.png`;
+    const { gh, calls, inputs } = fakeGh((args) => {
+      if (args[1] === "repos/acme/web/pulls/12" && args.length === 2) return JSON.stringify({ body: "Desc", base: { ref: "main" } });
+      if (args[1] === `repos/acme/web/git/ref/heads/${branch}`) return new Error("gh: Not Found (HTTP 404)");
+      if (args[1] === "repos/acme/web/git/ref/heads/main") return JSON.stringify({ object: { sha: "base1" } });
+      if (args[1]?.startsWith(`repos/acme/web/contents/${path}?ref=`)) return new Error("gh: Not Found (HTTP 404)");
+      if (args.includes("PUT")) return JSON.stringify({ commit: { sha: "c0ffee" } });
+      return "{}";
+    });
+    const record = await publishScreenshots(config(), agent.id, { gh });
+    const url = `https://github.com/acme/web/blob/c0ffee/${path}?raw=true`;
+    expect(record).toMatchObject({ status: "published", urls: { [docId]: url } });
+    const put = calls.find((c) => c.includes("PUT"))!;
+    expect(put.slice(0, 5)).toEqual(["api", "-X", "PUT", `repos/acme/web/contents/${path}`, "--input"]);
+    expect(inputs[0]).toEqual({ message: "Add screenshot for #12", content: PNG.toString("base64"), branch });
+    const patch = calls.find((c) => c.includes("PATCH"))!;
+    expect(patch.slice(0, 5)).toEqual(["api", "-X", "PATCH", "repos/acme/web/pulls/12", "-f"]);
+    expect(patch[5]).toBe(`body=${upsertScreenshotSection("Desc", [{ caption: "Home page", url }])}`);
+    expect(calls.some((c) => c.join(" ").includes("feature"))).toBe(false);
+    expect(readArtifact(getSessionPr(pr.id)!.body_ref)).toBe(patch[5]!.slice("body=".length));
+    expect(screenshotOutput(session.id, agent.id)).toEqual({
+      screenshots: [{ docId, path: join(dir, "home.png"), caption: "Home page", url }],
+      screenshotPublish: { status: "published" },
+    });
+  });
+
+  test("a failed publish sets the agent error and keeps the documents", async () => {
+    const { session, agent } = fixture();
+    const dir = agentScreenshotsDir(session.id, agent.id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "a.png"), PNG);
+    attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "a.png"), caption: "A" });
+    const { gh } = fakeGh(() => new Error("gh: Resource not accessible by integration (HTTP 403)"));
+    const record = await publishScreenshots(config(), agent.id, { gh });
+    expect(record.status).toBe("failed");
+    expect(getAgent(agent.id)!.error).toContain("Screenshot publish failed: gh: Resource not accessible");
+    expect(screenshotOutput(session.id, agent.id).screenshotPublish).toEqual({ status: "failed", error: "gh: Resource not accessible by integration (HTTP 403)" });
+    expect(listSessionDocuments(session.id)).toHaveLength(1);
+  });
+
+  test("nothing attached records no_screenshots without calling gh", async () => {
+    const { agent } = fixture();
+    const { gh, calls } = fakeGh(() => "{}");
+    expect((await publishScreenshots(config(), agent.id, { gh })).status).toBe("no_screenshots");
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("exclusions", () => {
+  test("resolveBootTarget ignores screenshot worktrees unless named", () => {
+    const worker = { id: "w", project_name: "web", worktree_path: "/w", kind: null } as AgentRow;
+    const shot = { ...worker, id: "s", worktree_path: "/s", kind: "screenshot" } as AgentRow;
+    expect(resolveBootTarget([worker, shot], "web", undefined, () => true)).toMatchObject({ ok: true, agent: { id: "w" } });
+    expect(resolveBootTarget([shot], "web", undefined, () => true)).toMatchObject({ ok: false, reason: "none" });
+    expect(resolveBootTarget([worker, shot], "web", "s", () => true)).toMatchObject({ ok: true, path: "/s" });
+  });
+
+  test("screenshot agents can't be continued or revived and get their own label", () => {
+    const { session, pr, agent } = fixture();
+    getDb().prepare("UPDATE sessions SET plan_approved_at = ? WHERE id = ?").run(new Date().toISOString(), session.id);
+    setAgentStatus(agent.id, "done");
+    expect(() => prepareContinuation(session.id, agent.id, "again", config())).toThrow("run screenshot_pr again");
+    setAgentStatus(agent.id, "running");
+    expect(selectAgentsToRevive([getAgent(agent.id)!], { alive: () => false })).toEqual([]);
+    expect(agentLabel(getAgent(agent.id)!, [pr])).toBe("screenshot #12");
+  });
+});
+
+describe("startScreenshot refusals", () => {
+  const ok = () => ({ ok: true as const });
+  test("refuses closed PRs, projects without boot, and a busy PR", () => {
+    const closed = fixture({ state: "closed" });
+    expect(() => startScreenshot(config(), closed.session.id, { pr: 12, prompt: "x" }, { checkModel: ok, spawn: () => 1 })).toThrow("only open session PRs");
+    const open = fixture();
+    expect(() => startScreenshot(config(false), open.session.id, { pr: "#12", prompt: "x" }, { checkModel: ok, spawn: () => 1 })).toThrow("no boot configuration");
+    expect(() => startScreenshot(config(), open.session.id, { pr: 99, prompt: "x" }, { checkModel: ok, spawn: () => 1 })).toThrow("isn't a PR in this session");
+    // The fixture's own screenshot agent is pending.
+    expect(() => startScreenshot(config(), open.session.id, { pr: "https://github.com/acme/web/pull/12", prompt: "x" }, { checkModel: ok, spawn: () => 1 })).toThrow("already pending");
+  });
+
+  test("refuses a model that isn't offered, otherwise starts with roles.agent", () => {
+    const { session, agent } = fixture();
+    setAgentStatus(agent.id, "done");
+    expect(() => startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: () => ({ ok: false, message: "m is not offered" }), spawn: () => 1 })).toThrow("Refusing to screenshot: m is not offered");
+    const spawned: string[] = [];
+    const result = startScreenshot(config(), session.id, { pr: 12, prompt: "the settings page" }, { checkModel: ok, spawn: (_s, id) => { spawned.push(id); return 1; } });
+    expect(result).toMatchObject({ pr: 12, model: "m" });
+    expect(spawned).toEqual([result.agentId]);
+    const row = getAgent(result.agentId)!;
+    expect(row).toMatchObject({ kind: "screenshot", session_pr_id: agent.session_pr_id });
+    expect(readArtifact(row.prompt_ref)).toContain("the settings page");
+  });
+});
+
+async function toolNames(sessionId: string, agentId: string): Promise<string[]> {
+  const { server, cleanup } = createCoordinationServer(sessionId, agentId, { screenshot: { loadConfig: async () => config() } });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try { return (await client.listTools()).tools.map((t) => t.name); }
+  finally { await client.close(); cleanup(); }
+}
+
+describe("coordination server", () => {
+  test("registers screenshot tools only for screenshot agents", async () => {
+    const shot = fixture();
+    const worker = fixture({ kind: null });
+    const fix = fixture({ kind: "pr_fix" });
+    expect(await toolNames(shot.session.id, shot.agent.id)).toEqual(expect.arrayContaining([...SCREENSHOT_TOOLS]));
+    for (const other of [worker, fix]) {
+      const names = await toolNames(other.session.id, other.agent.id);
+      expect(names).toContain("read_shared_context");
+      expect(names.filter((n) => (SCREENSHOT_TOOLS as readonly string[]).includes(n))).toEqual([]);
+    }
+  });
+
+  test("boot_app refuses non-screenshot callers", async () => {
+    const { bootForAgent } = await import("../src/screenshot/boot");
+    const worker = fixture({ kind: null });
+    await expect(bootForAgent(config(), worker.session.id, worker.agent.id)).rejects.toThrow("only available to screenshot agents");
+  });
+
+  test("boot_app boots the agent's own checkout pinned to it and never steals", async () => {
+    const { bootForAgent } = await import("../src/screenshot/boot");
+    const { session, agent } = fixture();
+    setAgentWorktree(agent.id, "/wt", "tack/x");
+    const seen: any[] = [];
+    const results = await bootForAgent(config(), session.id, agent.id, ["api"], {
+      boot: ((_c: TackConfig, _s: string, opts: any) => { seen.push(opts); return [{ project: "web", status: "locked", holder: "ses_other" }]; }) as any,
+    });
+    expect(seen).toEqual([{ projects: ["web"], agents: { web: agent.id } }]);
+    expect(results[0]).toMatchObject({ project: "web", status: "locked" });
+    expect(results[0]!.error).toContain("ses_other");
+    expect(results.find((r) => r.project === "api")).toMatchObject({ status: "failed", error: "Unknown project api." });
+  });
+});
+
+test("screenshot agents get a capture-only context", () => {
+  let body = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_s, _n, text) => { body = text; return "/dev/null"; });
+  try {
+    buildAgentContext({ sessionId: "ses_ctx", agentId: "agt_ctx", projectName: "web", kind: "screenshot", screenshotPr: { number: 12, url: "https://github.com/acme/web/pull/12", headBranch: "feature" } });
+  } finally { writer.mockRestore(); }
+  expect(body).toContain("You are a screenshot agent for PR #12");
+  for (const tool of SCREENSHOT_TOOLS) expect(body).toContain(`\`${tool}\``);
+  expect(body).toContain("Never enter credentials");
+  expect(body).toContain("Never run `gh`");
+  expect(body).not.toContain("commit ALL of your changes");
+});
+
+test("browser.chromePath is accepted by the config schema", () => {
+  const parsed = ConfigSchema.parse({ roles: { supervisor: "x", agent: "x", summary: "x" }, browser: { chromePath: "/opt/chrome" } });
+  expect(parsed.browser?.chromePath).toBe("/opt/chrome");
+});
