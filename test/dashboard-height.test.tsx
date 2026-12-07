@@ -175,7 +175,7 @@ test("short dashboard fits split, list and insights frames while navigating over
     const first = checkFrame();
     expect(first.split("\n")[0]).toContain("╭");
     expect(first).toContain(`❯ ● ${sessions[0]!.id}`);
-    expect(first).toContain("↓ 44 more");
+    expect(first).toContain("↓ 39 more");
     expect(first).toContain("No prompts awaiting input.");
     expect(await press("s")).toContain("Insights");
     for (let i = 0; i < 25; i++) await press("j");

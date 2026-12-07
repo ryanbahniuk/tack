@@ -30,7 +30,7 @@ test("dashboard displays boot badge, chooses worktrees, and confirms unboot", as
   const app = render(<Dashboard config={config} onLaunch={launch => launches.push(launch)} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
   const press = async (key: string) => { frame = ""; input.write(key); await Bun.sleep(30); await app.waitUntilRenderFlush(); };
   try {
-    await app.waitUntilRenderFlush(); await press("s"); expect(frame).toContain("server down: web"); expect(frame).toContain("SRV web ⚠ down");
+    await app.waitUntilRenderFlush(); await press("s"); await press(" "); expect(frame).toContain("server down: web"); expect(frame).toContain("SRV web ⚠ down");
     await press("S"); await press("b"); expect(frame).toContain("Servers ·"); await press("b"); expect(frame).toContain("choose a worktree for web"); expect(frame).toContain(a.id); expect(frame).toContain(b.id);
     await press("q"); await press("x"); expect(frame).toContain(`Stop servers web in ${session.id}? (y/N)`);
     await press("n"); expect(frame).toContain("Servers ·"); await press("l"); expect(launches).toContainEqual({ kind: "output", ref: log, title: "web boot log" });

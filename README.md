@@ -178,6 +178,8 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | Key | Action |
 | --- | --- |
 | `j` / `k` | Move |
+| `space` | Expand or collapse the focused session card |
+| `ctrl-d` / `ctrl-u` | Scroll an expanded session card |
 | `enter` / `o` | Open (rejoin) the selected session's supervisor |
 | `c` | Create a new session |
 | `O` | Open the global ops agent (`tack ops`); detach and reopen to continue and refresh stale code or config. Use `tack ops --restart` to force a reload |

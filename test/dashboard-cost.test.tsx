@@ -53,10 +53,11 @@ test("running agent with no reported cost shows no $ amount on its row, its sess
   const agent = runningAgent(session.id, "proj-unreported");
   const ui = await mount([session.id]);
   try {
+    await ui.press(" ");
     const pane = ui.listPane();
     const sessionLine = pane.find(line => line.includes(session.id))!;
     expect(sessionLine).not.toContain("$");
-    expect(sessionLine).not.toMatch(/\S {2,}\S/);
+    expect(sessionLine.replace(/│/g, "").trimEnd()).not.toMatch(/\S {2,}\S/);
     const agentLine = pane.find(line => line.includes("├─"))!;
     expect(agentLine).toBeDefined();
     expect(agentLine).not.toContain("$");
@@ -77,6 +78,7 @@ test("session with a reported agent shows supervisor plus agent cost, and only r
   runningAgent(session.id, "proj-pending");
   const ui = await mount([session.id]);
   try {
+    await ui.press(" ");
     const pane = ui.listPane();
     expect(pane.find(line => line.includes(session.id))).toMatch(/\S \$0\.7500/);
     const agentLines = pane.filter(line => line.includes("├─"));
@@ -136,4 +138,40 @@ test("agents pane shows cost only for agents whose cost has been reported", asyn
   } finally {
     ui.cleanup();
   }
+});
+
+test("session card summarizes agents, expands, and collapses when the cursor moves", async () => {
+  const session = createSession({ title: "Many agents" });
+  const other = createSession({ title: "Another session" });
+  for (let i = 0; i < 12; i++) runningAgent(session.id, `project-${i}`);
+  const ui = await mount([session.id, other.id]);
+  try {
+    await ui.press("s");
+    expect(ui.frame()).toContain("agents 12 · 12 working");
+    expect(ui.frame()).not.toContain("├─ Agent");
+    await ui.press(" ");
+    expect(ui.frame().match(/├─ Agent/g)).toHaveLength(12);
+    await ui.press("j");
+    expect(ui.frame()).not.toContain("├─ Agent");
+    await ui.press("k");
+    expect(ui.frame()).toContain("space expand · o open · v agents");
+    expect(ui.frame()).not.toContain("├─ Agent");
+  } finally { ui.cleanup(); }
+});
+
+test("expanded session card scrolls its body while keeping its summary and hint visible", async () => {
+  const session = createSession({ title: "Scrollable" });
+  for (let i = 0; i < 40; i++) runningAgent(session.id, `project-${i}`);
+  const ui = await mount([session.id]);
+  try {
+    await ui.press("s");
+    await ui.press(" ");
+    expect(ui.frame()).toContain("↓ ");
+    expect(ui.frame()).toContain("ctrl-d/u scroll");
+    await ui.press("\x04");
+    expect(ui.frame()).toContain("↑ 5 more");
+    expect(ui.frame()).toContain(session.id);
+    await ui.press("\x15");
+    expect(ui.frame()).not.toContain("↑ 5 more");
+  } finally { ui.cleanup(); }
 });

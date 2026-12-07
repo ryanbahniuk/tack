@@ -69,6 +69,7 @@ test("many archived sessions keep the window, indicators and background polls bo
     for (let i = 0; i < 4; i++) await press("j");
     text = await press("j");
     expect(text).toContain(`❯ ○ ${detailed.id}`);
+    text = await press(" ");
     expect(text).toContain("└─ PR 9");
     expect(text.match(/├─ Agent/g)).toHaveLength(3);
     expect(text).toMatch(/↓ \d+ more/);

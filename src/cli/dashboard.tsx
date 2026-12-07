@@ -598,6 +598,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     setInboxAnswered(prev => new Map(prev).set(id, { awaitingAt, at: Date.now() }));
   };
   const [inboxScroll, setInboxScroll] = useState(0);
+  const [sessionExpandedId, setSessionExpandedId] = useState<string | null>(null);
+  const [sessionScroll, setSessionScroll] = useState(0);
   const [inboxExpandedId, setInboxExpandedId] = useState<string | null>(null);
   const [inboxCapture, setInboxCapture] = useState("");
   const [, setInboxClock] = useState(0);
@@ -674,6 +676,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const tileRows = effectiveLayout === "board" && (boardFocus === "sessions" || boardFocus === "hold") ? rows.filter(v => (v.session.status === "on_hold") === (boardFocus === "hold")) : rows;
   const cursor = Math.max(0, tileRows.findIndex((r) => r.session.id === cursorId));
   const selected = tileRows[cursor] as View | undefined;
+  useEffect(() => { setSessionExpandedId(null); setSessionScroll(0); }, [selected?.session.id, layout, effectiveLayout, boardFocus, inboxFocus]);
   const boardPrs = orderBoardPrs(rows.flatMap(view => view.prs.map(pr => ({ view, pr }))), x => prHasConflicts(x.pr) || x.pr.ci_status === "failing" || (x.view.prWatch[x.pr.id]?.openFeedback ?? 0) > 0);
   const foundPr = boardPrs.findIndex(x => x.pr.id === boardPrId);
   const prCursor = foundPr >= 0 ? foundPr : Math.min(boardPrIndex.current, Math.max(0, boardPrs.length - 1));
@@ -1602,6 +1605,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       setSessionPick({ sessionId: selected.session.id, cursor: 0 });
     } else if (!selected) {
       return;
+    } else if (input === " ") {
+      setSessionExpandedId(v => v === selected.session.id ? null : selected.session.id); setSessionScroll(0);
+    } else if (key.ctrl && (input === "d" || input === "u")) {
+      if (sessionExpandedId === selected.session.id) setSessionScroll(v => Math.max(0, v + (input === "d" ? 5 : -5)));
     } else if (input === "o" || key.return) {
       // Hand the terminal to the interactive supervisor. Tearing down Ink and
       // launching the session happens in `runDashboard` once this unmounts — we just
@@ -1804,15 +1811,57 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const globalLine = shownGlobal ? <StatusLine status={shownGlobal} frame={frame} /> : null;
   // Unselected sessions are always exactly one line, so only the cursor's expanded
   // block is built to size the window; every other row is built only if visible.
-  const cursorLines = selected ? sessionRowLines(selected, true, frame, config, contentWidth, sessionStatus.get(selected.session.id)) : [];
-  const counts = rows.map((_, i) => (i === cursor ? cursorLines.length : 1));
-  const window = windowSessionLines(counts, cursor, budget);
-  const visibleLines: React.ReactElement<React.ComponentProps<typeof Text>>[] = [];
-  for (let i = 0, offset = 0; i < rows.length && offset < window.end; offset += counts[i]!, i++) {
-    if (offset + counts[i]! <= window.start) continue;
-    const lines = i === cursor ? cursorLines : sessionRowLines(rows[i]!, false, frame, config, contentWidth, sessionStatus.get(rows[i]!.session.id));
-    visibleLines.push(...lines.slice(Math.max(0, window.start - offset), window.end - offset));
-  }
+  const card = (v: View, available: number) => {
+    const expanded = sessionExpandedId === v.session.id;
+    const innerWidth = Math.max(1, contentWidth - 2);
+    const full = sessionRowLines(v, true, frame, config, innerWidth, sessionStatus.get(v.session.id));
+    const groups = [
+      { label: "working", color: "cyan", count: v.shownAgents.filter(a => a.kind !== "manual" && !["done", "failed", "stopped"].includes(a.status)).length },
+      { label: "done", color: "green", count: v.shownAgents.filter(a => a.kind !== "manual" && a.status === "done").length },
+      { label: "failed", color: "red", count: v.shownAgents.filter(a => a.kind !== "manual" && a.status === "failed").length },
+      { label: "stopped", color: "gray", count: v.shownAgents.filter(a => a.kind !== "manual" && a.status === "stopped").length },
+      { label: "human", color: "blue", count: v.shownAgents.filter(a => a.kind === "manual").length },
+    ];
+    const body = expanded ? full.slice(1) : [
+      ...wrapTitle(v.session.title ?? "", innerWidth - TITLE_INDENT.length, 2).map((line, i) => <Text key={i} dimColor>{TITLE_INDENT}{line}</Text>),
+      <Text key="agents">{v.shownAgents.length ? <>agents {v.shownAgents.length}{groups.filter(g => g.count).map(g => <Text key={g.label} color={g.color}> · {g.count} {g.label}</Text>)}</> : "no agents"}</Text>,
+    ];
+    const height = Math.min(Math.max(0, available), body.length + 4);
+    const room = Math.max(0, height - 4);
+    const overflow = body.length > room;
+    let start = Math.min(sessionScroll, Math.max(0, body.length - Math.max(1, room - 1)));
+    let shown = body;
+    let above = 0, below = 0;
+    if (overflow) {
+      above = room > 0 ? start : 0;
+      let capacity = Math.max(0, room - (above ? 1 : 0));
+      if (start + capacity < body.length) capacity = Math.max(0, capacity - 1);
+      shown = body.slice(start, start + capacity);
+      below = room > (above ? 1 : 0) ? body.length - start - shown.length : 0;
+    }
+    const node = <Box borderStyle="round" borderColor="cyan" flexDirection="column" height={height} overflowY="hidden">
+      {full[0] && React.cloneElement(full[0], { wrap: "truncate" })}
+      {above > 0 && <Text dimColor wrap="truncate">↑ {above} more</Text>}
+      {shown.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}
+      {below > 0 && <Text dimColor wrap="truncate">↓ {below} more</Text>}
+      <Text dimColor wrap="truncate">{expanded ? `space collapse · ${overflow ? "ctrl-d/u scroll · " : ""}o open · v agents` : "space expand · o open · v agents"}</Text>
+    </Box>;
+    return { node, height };
+  };
+  const renderSessionWindow = (items: View[], index: number, active: View | undefined, available: number) => {
+    const indicatorRoom = active && available >= 2 ? (index > 0 ? 1 : 0) + (index < items.length - 1 && available >= 3 ? 1 : 0) : 0;
+    const selectedCard = active ? card(active, Math.max(0, available - indicatorRoom)) : null;
+    const counts = items.map((_, i) => active && i === index ? selectedCard!.height : 1);
+    const window = windowSessionLines(counts, index, Math.max(0, available));
+    const lines: React.ReactNode[] = [];
+    for (let i = 0, offset = 0; i < items.length && offset < window.end; offset += counts[i]!, i++) {
+      if (offset + counts[i]! <= window.start) continue;
+      if (active && i === index) lines.push(<React.Fragment key={i}>{selectedCard!.node}</React.Fragment>);
+      else lines.push(...sessionRowLines(items[i]!, false, frame, config, contentWidth, sessionStatus.get(items[i]!.session.id)).map(line => React.cloneElement(line, { key: i, wrap: "truncate" })));
+    }
+    return <>{window.above > 0 && <Text dimColor wrap="truncate">↑ {window.above} more</Text>}{lines}{window.below > 0 && <Text dimColor wrap="truncate">↓ {window.below} more</Text>}</>;
+  };
+  const visibleLines = renderSessionWindow(rows, cursor, selected, budget);
 
   if (effectiveLayout === "board") {
     const sessions = rows.filter(v => v.session.status !== "on_hold");
@@ -1820,23 +1869,12 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     const height = Math.max(9, bodyBudget + 1);
     const holdIndex = Math.max(0, hold.findIndex(v => v.session.id === cursorId));
     const activeHold = boardFocus === "hold" ? hold[holdIndex] : undefined;
-    const holdExpanded = activeHold ? sessionRowLines(activeHold, true, frame, config, contentWidth, sessionStatus.get(activeHold.session.id)) : [];
-    const holdContent = activeHold ? hold.length - 1 + holdExpanded.length : hold.length;
+    const holdContent = activeHold ? hold.length - 1 + card(activeHold, height).height : hold.length;
     const sessionsChrome = 3 + Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth) + statusRows;
     const heights = boardTileHeights(height, boardPrs.length + (boardPr?.pr.url ? 1 : 0) + (boardPr && sessionStatus.has(boardPr.view.session.id) ? 1 : 0), holdContent, boardFocus, sessionsChrome + 1);
     const renderSessions = (items: View[], tile: "sessions" | "hold", available: number) => {
       const index = Math.max(0, items.findIndex(v => v.session.id === cursorId));
-      const active = boardFocus === tile ? items[index] : undefined;
-      const expanded = active ? tile === "hold" ? holdExpanded : sessionRowLines(active, true, frame, config, contentWidth, sessionStatus.get(active.session.id)) : [];
-      const counts = items.map((_, i) => active && i === index ? expanded.length : 1);
-      const window = windowSessionLines(counts, index, Math.max(0, available));
-      const lines: React.ReactElement<React.ComponentProps<typeof Text>>[] = [];
-      for (let i = 0, offset = 0; i < items.length && offset < window.end; offset += counts[i]!, i++) {
-        if (offset + counts[i]! <= window.start) continue;
-        const row = active && i === index ? expanded : sessionRowLines(items[i]!, false, frame, config, contentWidth, sessionStatus.get(items[i]!.session.id));
-        lines.push(...row.slice(Math.max(0, window.start - offset), window.end - offset));
-      }
-      return <>{window.above > 0 && <Text dimColor>↑ {window.above} more</Text>}{lines.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}{window.below > 0 && <Text dimColor>↓ {window.below} more</Text>}</>;
+      return renderSessionWindow(items, index, boardFocus === tile ? items[index] : undefined, available);
     };
     const prCounts = boardPrs.map((x, i) => i === prCursor ? 1 + (x.pr.url ? 1 : 0) + (sessionStatus.has(x.view.session.id) ? 1 : 0) : 1);
     const prWindow = windowSessionLines(prCounts, prCursor, heights[1] - 3);
@@ -1874,9 +1912,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
             {header}
             {globalLine}
             {rows.length === 0 && <Text dimColor wrap="truncate">No sessions. Press c to create one.</Text>}
-            {window.above > 0 && <Text dimColor wrap="truncate">↑ {window.above} more</Text>}
-            {visibleLines.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}
-            {window.below > 0 && <Text dimColor wrap="truncate">↓ {window.below} more</Text>}
+            {visibleLines}
           </Pane>
         )}
         {effectiveLayout === "inbox" && <Pane focused={!inboxSplit || inboxFocus} width={insightWidth} height={paneHeight}>
