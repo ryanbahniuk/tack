@@ -53,7 +53,7 @@ import { refreshAllStaleSessions, staleSessionIds } from "../session/refresh";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../session/restart";
 import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
 import { CONFIG_PATH, collapseHome } from "../paths";
-import { editorInvocation } from "../util/editor";
+import { configEditorInvocation, editorInvocation } from "../util/editor";
 import { resolveEditTarget } from "../session/edit";
 import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, manualWorkspaceRisk, workspaceAtRisk } from "../session/manual";
 import { optionWorkspace, runWorkspaceShell, shellExitNotice, shellPickerOptions, workspaceLabel, workspaceMarker, type ShellOption } from "../session/shell";
@@ -68,6 +68,7 @@ import { closeJiraClient, refreshSessionJiraTickets, resolveTicketUrl, type Jira
 import { ensureConfigExists } from "../config/ensure";
 import { currentConfigVersion } from "../process/version";
 import { loadConfig } from "../config/load";
+import { formatConfigFile } from "../config/format";
 import type { TackConfig } from "../config/schema";
 import { readInsights, RANGES, type InsightRange } from "./stats";
 import { Insights, insightChartWidth } from "./insights";
@@ -2469,12 +2470,13 @@ export async function runDashboard(): Promise<void> {
     if (launch.kind === "config") {
       ensureConfigExists();
       const before = currentConfigVersion();
-      const { command, args } = editorInvocation(CONFIG_PATH);
+      const { command, args } = configEditorInvocation(CONFIG_PATH);
       await Bun.spawn([command, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
       if (currentConfigVersion() === before) {
         pendingNotice = "config unchanged";
         continue;
       }
+      const formatting = await formatConfigFile();
       let newConfig: TackConfig;
       try {
         newConfig = await loadConfig();
@@ -2490,7 +2492,8 @@ export async function runDashboard(): Promise<void> {
       const failed = count("error");
       pendingNotice = `config saved · refreshed ${count("refreshed")} session(s)`
         + (blocked ? ` · ${blocked} blocked (restart with r)` : "")
-        + (failed ? ` · ${failed} failed` : "");
+        + (failed ? ` · ${failed} failed` : "")
+        + (formatting.error ? ` · not formatted: ${formatting.error.split(/\r?\n/)[0]}` : "");
       continue;
     }
 

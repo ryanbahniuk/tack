@@ -23,6 +23,8 @@ import { CONFIG_PATH, collapseHome, expandHome } from "../src/paths";
 import { ensureConfigExists } from "../src/config/ensure";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { loadConfig, modelForRole, resolveModel, roleModelKeys } from "../src/config/load";
+import { formatConfigFile } from "../src/config/format";
+import { currentConfigVersion } from "../src/process/version";
 import {
   addModelsToConfig,
   addProjectsToConfig,
@@ -1940,12 +1942,17 @@ const configEdit = defineCommand({
   meta: { name: "edit", description: "Open the config in $EDITOR, then validate it" },
   async run() {
     ensureConfigExists();
+    const before = currentConfigVersion();
     try {
       openInEditor(CONFIG_PATH);
     } catch (err) {
       console.error(pc.red(`Could not open an editor: ${(err as Error).message}`));
       console.error(pc.dim("Set $VISUAL or $EDITOR."));
       return process.exit(1);
+    }
+    if (currentConfigVersion() !== before) {
+      const result = await formatConfigFile();
+      if (result.formatted) console.log(pc.dim("Formatted with prettier"));
     }
     // Validate right after editing so a typo surfaces now, not mid-run on the next
     // session — the same loud-at-load contract `loadConfig` already enforces.
