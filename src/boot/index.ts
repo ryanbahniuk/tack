@@ -7,8 +7,12 @@ import { bootLogPath, processAlive, probe, runSteps, startRun, stopRun } from ".
 import { resolveBootTarget } from "./resolve";
 
 export type BootOutcome = { project: string; status: "booted" | "failed" | "skipped" | "locked"; error?: string; holder?: string };
+function workerPids(row: BootLink): Record<string, number> {
+  try { return JSON.parse(row.worker_pids ?? "{}") as Record<string, number>; } catch { return {}; }
+}
 function teardown(row: BootLink): void {
   stopRun(row.pid);
+  for (const pid of Object.values(workerPids(row))) stopRun(pid);
   if (!row.plan_path) throw new Error("Stored boot plan is missing.");
   const plan = JSON.parse(readArtifact(row.plan_path)) as BootPlan;
   runSteps(plan, plan.down, row.log_path ?? bootLogPath(row.session_id, row.project_name));
@@ -33,7 +37,7 @@ export function bootSession(config: TackConfig, sessionId: string, opts: { proje
       const planPath = writeBootPlan(sessionId, project.name, JSON.stringify(plan));
       const log = bootLogPath(sessionId, project.name);
       const now = new Date().toISOString();
-      row = { lock: plan.lock, session_id: sessionId, agent_id: target.agent.id, project_name: project.name, worktree_path: target.path, pid: null, plan_path: planPath, log_path: log, status: "booting", error: null, started_at: now, updated_at: now };
+      row = { lock: plan.lock, session_id: sessionId, agent_id: target.agent.id, project_name: project.name, worktree_path: target.path, pid: null, worker_pids: null, plan_path: planPath, log_path: log, status: "booting", error: null, started_at: now, updated_at: now };
       const claim = claimBootLink(row, !!opts.steal);
       if (!claim.claimed) { outcomes.push({ project: project.name, status: "locked", holder: claim.holder }); continue; }
       claimed = true;
@@ -46,7 +50,20 @@ export function bootSession(config: TackConfig, sessionId: string, opts: { proje
       }
       runSteps(plan, plan.up, log, opts.onProgress);
       if (plan.run) opts.onProgress?.(`${project.name}: ${plan.run}`);
-      row.pid = startRun(plan, log);
+      row.pid = plan.run ? startRun(plan, plan.run, log) : null;
+      const pids: Record<string, number> = {};
+      try {
+        for (const worker of plan.workers ?? []) {
+          opts.onProgress?.(`${project.name}: ${worker.run}`);
+          pids[worker.name] = startRun(plan, worker.run, bootLogPath(sessionId, project.name, worker.name));
+          row.worker_pids = JSON.stringify(pids);
+        }
+      } catch (error) {
+        stopRun(row.pid);
+        for (const pid of Object.values(pids)) stopRun(pid);
+        row.pid = null; row.worker_pids = null;
+        throw error;
+      }
       row.status = "running"; row.updated_at = new Date().toISOString();
       if (!finalizeBootLink(row)) {
         const holder = getBootLink(row.lock)?.session_id;
@@ -78,20 +95,22 @@ export type ServerState = "running" | "booting" | "failed" | "down" | "stopped";
 export interface SessionServer {
   project: string; state: ServerState; healthy: boolean | null; url: string | null; frontend: boolean;
   agentId: string | null; worktreePath: string | null; pid: number | null; lock: string | null;
-  logPath: string | null; error: string | null; startedAt: string | null;
+  logPath: string | null; workers: { name: string; pid: number | null; alive: boolean; logPath: string }[]; error: string | null; startedAt: string | null;
 }
 export function sessionServersFromRows(config: TackConfig | null, sessionId: string, rows: BootLink[], agents: ReturnType<typeof listAgents>, shouldProbe = false): SessionServer[] {
   const servers: SessionServer[] = rows.map(row => {
     let plan: BootPlan | null = null;
     try { if (row.plan_path) plan = JSON.parse(readArtifact(row.plan_path)) as BootPlan; } catch {}
-    const state: ServerState = row.status === "booting" ? "booting" : row.status === "failed" ? "failed" : plan?.run && !processAlive(row.pid) ? "down" : "running";
+    const pids = workerPids(row);
+    const workers = (plan?.workers ?? []).map(worker => { const pid = pids[worker.name] ?? null; return { name: worker.name, pid, alive: processAlive(pid), logPath: bootLogPath(sessionId, row.project_name, worker.name) }; });
+    const state: ServerState = row.status === "booting" ? "booting" : row.status === "failed" ? "failed" : (plan?.run && !processAlive(row.pid)) || workers.some(w => !w.alive) ? "down" : "running";
     return { project: row.project_name, state, healthy: shouldProbe && plan?.status ? probe(plan, row.log_path ?? bootLogPath(sessionId, row.project_name)) : null,
       url: plan?.url ?? null, frontend: !!config?.projects.find(p => p.name === row.project_name)?.frontend, agentId: row.agent_id,
-      worktreePath: row.worktree_path, pid: row.pid, lock: row.lock, logPath: row.log_path, error: row.error, startedAt: row.started_at };
+      worktreePath: row.worktree_path, pid: row.pid, lock: row.lock, logPath: row.log_path, workers, error: row.error, startedAt: row.started_at };
   });
   for (const project of config?.projects ?? []) {
     if (!project.boot || rows.some(r => r.project_name === project.name) || !agents.some(a => a.project_name === project.name && a.kind !== "pr_fix" && a.worktree_path && existsSync(a.worktree_path))) continue;
-    servers.push({ project: project.name, state: "stopped", healthy: null, url: null, frontend: !!project.frontend, agentId: null, worktreePath: null, pid: null, lock: null, logPath: null, error: null, startedAt: null });
+    servers.push({ project: project.name, state: "stopped", healthy: null, url: null, frontend: !!project.frontend, agentId: null, worktreePath: null, pid: null, lock: null, logPath: null, workers: [], error: null, startedAt: null });
   }
   return servers.sort((a, b) => a.project.localeCompare(b.project));
 }
@@ -109,7 +128,7 @@ export function restartServers(config: TackConfig, sessionId: string, opts: { pr
 export function bootStatus(_config: TackConfig | null, sessionId: string) {
   return listBootLinks(sessionId).map(row => {
     const plan = row.plan_path ? JSON.parse(readArtifact(row.plan_path)) as BootPlan : null;
-    return { ...row, url: plan?.url, alive: plan?.run ? processAlive(row.pid) : null, healthy: plan ? probe(plan, row.log_path ?? bootLogPath(sessionId, row.project_name)) : null };
+    return { ...row, url: plan?.url, alive: plan?.run || plan?.workers?.length ? (!plan.run || processAlive(row.pid)) && (plan.workers ?? []).every(w => processAlive(workerPids(row)[w.name] ?? null)) : null, healthy: plan ? probe(plan, row.log_path ?? bootLogPath(sessionId, row.project_name)) : null };
   });
 }
 
@@ -118,7 +137,7 @@ export function bootedFrontends(config: TackConfig, sessionId: string): { projec
     if ((row.status !== "running" && row.status !== "booted") || !config.projects.some(p => p.name === row.project_name && p.frontend) || !row.plan_path) return [];
     try {
       const plan = JSON.parse(readArtifact(row.plan_path)) as BootPlan;
-      return (!plan.run || processAlive(row.pid)) && typeof plan?.url === "string" && plan.url.trim() ? [{ project: row.project_name, url: plan.url }] : [];
+      return (!plan.run || processAlive(row.pid)) && (plan.workers ?? []).every(w => processAlive(workerPids(row)[w.name] ?? null)) && typeof plan?.url === "string" && plan.url.trim() ? [{ project: row.project_name, url: plan.url }] : [];
     } catch { return []; }
   }).sort((a, b) => a.project.localeCompare(b.project));
 }

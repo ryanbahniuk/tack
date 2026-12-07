@@ -789,7 +789,7 @@ first, such as `bun run ./bin/tack.ts -m "<small task>"` against that throwaway
 design and [AGENTS.md](./AGENTS.md) for conventions and extension points (adding a
 model, runtime, persona or supervisor tool).
 
-Manage configured applications with `tack session servers list <session>`, `boot`, `stop`, `restart`, `logs`, and `open`. Use `--probe` on list to check health, or `--json` for structured output. The dashboard Servers panel (`S` → `b`) offers the same actions and health checks. Define reusable `bootRecipes` and reference them from
+Named `workers` run alongside the main server; use `servers logs --worker <name>` to view a worker log. Manage configured applications with `tack session servers list <session>`, `boot`, `stop`, `restart`, `logs`, and `open`. Use `--probe` on list to check health, or `--json` for structured output. The dashboard Servers panel (`S` → `b`) offers the same actions and health checks. Define reusable `bootRecipes` and reference them from
 project `boot` settings; see SPEC.md §11 for details. Mark projects `frontend: true` with a boot URL to open their booted apps using `w` in the dashboard or `tack session servers open <session>`.
 
 

@@ -33,7 +33,7 @@ export type ProjectMetadata = z.infer<typeof ProjectMetadataSchema>;
 /** Named recipes let projects reuse one boot procedure while retaining local overrides. */
 export const BootRecipeSchema = z.object({
   vars: z.record(z.string(), z.string()).optional(),
-  up: z.array(z.string()).optional(), run: z.string().optional(),
+  up: z.array(z.string()).optional(), run: z.string().optional(), workers: z.record(z.string().regex(/^[A-Za-z0-9_-]+$/), z.string()).optional(),
   down: z.array(z.string()).optional(), status: z.string().optional(),
   env: z.record(z.string(), z.string()).optional(), url: z.string().optional(), lock: z.string().optional(),
 });
