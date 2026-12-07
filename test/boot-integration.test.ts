@@ -30,9 +30,9 @@ test("locks, stealing, reboots and stored teardown", async () => {
     expect(bootSession(config, first.id)[0]?.status).toBe("booted");
     const pid = getBootLink("web")!.pid!; expect(processAlive(pid)).toBe(true);
     expect(bootSession(config, second.id)[0]).toMatchObject({ status: "locked", holder: first.id });
-    expect(bootSession(config, second.id, { steal: true })[0]?.status).toBe("booted");
+    expect(bootSession(config, second.id, { steal: true })[0]).toMatchObject({ status: "booted", displaced: { sessionId: first.id, agentId: a.id } });
     expect(getBootLink("web")?.session_id).toBe(second.id);
-    expect(bootSession(config, second.id)[0]?.status).toBe("booted");
+    expect(bootSession(config, second.id)[0]?.displaced).toBeUndefined();
     config.projects[0]!.boot!.down = ["echo changed >> events"];
     const finalPid = getBootLink("web")!.pid!;
     expect(unbootSession(config, second.id)[0]?.status).toBe("booted");

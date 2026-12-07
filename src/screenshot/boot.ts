@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { TackConfig } from "../config/schema";
-import { getAgent, listAgents, listBootLinks, type BootLink } from "../db";
-import { readArtifact } from "../artifacts/store";
+import { getAgent, getSession, listAgents, listBootLinks, type BootLink } from "../db";
+import { readArtifact, agentScreenshotsDir } from "../artifacts/store";
 import { bootSession, unbootSession } from "../boot";
 import { bootLogPath, processAlive, probe } from "../boot/exec";
 import { resolveBootTarget } from "../boot/resolve";
@@ -45,7 +46,7 @@ function planOf(row: BootLink | undefined): BootPlan | null {
  * nvm, Docker and ports the agent's sandbox can't — then waits for each status
  * probe. Extra projects (e.g. an API the frontend needs) come up from the session
  * worktree they'd boot from anyway; one already running in the session is left
- * alone. Never steals another session's lock.
+ * alone. Another session’s server is displaced and restored after this run.
  */
 export async function bootForAgent(config: TackConfig, sessionId: string, agentId: string, extra: string[] = [], deps: BootDeps = {}): Promise<AppStatus[]> {
   const agent = getAgent(agentId);
@@ -83,14 +84,19 @@ export async function bootForAgent(config: TackConfig, sessionId: string, agentI
     toBoot.push(name); pins[name] = target.agent.id;
   }
 
-  for (const outcome of boot(config, sessionId, { projects: toBoot, agents: pins })) {
+  for (const outcome of boot(config, sessionId, { projects: toBoot, agents: pins, steal: true })) {
+    if (outcome.displaced) {
+      saveDisplaced(sessionId, agentId, { project: outcome.project, ...outcome.displaced, bootAgentId: pins[outcome.project]! });
+      notes[outcome.project] = [notes[outcome.project], `Stopped ${outcome.project} in session ${outcome.displaced.sessionId} to boot this PR; Tack restarts it there when this screenshot run ends.`].filter(Boolean).join(" ");
+    }
     if (outcome.status === "booted") { waiting.push(outcome.project); continue; }
     results.push({
       project: outcome.project, status: outcome.status === "locked" ? "locked" : outcome.status === "skipped" ? "skipped" : "failed", url: null,
       error: outcome.status === "locked"
-        ? `Another session (${outcome.holder ?? "unknown"}) holds the ${outcome.project} boot lock; ask the human to stop that server, then call boot_app again.`
+        ? `The ${outcome.project} boot lock changed hands while booting (holder: ${outcome.holder ?? "unknown"}); call boot_app again.`
         : outcome.error ?? "Boot failed.",
       logTail: logTail(sessionId, outcome.project),
+      ...(notes[outcome.project] ? { note: notes[outcome.project] } : {}),
     });
   }
 
@@ -133,4 +139,35 @@ export function unbootForAgent(sessionId: string, agentId: string): string[] {
   } catch (error) {
     return [error instanceof Error ? error.message : String(error)];
   }
+}
+
+interface Displaced { project: string; sessionId: string; agentId: string | null; bootAgentId: string }
+function displacedPath(sessionId: string, agentId: string): string {
+  return join(dirname(agentScreenshotsDir(sessionId, agentId)), "screenshots.displaced.json");
+}
+function saveDisplaced(sessionId: string, agentId: string, entry: Displaced): void {
+  const path = displacedPath(sessionId, agentId);
+  let entries: Displaced[] = [];
+  try { entries = JSON.parse(readFileSync(path, "utf8")); } catch {}
+  if (!entries.some(e => e.project === entry.project && e.sessionId === entry.sessionId && e.agentId === entry.agentId)) entries.push(entry);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(entries));
+}
+export function restoreDisplaced(config: TackConfig, sessionId: string, agentId: string, boot: typeof bootSession = bootSession): void {
+  const path = displacedPath(sessionId, agentId);
+  const claimed = `${path}.${process.pid}.${crypto.randomUUID()}`;
+  try { renameSync(path, claimed); } catch { return; }
+  try {
+    const entries = JSON.parse(readFileSync(claimed, "utf8")) as Displaced[];
+    for (const entry of entries) {
+      try {
+        const row = listBootLinks(sessionId).find(r => r.project_name === entry.project && r.agent_id === entry.bootAgentId);
+        if (row) unbootSession(null, sessionId, { projects: [entry.project], agentId: entry.bootAgentId });
+        const session = getSession(entry.sessionId);
+        const agent = entry.agentId && getAgent(entry.agentId);
+        if (!session || session.status === "archived" || !agent || agent.session_id !== entry.sessionId || agent.project_name !== entry.project || !agent.worktree_path || !existsSync(agent.worktree_path)) continue;
+        boot(config, entry.sessionId, { projects: [entry.project], agents: { [entry.project]: agent.id } });
+      } catch {}
+    }
+  } catch {} finally { try { unlinkSync(claimed); } catch {} }
 }

@@ -54,7 +54,7 @@ export function registerScreenshotTools(server: McpServer, sessionId: string, ag
   server.registerTool("boot_app", {
     description:
       "Boot the PR's app (and optionally other session projects it needs) through Tack, then wait up to ~3 minutes " +
-      "for each status probe. Returns per project { status: ready | started | unhealthy | failed | locked | skipped, url, error?, logTail? }. " +
+      "for each status probe. Tack takes over servers running in other sessions and restarts them there afterwards. Returns per project { status: ready | started | unhealthy | failed | locked | skipped, url, error?, logTail? }. " +
       "Open the returned url with browser_navigate. On failure, stop and report the error and logTail verbatim.",
     inputSchema: { projects: z.array(z.string()).optional().describe("Other session projects to boot from their existing session worktree, e.g. an API the frontend calls") },
   }, async ({ projects }) => json(await bootForAgent(await deps.loadConfig(), sessionId, agentId, projects ?? [], deps.boot)));

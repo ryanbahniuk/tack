@@ -14,7 +14,7 @@ import {
 import { loadConfig } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { registerScreenshotTools, type ScreenshotToolDeps } from "../screenshot/tools";
-import { unbootForAgent } from "../screenshot/boot";
+import { unbootForAgent, restoreDisplaced } from "../screenshot/boot";
 
 /**
  * The Tack coordination MCP server — the cross-runtime shared-state bus. Each
@@ -29,20 +29,19 @@ export async function runCoordinationServer(sessionId: string, agentId: string):
   // The runtime closes our stdin when the run ends or is killed; that is the one
   // reliable signal to reap a screenshot agent's Chrome and its booted servers.
   let cleaned = false;
-  const finish = () => { if (cleaned) return; cleaned = true; cleanup(); };
-  process.once("SIGTERM", () => { finish(); process.exit(0); });
-  process.once("SIGINT", () => { finish(); process.exit(0); });
-  process.once("exit", finish);
+  const finish = async () => { if (cleaned) return; cleaned = true; await cleanup(); };
+  process.once("SIGTERM", () => { void finish().finally(() => process.exit(0)); });
+  process.once("SIGINT", () => { void finish().finally(() => process.exit(0)); });
   await server.connect(transport);
   const previousClose = transport.onclose;
-  transport.onclose = () => { previousClose?.(); finish(); process.exit(0); };
+  transport.onclose = () => { previousClose?.(); void finish().finally(() => process.exit(0)); };
 }
 
 /** Builds the server without connecting it, so tests can list its tools. Agent-kind
  * tools are registered only for that kind; `cleanup` releases what they hold. */
 export function createCoordinationServer(sessionId: string, agentId: string, deps: { screenshot?: Partial<ScreenshotToolDeps> } = {}): { server: McpServer; cleanup: () => void } {
   const server = new McpServer({ name: "tack", version: "1.0.0" });
-  const cleanups: Array<() => void> = [];
+  const cleanups: Array<() => void | Promise<void>> = [];
 
   server.registerTool(
     "read_shared_context",
@@ -208,11 +207,11 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     let config: Promise<TackConfig> | null = null;
     const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
     cleanups.push(registerScreenshotTools(server, sessionId, agentId, { loadConfig: load, ...deps.screenshot }));
-    cleanups.push(() => { unbootForAgent(sessionId, agentId); });
+    cleanups.push(async () => { unbootForAgent(sessionId, agentId); try { restoreDisplaced(await load(), sessionId, agentId); } catch {} });
   }
 
   return {
     server,
-    cleanup: () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } },
+    cleanup: async () => { for (const fn of cleanups) { try { await fn(); } catch { /* best effort on exit */ } } },
   };
 }

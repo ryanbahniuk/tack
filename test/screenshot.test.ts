@@ -339,7 +339,7 @@ async function toolNames(sessionId: string, agentId: string): Promise<string[]> 
   const client = new Client({ name: "test", version: "1.0.0" });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try { return (await client.listTools()).tools.map((t) => t.name); }
-  finally { await client.close(); cleanup(); }
+  finally { await client.close(); await cleanup(); }
 }
 
 describe("coordination server", () => {
@@ -361,7 +361,7 @@ describe("coordination server", () => {
     await expect(bootForAgent(config(), worker.session.id, worker.agent.id)).rejects.toThrow("only available to screenshot agents");
   });
 
-  test("boot_app boots the agent's own checkout pinned to it and never steals", async () => {
+  test("boot_app boots the agent's own checkout pinned to it and takes over locks", async () => {
     const { bootForAgent } = await import("../src/screenshot/boot");
     const { session, agent } = fixture();
     setAgentWorktree(agent.id, "/wt", "tack/x");
@@ -369,11 +369,38 @@ describe("coordination server", () => {
     const results = await bootForAgent(config(), session.id, agent.id, ["api"], {
       boot: ((_c: TackConfig, _s: string, opts: any) => { seen.push(opts); return [{ project: "web", status: "locked", holder: "ses_other" }]; }) as any,
     });
-    expect(seen).toEqual([{ projects: ["web"], agents: { web: agent.id } }]);
+    expect(seen).toEqual([{ projects: ["web"], agents: { web: agent.id }, steal: true }]);
     expect(results[0]).toMatchObject({ project: "web", status: "locked" });
     expect(results[0]!.error).toContain("ses_other");
+    expect(results[0]!.error).not.toContain("ask the human");
     expect(results.find((r) => r.project === "api")).toMatchObject({ status: "failed", error: "Unknown project api." });
   });
+  test("displaced servers are recorded, noted, restored once and pinned to their original agent", async () => {
+    const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
+    const shot = fixture();
+    const original = fixture({ kind: null });
+    setAgentWorktree(original.agent.id, tmpdir(), "original");
+    const boot = (() => [{ project: "web", status: "booted", displaced: { sessionId: original.session.id, agentId: original.agent.id } }]) as any;
+    const result = await bootForAgent(config(), shot.session.id, shot.agent.id, [], { boot });
+    expect(result[0]?.note).toContain(original.session.id);
+    const calls: any[] = [];
+    const restore = ((_c: TackConfig, session: string, opts: any) => { calls.push({ session, opts }); return []; }) as any;
+    restoreDisplaced(config(), shot.session.id, shot.agent.id, restore);
+    restoreDisplaced(config(), shot.session.id, shot.agent.id, restore);
+    expect(calls).toEqual([{ session: original.session.id, opts: { projects: ["web"], agents: { web: original.agent.id } } }]);
+  });
+
+  test("restoration skips a deleted original session", async () => {
+    const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
+    const shot = fixture();
+    const original = fixture();
+    await bootForAgent(config(), shot.session.id, shot.agent.id, [], { boot: (() => [{ project: "web", status: "failed", displaced: { sessionId: original.session.id, agentId: original.agent.id } }]) as any });
+    deleteSession(original.session.id);
+    const calls: any[] = [];
+    restoreDisplaced(config(), shot.session.id, shot.agent.id, ((...args: any[]) => { calls.push(args); return []; }) as any);
+    expect(calls).toEqual([]);
+  });
+
 });
 
 test("screenshot agents get a capture-only context", () => {
