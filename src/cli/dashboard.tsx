@@ -519,7 +519,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
             <Text dimColor underline={d.kind !== "file"}>{documentLocation(d)}</Text>
           </Text>
         ))}
-      {selected && v.servers.map(s => <Text key={`srv-${s.project}`}>{"    └─ SRV "}{s.project} <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.workers.map(w => ` ${w.name} ${w.alive ? "●" : "⚠"}`)}{s.url ? ` ${s.url}` : ""}{s.state === "failed" && s.error ? <Text dimColor> · {oneLine(s.error, 60)}</Text> : null}</Text>)}
+      {selected && v.servers.filter(s => s.state !== "stopped").map(s => <Text key={`srv-${s.project}`}>{"    └─ SRV "}{s.project} <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.workers.map(w => ` ${w.name} ${w.alive ? "●" : "⚠"}`)}{s.url ? ` ${s.url}` : ""}{s.state === "failed" && s.error ? <Text dimColor> · {oneLine(s.error, 60)}</Text> : null}</Text>)}
     </Box>
   );
 }
