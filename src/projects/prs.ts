@@ -248,11 +248,12 @@ export async function refreshSessionPrs(config: TackConfig, sessionIds: string[]
   // project and fan its results back out to whichever sessions own those branches.
   // The agent is only a best-effort guess used when a PR is first discovered (an
   // existing row keeps its real producing agent — see `upsertSessionPr`), and PR-fix
-  // agents are skipped: they never produce a PR, they only amend an existing one.
+  // and screenshot agents are skipped: they never produce a PR, they only work on an
+  // existing one.
   const sessionsByProject = new Map<string, Map<string, string>>();
   for (const sessionId of sessionIds) {
     for (const a of listAgents(sessionId)) {
-      if (a.kind === "pr_fix") continue;
+      if (a.kind === "pr_fix" || a.kind === "screenshot") continue;
       if (!sessionsByProject.has(a.project_name)) sessionsByProject.set(a.project_name, new Map());
       sessionsByProject.get(a.project_name)!.set(sessionId, a.id);
     }

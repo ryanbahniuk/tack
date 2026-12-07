@@ -69,7 +69,6 @@ import {
   allowedAuthorsFor,
   anyAllowedAuthor,
   openSessionPr,
-  parseGithubPrUrl,
 } from "../projects/prs";
 import {
   isWatchablePr,
@@ -83,6 +82,9 @@ import {
   triggerPrWatch,
 } from "../prwatch/watch";
 import { startPersonaReview } from "../session/review";
+import { startScreenshot } from "../session/screenshot";
+import { screenshotOutput } from "../screenshot/attach";
+import { resolveSessionPr } from "../session/pr-ref";
 import { setPrFix } from "../session/pr-fix";
 import { JIRA_KEY_RE, jiraTicketUrl } from "../projects/jira";
 import { linkSessionPr, unlinkSessionPr } from "../session/link-pr";
@@ -375,6 +377,26 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     return text(startPersonaReview(config, sessionId, { agentId, persona: name, prompt, model }));
   });
 
+  server.registerTool("screenshot_pr", {
+    title: "Screenshot pull request",
+    description:
+      "Start a screenshot agent for an open session PR whose project has `boot` configured: it checks out the PR head, " +
+      "boots the app through Tack, captures what `prompt` describes in a Tack-managed headless Chrome and attaches 1–5 " +
+      "screenshots as session documents. When it finishes, Tack uploads them to the PR description (never the PR branch). " +
+      "Use this instead of asking a worker to run the app or a browser. Returns immediately; follow it with wait_for_agents " +
+      "and read_agent_output (screenshots + screenshotPublish). Refuses while another screenshot agent runs for that PR.",
+    inputSchema: {
+      pr: z.union([z.number().int(), z.string()]).describe("The session PR: its number (18 or \"#18\") or its URL"),
+      prompt: z.string().trim().min(1).describe("What to show: pages, states and interactions to capture"),
+      model: z.string().optional().describe("Model key; defaults to roles.agent"),
+    },
+  }, async ({ pr, prompt, model }) => {
+    const config = await reloader.get();
+    const session = requireSession();
+    if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before screenshot_pr.");
+    return text(startScreenshot(config, sessionId, { pr, prompt, model }));
+  });
+
   // Not plan-gated: syncing is read-only investigation prep (it never touches the
   // user's checkouts), and the supervisor needs it BEFORE it can form a plan.
   // `readOnlyHint` is honest here: its only writes are Tack-owned snapshot worktrees
@@ -635,6 +657,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (!a) throw new Error(`Unknown agent ${agentId}`);
       if (a.session_id !== sessionId) throw new Error(`Agent ${agentId} isn't part of this session`);
       if (a.kind === "review") throw new Error("Review agents report findings and cannot open PRs.");
+      if (a.kind === "screenshot") throw new Error("Screenshot agents only capture an existing PR; Tack adds their images to that PR's description.");
       if (a.kind === "manual" && a.session_pr_id) {
         const pr = listSessionPrs(sessionId).find(p => p.id === a!.session_pr_id);
         throw new Error(`Already linked to PR #${pr?.number ?? "?"}; push from its worktree with git.`);
@@ -1390,6 +1413,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           ? (a.session_pr_id ? "(PR workspace — the human's hand edits on a PR branch; they push from its worktree with git.)" : "(scratch workspace — the human's hand edits; no agent output. Open it as a PR with open_pr only if the human asks.)")
           : output || "(no textual output captured)",
         ...(a.kind === "review" ? { review: a.review_ref ? JSON.parse(readArtifact(a.review_ref)) : null } : {}),
+        ...(a.kind === "screenshot" ? { ...screenshotOutput(a.session_id, a.id), ...(a.error ? { error: a.error } : {}) } : {}),
         ...readDiffPage(diff, { path, offset }),
       });
     },
@@ -1492,33 +1516,6 @@ function agentSummary(a: ReturnType<typeof listAgents>[number]) {
     cost: a.cost,
     branch: a.branch,
   };
-}
-
-/**
- * Resolves `fix_pr`'s `pr` argument against the session's PRs: an exact URL, or a
- * number (`18`, `"18"`, `"#18"`, or a PR URL's trailing number when the URL itself
- * isn't recorded). Errors name the session's PRs so the supervisor can retry, and a
- * number shared by PRs in two repos is refused as ambiguous rather than guessed.
- */
-function resolveSessionPr(prs: SessionPrRow[], ref: number | string): SessionPrRow {
-  const list = () =>
-    prs.length ? prs.map((p) => `#${p.number ?? "?"} ${p.url}`).join("; ") : "(this session has no PRs)";
-  const raw = typeof ref === "number" ? String(ref) : ref.trim();
-  const byUrl = prs.find((p) => p.url.replace(/\/+$/, "") === raw.replace(/\/+$/, ""));
-  if (byUrl) return byUrl;
-  // A PR URL (sub-pages like `/files` included) narrows to its own repo, so a
-  // number shared across repos still resolves when the URL names one.
-  const parsed = parseGithubPrUrl(raw);
-  const num = /^#?(\d+)$/.exec(raw)?.[1] ?? (parsed ? String(parsed.number) : undefined);
-  const sameRepo = (p: SessionPrRow) => {
-    const own = parsed && parseGithubPrUrl(p.url);
-    return !own || `${own.owner}/${own.repo}`.toLowerCase() === `${parsed!.owner}/${parsed!.repo}`.toLowerCase();
-  };
-  const matches = num ? prs.filter((p) => p.number === Number(num) && sameRepo(p)) : [];
-  if (matches.length === 1) return matches[0]!;
-  if (matches.length > 1)
-    throw new Error(`PR number ${num} is ambiguous in this session; pass its URL. Session PRs: ${list()}`);
-  throw new Error(`"${raw}" isn't a PR in this session. Session PRs: ${list()}`);
 }
 
 function agentWorktreeOr(agentId: string | null, fallback: string): string {

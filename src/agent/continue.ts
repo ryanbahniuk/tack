@@ -20,6 +20,7 @@ export function prepareContinuation(sessionId: string, agentId: string, prompt: 
       "Open its PR with open_pr when the human asks, or spawn_agent for new agent work.");
   // Review agents may answer follow-up questions in the same conversation.
   if (agent.kind === "pr_fix") throw new Error("PR-fix agents cannot be continued directly; use fix_pr.");
+  if (agent.kind === "screenshot") throw new Error("Screenshot agents cannot be continued; run screenshot_pr again.");
   if (agent.status !== "done" && agent.status !== "failed")
     throw new Error(`Agent is ${agent.status}; use wait_for_agents before continue_agent (only done/failed agents qualify).`);
   if (listSessionPrs(sessionId).some(p => p.agent_id === agentId && ["open", "draft"].includes(p.state ?? "")))

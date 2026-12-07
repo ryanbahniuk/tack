@@ -11,6 +11,10 @@ import {
   listAgents,
   recordPrFeedbackDecision,
 } from "../db";
+import { loadConfig } from "../config/load";
+import type { TackConfig } from "../config/schema";
+import { registerScreenshotTools, type ScreenshotToolDeps } from "../screenshot/tools";
+import { unbootForAgent } from "../screenshot/boot";
 
 /**
  * The Tack coordination MCP server — the cross-runtime shared-state bus. Each
@@ -20,7 +24,25 @@ import {
  * is shared" at runtime without touching either CLI's native session store.
  */
 export async function runCoordinationServer(sessionId: string, agentId: string): Promise<void> {
+  const { server, cleanup } = createCoordinationServer(sessionId, agentId);
+  const transport = new StdioServerTransport();
+  // The runtime closes our stdin when the run ends or is killed; that is the one
+  // reliable signal to reap a screenshot agent's Chrome and its booted servers.
+  let cleaned = false;
+  const finish = () => { if (cleaned) return; cleaned = true; cleanup(); };
+  process.once("SIGTERM", () => { finish(); process.exit(0); });
+  process.once("SIGINT", () => { finish(); process.exit(0); });
+  process.once("exit", finish);
+  await server.connect(transport);
+  const previousClose = transport.onclose;
+  transport.onclose = () => { previousClose?.(); finish(); process.exit(0); };
+}
+
+/** Builds the server without connecting it, so tests can list its tools. Agent-kind
+ * tools are registered only for that kind; `cleanup` releases what they hold. */
+export function createCoordinationServer(sessionId: string, agentId: string, deps: { screenshot?: Partial<ScreenshotToolDeps> } = {}): { server: McpServer; cleanup: () => void } {
   const server = new McpServer({ name: "tack", version: "1.0.0" });
+  const cleanups: Array<() => void> = [];
 
   server.registerTool(
     "read_shared_context",
@@ -180,5 +202,17 @@ export async function runCoordinationServer(sessionId: string, agentId: string):
     );
   }
 
-  await server.connect(new StdioServerTransport());
+  // Screenshot agents only: booting and the browser run here, in Tack's process,
+  // outside the agent's OS sandbox. Their servers are torn down when this exits.
+  if (getAgent(agentId)?.kind === "screenshot") {
+    let config: Promise<TackConfig> | null = null;
+    const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
+    cleanups.push(registerScreenshotTools(server, sessionId, agentId, { loadConfig: load, ...deps.screenshot }));
+    cleanups.push(() => { unbootForAgent(sessionId, agentId); });
+  }
+
+  return {
+    server,
+    cleanup: () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } },
+  };
 }

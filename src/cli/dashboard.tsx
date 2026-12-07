@@ -1327,7 +1327,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         if (bootBusy) return setRowStatus(id, "info", "boot operation already running");
         const projects = input === "b" ? [server!.project] : servers.filter(s => s.state === "stopped" || s.state === "failed" || s.state === "down").map(s => s.project);
         if (!projects.length) return setRowStatus(id, "info", "all servers already running · R to restart");
-        const groups = config.projects.filter(p => projects.includes(p.name)).map(p => ({ project: p.name, agents: view.agents.filter(a => a.project_name === p.name && a.kind !== "pr_fix" && a.worktree_path && existsSync(a.worktree_path)) })).filter(g => g.agents.length > 1);
+        const groups = config.projects.filter(p => projects.includes(p.name)).map(p => ({ project: p.name, agents: view.agents.filter(a => a.project_name === p.name && a.kind !== "pr_fix" && a.kind !== "screenshot" && a.worktree_path && existsSync(a.worktree_path)) })).filter(g => g.agents.length > 1);
         if (groups.length) setBootPick({ session: id, groups, choices: {}, cursor: 0, projects });
         else if (projects.length) runBootWorker(id, "boot", {}, projects);
         return;
@@ -2339,8 +2339,9 @@ export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
     return branch == null ? "workspace" : `workspace · ${branch}`;
   }
   if (a.kind === "review") return `review:${a.persona ?? "?"}`;
-  if (a.kind !== "pr_fix") return "Agent";
   const pr = prs.find((p) => p.id === a.session_pr_id);
+  if (a.kind === "screenshot") return `screenshot #${pr?.number ?? "?"}`;
+  if (a.kind !== "pr_fix") return "Agent";
   return `pr-fix #${pr?.number ?? "?"}`;
 }
 

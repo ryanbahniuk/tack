@@ -15,7 +15,7 @@ export function startPersonaReview(config: TackConfig, sessionId: string, { agen
     if (!target || target.session_id !== sessionId) throw new Error("Reviewed agent is not in this session.");
     // Manual workspaces are refused too: they have no captured diff until open_pr, and
     // the human's in-progress edits keep moving under a reviewer.
-    if (target.kind) throw new Error("Only normal worker agents can be reviewed; review, PR-fix and manual-workspace rows cannot.");
+    if (target.kind) throw new Error("Only normal worker agents can be reviewed; review, PR-fix, screenshot and manual-workspace rows cannot.");
     if (target.status !== "done") throw new Error("Reviewed agent must be done; use wait_for_agents first.");
     if (!readArtifact(target.diff_ref).trim()) throw new Error("Reviewed agent has no diff to review.");
     if (!target.branch || !target.diff_base) throw new Error("Reviewed agent has no local branch/baseline.");

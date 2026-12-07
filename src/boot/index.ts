@@ -17,6 +17,11 @@ function teardown(row: BootLink): void {
   const plan = JSON.parse(readArtifact(row.plan_path)) as BootPlan;
   runSteps(plan, plan.down, row.log_path ?? bootLogPath(row.session_id, row.project_name));
 }
+/** Worktrees that make a project bootable without naming an agent. PR-fix and
+ * screenshot agents only ever boot by explicit agent id. */
+function autoBootable(a: ReturnType<typeof listAgents>[number]): boolean {
+  return a.kind !== "pr_fix" && a.kind !== "screenshot" && !!a.worktree_path && existsSync(a.worktree_path);
+}
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 export function bootSession(config: TackConfig, sessionId: string, opts: { projects?: string[]; agents?: Record<string, string>; steal?: boolean; onProgress?: (message: string) => void } = {}): BootOutcome[] {
   const agents = listAgents(sessionId);
@@ -24,7 +29,7 @@ export function bootSession(config: TackConfig, sessionId: string, opts: { proje
   const outcomes: BootOutcome[] = [];
   for (const name of requested ?? []) if (!config.projects.some(p => p.name === name)) outcomes.push({ project: name, status: "failed", error: `Unknown project ${name}.` });
   for (const project of config.projects) {
-    if (requested ? !requested.has(project.name) : !agents.some(a => a.project_name === project.name && a.kind !== "pr_fix" && a.worktree_path && existsSync(a.worktree_path))) continue;
+    if (requested ? !requested.has(project.name) : !agents.some(a => a.project_name === project.name && autoBootable(a))) continue;
     if (!project.boot && !requested) { outcomes.push({ project: project.name, status: "skipped" }); continue; }
     opts.onProgress?.(`Booting ${project.name}...`);
     let row: BootLink | undefined;
@@ -84,8 +89,8 @@ export function bootSession(config: TackConfig, sessionId: string, opts: { proje
   }
   return outcomes;
 }
-export function unbootSession(_config: TackConfig | null, sessionId: string, opts: { projects?: string[] } = {}): BootOutcome[] {
-  return listBootLinks(sessionId).filter(r => !opts.projects?.length || opts.projects.includes(r.project_name)).map(row => {
+export function unbootSession(_config: TackConfig | null, sessionId: string, opts: { projects?: string[]; agentId?: string } = {}): BootOutcome[] {
+  return listBootLinks(sessionId).filter(r => (!opts.projects?.length || opts.projects.includes(r.project_name)) && (!opts.agentId || r.agent_id === opts.agentId)).map(row => {
     try { teardown(row); return { project: row.project_name, status: "booted" as const }; }
     catch (error) { return { project: row.project_name, status: "failed" as const, error: message(error) }; }
     finally { deleteOwnedBootLink(row); }
@@ -109,7 +114,7 @@ export function sessionServersFromRows(config: TackConfig | null, sessionId: str
       worktreePath: row.worktree_path, pid: row.pid, lock: row.lock, logPath: row.log_path, workers, error: row.error, startedAt: row.started_at };
   });
   for (const project of config?.projects ?? []) {
-    if (!project.boot || rows.some(r => r.project_name === project.name) || !agents.some(a => a.project_name === project.name && a.kind !== "pr_fix" && a.worktree_path && existsSync(a.worktree_path))) continue;
+    if (!project.boot || rows.some(r => r.project_name === project.name) || !agents.some(a => a.project_name === project.name && autoBootable(a))) continue;
     servers.push({ project: project.name, state: "stopped", healthy: null, url: null, frontend: !!project.frontend, agentId: null, worktreePath: null, pid: null, lock: null, logPath: null, workers: [], error: null, startedAt: null });
   }
   return servers.sort((a, b) => a.project.localeCompare(b.project));

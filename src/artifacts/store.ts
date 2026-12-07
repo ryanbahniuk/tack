@@ -153,3 +153,17 @@ export function writeConnectorRunArtifact(sessionId: string, runId: string, kind
 export function writeSessionPlan(sessionId: string, body: string): string {
   return write(join(ARTIFACTS_DIR, sessionId, "plan.md"), body);
 }
+
+/** Where a screenshot agent's `browser_screenshot` writes PNGs; `attach_screenshot`
+ * only accepts files under it. */
+export function agentScreenshotsDir(sessionId: string, agentId: string): string {
+  return join(ARTIFACTS_DIR, sessionId, agentId, "screenshots");
+}
+/** The attached-screenshot manifest (`attach_screenshot`) and the post-run publish
+ * outcome, both JSON beside the agent's other artifacts. */
+export function screenshotArtifactPath(sessionId: string, agentId: string, kind: "manifest" | "publish"): string {
+  return join(ARTIFACTS_DIR, sessionId, agentId, `screenshots.${kind}.json`);
+}
+export function writeScreenshotArtifact(sessionId: string, agentId: string, kind: "manifest" | "publish", body: string): string {
+  return write(screenshotArtifactPath(sessionId, agentId, kind), body);
+}

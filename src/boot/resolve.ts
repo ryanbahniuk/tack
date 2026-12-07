@@ -1,9 +1,12 @@
 import type { AgentRow } from "../db";
 export function resolveBootTarget(agents: AgentRow[], project: string, agentId: string | undefined, exists: (path: string) => boolean):
   { ok: true; agent: AgentRow; path: string } | { ok: false; reason: "none" | "ambiguous" | "not_found"; message: string; candidates?: AgentRow[] } {
-  const candidates = agents.filter(a => a.project_name === project && a.kind !== "pr_fix" && a.worktree_path && exists(a.worktree_path));
+  const eligible = agents.filter(a => a.project_name === project && a.kind !== "pr_fix" && a.worktree_path && exists(a.worktree_path));
+  // A screenshot agent boots its own PR checkout by explicit id; it never counts
+  // as one of a project's worktrees for automatic selection.
+  const candidates = eligible.filter(a => a.kind !== "screenshot");
   if (agentId) {
-    const agent = candidates.find(a => a.id === agentId);
+    const agent = eligible.find(a => a.id === agentId);
     return agent ? { ok: true, agent, path: agent.worktree_path! } : { ok: false, reason: "not_found", message: `Agent ${agentId} has no eligible worktree for ${project}.` };
   }
   if (!candidates.length) return { ok: false, reason: "none", message: `No worktree exists for ${project}.` };
