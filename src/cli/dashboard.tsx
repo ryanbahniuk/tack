@@ -414,12 +414,13 @@ const TITLE_INDENT = "    ";
  * cursor's expanded block) ever pay for building these. */
 function sessionRowLines(v: View, selected: boolean, frame: number, config: TackConfig | null, width: number, status?: RowStatus) {
   const titleLines = selected ? wrapTitle(v.session.title ?? "", width - TITLE_INDENT.length) : [];
+  const dot = sessionDot(v);
   return flattenSessionLines(
     <Box key={v.session.id} flexDirection="column">
       <Text>
         <Text color={selected ? "cyan" : undefined}>{selected ? "❯ " : "  "}</Text>
         <Text dimColor={v.session.status === "on_hold"}>
-        <Text color={v.needsInput ? "yellow" : v.unread ? "blue" : v.active ? "green" : "gray"}>{v.needsInput || v.unread || v.active ? "●" : "○"} </Text>
+        <Text color={dot.color}>{dot.glyph} </Text>
         <Text bold>{v.session.id}</Text>
         <Text dimColor> {v.session.status === "on_hold" ? "on hold" : v.session.status}</Text>
         {v.costReported ? <Text color="green"> {usd(v.cost)}</Text> : null}
@@ -2367,6 +2368,15 @@ export function prReviewDisplay(status: PrReviewStatus | null): PrBadgeDisplay |
   return null;
 }
 
+export function allPrsMerged(prs: readonly SessionPrRow[]): boolean {
+  return prs.length > 0 && prs.every((pr) => pr.state === "merged");
+}
+
+export function sessionDot(v: Pick<View, "needsInput" | "unread" | "active" | "prs">): { glyph: "●" | "○"; color: string } {
+  const color = v.needsInput ? "yellow" : allPrsMerged(v.prs) ? "magenta" : v.unread ? "blue" : v.active ? "green" : "gray";
+  return { glyph: color === "gray" ? "○" : "●", color };
+}
+
 /** Real merge conflicts, per GitHub's mergeability (refreshed by the PR poll) — not
  *  predicted cross-agent file collisions, so the badge clears once the PR's conflicts
  *  are resolved. Only open/draft PRs count: a merged or closed PR's status is moot. */
@@ -2380,7 +2390,7 @@ function prHasConflicts(pr: SessionPrRow): boolean {
 function prRollup(prs: SessionPrRow[]): React.ReactElement {
   const merged = prs.filter((pr) => pr.state === "merged").length;
   const total = prs.length;
-  if (merged === total) return <Text color="magenta">✔ {merged} merged</Text>;
+  if (allPrsMerged(prs)) return <Text color="magenta">✔ {merged} merged</Text>;
   if (merged > 0) return <Text color="yellow">{`${merged}/${total} merged`}</Text>;
   return <Text dimColor>{`${total} PR${total === 1 ? "" : "s"}`}</Text>;
 }
