@@ -64,6 +64,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
             "conflict. Your commits are pushed onto that PR by Tack once you finish.",
           ]
         : []),
+      "",
+      "Never use a browser (Claude in Chrome) to read GitHub PRs, review comments, CI or any other site. The PR feedback you need is in your prompt; if something is missing, say so in your result instead of fetching it.",
     ].join("\n"),
   );
 
@@ -91,7 +93,6 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     [
       "## Coordination",
       "",
-      "Browser tools (Claude in Chrome) are only for screenshot sessions started with `screenshot_pr`; never browse GitHub PRs, review comments, CI, or any other site. PR state and feedback come from `check_prs` and `fix_pr`; ask the human to paste any feedback Tack did not collect or its links.",
       "A `tack` MCP server is available with these tools:",
       "- `read_shared_context` — the cross-agent contract; conform to it.",
       "- `list_agents` — your sibling agents and their status.",
