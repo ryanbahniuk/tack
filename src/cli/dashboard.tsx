@@ -51,6 +51,7 @@ import {
 import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking } from "./liveness";
 import { refreshAllStaleSessions, staleSessionIds } from "../session/refresh";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../session/restart";
+import { stopScreenshot } from "../session/screenshot";
 import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
 import { CONFIG_PATH, collapseHome } from "../paths";
 import { configEditorInvocation, editorInvocation } from "../util/editor";
@@ -330,6 +331,7 @@ type Confirm =
   | { action: "stop"; id: string }
   | { action: "archive" | "delete"; id: string; count: number }
   | { action: "edit"; agentId: string; path: string }
+  | { action: "stopScreenshot"; sessionId: string; agentId: string }
   | { action: "discard"; sessionId: string; agentId: string; label: string; risk: string[] }
   | { action: "unarchive"; id: string; count: number }
   | { action: "restart"; id: string; count: number; planPending: boolean; stale: boolean; midTurn: boolean }
@@ -1165,6 +1167,15 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           if (shellPick) setShellPick(buildShellPick(sessionId, shellPick.cursor));
           refresh();
           return;
+        } else if (confirm.action === "stopScreenshot") {
+          const { sessionId, agentId } = confirm;
+          setConfirm(null);
+          try {
+            const r = stopScreenshot(sessionId, agentId);
+            setRowStatus(sessionId, "ok", "alreadyStopped" in r ? `${agentId} already ${r.status}` : `stopped ${agentId} · ${r.attachedScreenshots} attachment(s) carry over`);
+          } catch (e) { setRowStatus(sessionId, "info", (e as Error).message); }
+          refresh();
+          return;
         } else if (confirm.action === "edit") {
           onLaunch({ kind: "edit", path: confirm.path, agentId: confirm.agentId });
           setConfirm(null);
@@ -1513,6 +1524,11 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         }
         if (input === "a") return setRowStatus(pickerView.session.id, "info", a ? `${a.id} is not a pending or running screenshot session` : "no agent selected");
       }
+      if (input === "x") {
+        const a = agents[Math.min(agentCursor, agents.length - 1)];
+        if (a && screenshotAttachable(a)) return setConfirm({ action: "stopScreenshot", sessionId: a.session_id, agentId: a.id });
+        return setRowStatus(pickerView.session.id, "info", a ? `${a.id} is not a pending or running screenshot session` : "no agent selected");
+      }
       if (key.return || input === "o" || input === "v") {
         const a = agents[Math.min(agentCursor, agents.length - 1)];
         if (!a) return;
@@ -1664,6 +1680,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     ? `Generate a README for ${confirm.id} ${confirm.local ? "and save it locally" : `and publish it to ${confirm.label} (private)`}? (y/N)`
     : confirm.action === "discard"
     ? `Discard ${confirm.label}? ${confirm.risk.length ? `Loses ${confirm.risk.join(", ")}.` : "Nothing uncommitted or unpushed."} Removes its worktree and local branch; remote branches are kept. (y/N)`
+    : confirm.action === "stopScreenshot"
+    ? `Stop screenshot session ${confirm.agentId}? Unpublished attachments carry over to the next one. (y/N)`
     : confirm.action === "edit"
     ? `Agent ${confirm.agentId} is still running. Edit its worktree anyway? (y/N)`
     : confirm.action === "unboot"
@@ -2045,7 +2063,7 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
-        <Text dimColor>j/k move · enter/v view output · a attach screenshot session · e edit worktree · n workspace shell · esc/q back</Text>
+        <Text dimColor>j/k move · enter/v view output · a attach screenshot session · x stop screenshot session · e edit worktree · n workspace shell · esc/q back</Text>
       </Box>
     </Box>
   );

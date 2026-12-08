@@ -954,6 +954,23 @@ attachment and asks for Chrome and the extension to be connected.
 row is still pending. The CLI `--pr` form starts the session and attaches right away. The
 dashboard agent picker attaches with `a` (or Enter) on a pending or running screenshot row.
 
+**Stop, replace, focus.** `stopScreenshot(session, agent)` (supervisor `stop_screenshot { agentId }`,
+CLI `tack session screenshot <session> --stop <agent>`, dashboard picker `x` with a y/N confirm)
+refuses unknown, foreign-session and non-screenshot agents, and reports `alreadyStopped` for a
+terminal row. Otherwise it returns any clients in the screenshot tmux session to the supervisor
+session first, then `stopAgent`, which does the same before killing the tmux session (so every
+stop path moves the human back instead of dropping their client), records `not_published`,
+unboots and restores displaced servers. It returns `{ agentId, pr, status, returnedClients,
+attachedScreenshots, note }`; attachments carry over to the next `screenshot_pr` for that PR.
+`screenshot_pr { replace: true }` stops the pending or running row only after every other refusal
+(merged PR, no boot, model, offered check) has passed, then starts the new one and adds
+`replaced: <oldAgentId>`; without `replace` the busy refusal names `replace: true` and
+`stop_screenshot`. `focus_screenshot { agentId }` switches the human's supervisor-attached
+clients into a pending or running row (`{ agentId, switchedClients, attach, note }`) and refuses
+ended rows. All three tools are plan-gated. For screenshot rows, `check_agents`,
+`wait_for_agents` and `read_agent_output` add `prNumber`, `activity` (when set) and, while
+pending or running, `attached` (a client is in the tmux session) and `attach`.
+
 The wrapper marks the row running (its pid), waits in tmux until a client attaches, then
 spawns `claude` with `ClaudeRuntime.interactiveCommand` in the worktree:
 

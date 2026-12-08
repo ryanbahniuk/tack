@@ -9,7 +9,7 @@ import { ConfigSchema } from "../src/config/schema";
 import { CHROME_PATH_DEPRECATION, loadConfig } from "../src/config/load";
 import {
   createAgent, createSession, deleteSession, getAgent, getDb, getSessionPr, listSessionDocuments, listSessionPrs,
-  setAgentStatus, setAgentWorktree, upsertSessionPr, type AgentRow,
+  setAgentActivity, setAgentStatus, setAgentWorktree, upsertSessionPr, type AgentRow,
 } from "../src/db";
 import * as store from "../src/artifacts/store";
 import { agentScreenshotsDir, readArtifact } from "../src/artifacts/store";
@@ -27,7 +27,11 @@ import * as bootModule from "../src/boot";
 import * as detached from "../src/agent/detached";
 import { stopAgent } from "../src/session/lifecycle";
 import { resolveBootTarget } from "../src/boot/resolve";
-import { startScreenshot } from "../src/session/screenshot";
+import { startScreenshot, stopScreenshot } from "../src/session/screenshot";
+import * as shotSession from "../src/screenshot/session";
+import { screenshotLiveState } from "../src/screenshot/session";
+import { createSupervisorServer } from "../src/mcp/supervisor-server";
+import { approveSessionPlan } from "../src/db";
 import { tmuxSessionClients, tmuxSwitchClient } from "../src/session/tmux";
 import { prepareContinuation } from "../src/agent/continue";
 import { runAgent } from "../src/agent/execute";
@@ -650,6 +654,111 @@ describe("startScreenshot", () => {
   test("the headless runner refuses screenshot rows", async () => {
     const { agent } = fixture();
     await expect(runAgent(agent.id, config()).next()).rejects.toThrow("attended screenshot session");
+  });
+});
+
+describe("stopping screenshot sessions", () => {
+  const ok = () => ({ ok: true as const });
+  const worktree = (() => ({ repo: "/repo/web", path: "/wt/shot", branch: "tack/shot", base: "abc" })) as any;
+  const attachOne = (sessionId: string, agentId: string) => {
+    const dir = scratch();
+    writeFileSync(join(dir, "a.png"), PNG);
+    attachScreenshot({ sessionId, agentId, path: join(dir, "a.png"), caption: "Home" });
+  };
+
+  test("stopScreenshot refuses unknown, foreign-session and non-screenshot agents", () => {
+    const { session } = fixture();
+    const other = fixture();
+    const worker = fixture({ kind: "review" });
+    expect(() => stopScreenshot(session.id, "agt_nope")).toThrow("Unknown agent");
+    expect(() => stopScreenshot(session.id, other.agent.id)).toThrow("different session");
+    expect(() => stopScreenshot(worker.session.id, worker.agent.id)).toThrow("not a screenshot session");
+  });
+
+  test("stopScreenshot on a terminal row is a no-op that reports alreadyStopped", () => {
+    const { session, agent } = fixture();
+    setAgentStatus(agent.id, "done");
+    const calls: string[] = [];
+    const result = stopScreenshot(session.id, agent.id, { returnClients: () => { calls.push("return"); return 0; }, stop: () => { calls.push("stop"); } });
+    expect(result).toEqual({ agentId: agent.id, status: "done", alreadyStopped: true });
+    expect(calls).toEqual([]);
+  });
+
+  test("stopScreenshot returns clients before stopping and marks the row stopped as not_published", () => {
+    const { session, agent } = fixture();
+    attachOne(session.id, agent.id);
+    const calls: string[] = [];
+    const result = stopScreenshot(session.id, agent.id, { returnClients: () => { calls.push("return"); return 2; }, stop: (id) => { calls.push("stop"); stopAgent(id); } });
+    expect(calls).toEqual(["return", "stop"]);
+    expect(result).toMatchObject({ agentId: agent.id, pr: 12, status: "stopped", returnedClients: 2, attachedScreenshots: 1 });
+    expect(result.note).toContain("carries them over");
+    expect(getAgent(agent.id)!.status).toBe("stopped");
+    expect(readScreenshotPublish(session.id, agent.id)?.status).toBe("not_published");
+  });
+
+  test("stopAgent returns clients to the supervisor before killing the screenshot tmux", () => {
+    const { agent } = fixture();
+    const calls: string[] = [];
+    const ret = spyOn(shotSession, "returnClientsToSupervisor").mockImplementation(() => { calls.push("return"); return 1; });
+    const kill = spyOn(shotSession, "killScreenshotTmux").mockImplementation(() => { calls.push("kill"); });
+    try { stopAgent(agent.id); } finally { ret.mockRestore(); kill.mockRestore(); }
+    expect(calls).toEqual(["return", "kill"]);
+  });
+
+  test("startScreenshot with replace stops the busy row and carries its attachments over", () => {
+    const { session, agent } = fixture();
+    attachOne(session.id, agent.id);
+    const result = startScreenshot(config(), session.id, { pr: 12, prompt: "x", replace: true }, { checkModel: ok, worktree, launch: () => true, stop: (s, a) => stopScreenshot(s, a, { returnClients: () => 0 }) });
+    expect(result.replaced).toBe(agent.id);
+    expect(result.carriedOver).toBe(1);
+    expect(getAgent(agent.id)!.status).toBe("stopped");
+    expect(getAgent(result.agentId)!.status).toBe("pending");
+  });
+
+  test("a refused replace leaves the old row pending", () => {
+    const { session, agent } = fixture();
+    const stop = () => { throw new Error("must not stop"); };
+    expect(() => startScreenshot(config(false), session.id, { pr: 12, prompt: "x", replace: true }, { checkModel: ok, worktree, launch: () => true, stop: stop as any })).toThrow("no boot configuration");
+    expect(() => startScreenshot(config(true, { models: [CLAUDE, CODEX] }), session.id, { pr: 12, prompt: "x", replace: true, model: "gpt" }, { checkModel: ok, worktree, launch: () => true, stop: stop as any })).toThrow();
+    expect(() => startScreenshot(config(), session.id, { pr: 12, prompt: "x", replace: true }, { checkModel: () => ({ ok: false, message: "nope" }), worktree, launch: () => true, stop: stop as any })).toThrow("Refusing to screenshot");
+    expect(getAgent(agent.id)!.status).toBe("pending");
+  });
+
+  test("without replace the busy refusal names replace and stop_screenshot", () => {
+    const { session } = fixture();
+    expect(() => startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: ok, worktree, launch: () => true })).toThrow(/replace: true.*stop_screenshot/);
+  });
+
+  test("screenshot rows expose prNumber, activity, and attached/attach only while live", () => {
+    const { session, agent, pr } = fixture();
+    setAgentActivity(agent.id, "waiting for the human to attach");
+    const live = screenshotLiveState(session.id, getAgent(agent.id)!, { attached: () => true });
+    expect(live).toEqual({ prNumber: 12, activity: "waiting for the human to attach", attached: true, attach: `tack session screenshot ${session.id} --attach ${agent.id}` });
+    setAgentStatus(agent.id, "stopped");
+    const ended = screenshotLiveState(session.id, getAgent(agent.id)!, { attached: () => true });
+    expect(ended).toEqual({ prNumber: 12, activity: "waiting for the human to attach" });
+    expect(pr.number).toBe(12);
+  });
+
+  async function callSupervisor(sessionId: string, tool: string, args: object) {
+    const server = createSupervisorServer(sessionId, config(), join(tmpdir(), "tack-missing-config.ts"));
+    const [c, s] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await Promise.all([server.connect(s), client.connect(c)]);
+    try { return await client.callTool({ name: tool, arguments: args }) as { isError?: boolean; content: { text: string }[] }; }
+    finally { await client.close(); }
+  }
+
+  test("focus_screenshot refuses ended sessions naming screenshot_pr, and check_agents shows screenshot fields", async () => {
+    const { session, agent } = fixture();
+    approveSessionPlan(session.id);
+    const live = await callSupervisor(session.id, "check_agents", {});
+    expect(live.content[0]!.text).toMatch(/"prNumber":\s*12/);
+    expect(live.content[0]!.text).toContain(`tack session screenshot ${session.id} --attach ${agent.id}`);
+    setAgentStatus(agent.id, "stopped");
+    const refused = await callSupervisor(session.id, "focus_screenshot", { agentId: agent.id });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("screenshot_pr");
   });
 });
 

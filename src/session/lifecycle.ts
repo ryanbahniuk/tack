@@ -2,7 +2,7 @@ import { spawnDisplacedRestore } from "../screenshot/restore-runner";
 import { unbootSession } from "../boot";
 import { unbootForAgent } from "../screenshot/boot";
 import { recordNotPublished } from "../screenshot/publish";
-import { killScreenshotTmux } from "../screenshot/session";
+import { killScreenshotTmux, returnClientsToSupervisor } from "../screenshot/session";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR, sessionDocumentsDir } from "../paths";
@@ -54,6 +54,7 @@ export function stopAgent(agentId: string): void {
   // The wrapper finalizes on SIGTERM too, but it may never have started (no tmux
   // and nobody attached), so release what the session booted here as well.
   if (a.kind === "screenshot") {
+    try { returnClientsToSupervisor(a.session_id, a.id); } catch {}
     killScreenshotTmux(a.id);
     try { recordNotPublished(a.session_id, a.id); } catch {}
     unbootForAgent(a.session_id, a.id);
