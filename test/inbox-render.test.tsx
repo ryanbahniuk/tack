@@ -223,3 +223,11 @@ test("pruning drops answers for prompts that are gone or superseded and keeps th
   expect([...pruned.keys()]).toEqual(["ses_a"]);
   expect(pruneInboxAnswered(pruned, [{ id: "ses_a", awaiting_input_at: "t1" }])).toBe(pruned);
 });
+
+
+test("a screenshot item renders its label, message and attach hint", async () => {
+  const lines = await frame([session("ses_shot", "screenshot", { kind: "screenshot", agentId: "agt_x", prNumber: 12, message: "Screenshot session for PR #12 is waiting for you to attach (agt_x)." })]);
+  expect(lines[0]).toStartWith("› screenshot · 12m · ses_shot");
+  expect(lines.join(" ")).toContain("Screenshot session for PR #12 is waiting for you");
+  expect(lines.at(-1)).toBe("  enter/a attach · space expand");
+});

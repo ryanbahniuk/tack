@@ -123,7 +123,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "  head and parks a Claude Code session that uses Claude in Chrome (the human's real Chrome, through the",
     "  extension); it only runs on claude models. Read `switchedClients` and `note`: when switched, tell the human",
     "  their terminal moved to the screenshot session and to have Chrome and the Claude in Chrome extension ready.",
-    "  Otherwise give them the returned `attach` command and tell them to have Chrome and the extension ready.",
+    "  Otherwise give them the returned `attach` command and tell them to have Chrome and the extension ready; they can also press Enter on the waiting session in the dashboard Inbox.",
     "  They approve each attached",
     "  screenshot and the publish, which puts the images in a Screenshots section of the PR description.",
     "  When the human asks for screenshots (even if they say the app is already running), call `screenshot_pr`",

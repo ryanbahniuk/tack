@@ -392,6 +392,8 @@ chat, use `/review <persona> [focus…]` and `/pr-fix [on|off]`.
 
 ### PR screenshots (Claude in Chrome)
 
+Waiting screenshot sessions appear in the dashboard Inbox; press Enter to attach.
+
 Browser tools are denied in every other Claude session Tack launches.
 
 Screenshots are taken in an **attended** Claude Code session that drives your real
