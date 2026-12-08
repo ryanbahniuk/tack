@@ -2002,6 +2002,7 @@ const configEdit = defineCommand({
     if (currentConfigVersion() !== before) {
       const result = await formatConfigFile();
       if (result.formatted) console.log(pc.dim("Formatted with prettier"));
+      else if (result.error) console.log(pc.dim(`Not formatted: ${result.error.split("\n")[0]}`));
     }
     // Validate right after editing so a typo surfaces now, not mid-run on the next
     // session — the same loud-at-load contract `loadConfig` already enforces.

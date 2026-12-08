@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setRoleInConfig } from "../src/config/edit";
+import { formatConfigSource } from "../src/config/format";
 import { loadConfig, modelForRole, roleModelKeys } from "../src/config/load";
 import type { Roles } from "../src/config/schema";
 
@@ -79,7 +80,9 @@ describe("role config", () => {
   test("edits string to array to string and preserves content outside roles", async () => {
     const path = configFile({ supervisor: ["a"], agent: "a", summary: "c" });
     expect(await setRoleInConfig(path, "agent", ["b", "c"])).toBe("a");
-    expect(readFileSync(path, "utf8")).toBe(prefix + 'roles: {\n    supervisor: "a",\n    agent: ["b", "c"],\n    summary: "c",\n  }' + suffix);
+    expect(readFileSync(path, "utf8")).toBe(
+      (await formatConfigSource(prefix + 'roles: {\n    supervisor: "a",\n    agent: ["b", "c"],\n    summary: "c",\n  }' + suffix)).output,
+    );
     expect((await loadConfig(path)).roles.agent).toEqual(["b", "c"]);
     expect(await setRoleInConfig(path, "agent", "a")).toEqual(["b", "c"]);
     expect((await loadConfig(path)).roles.agent).toEqual(["a"]);

@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { topLevelPropertySource, replaceTopLevelProperty, serializeModels, serializeProjects, serializeRoles, serializeRuntimes, toTsLiteral } from "./edit";
+import { formatConfigSource } from "./format";
 import { loadConfig } from "./load";
 import { ConfigSchema, ModelSchema, ProjectSchema, RolesSchema, RuntimesSchema, type TackConfig } from "./schema";
 
@@ -237,6 +238,7 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
     after = replaceTopLevelProperty(after, key, next[key] === undefined ? null : (indent) => renderTopLevel(key, next[key], indent));
   }
   if (after === before) throw new Error("These changes leave the config unchanged.");
+  after = (await formatConfigSource(after)).output;
 
   const { temp, raw } = await writeValidated(configPath, after);
   rmSync(temp, { force: true });

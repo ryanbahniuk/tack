@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { replaceTopLevelProperty, toTsLiteral } from "../src/config/edit";
+import { addModelsToConfig, addProjectsToConfig, pinRuntimeInConfig, replaceTopLevelProperty, setRoleInConfig, toTsLiteral } from "../src/config/edit";
+import { formatConfigSource } from "../src/config/format";
 import { loadConfig } from "../src/config/load";
 import {
   commitConfigChange,
@@ -44,6 +45,10 @@ export default {
   draftPrs: true, // trailing comment, kept
 };
 `;
+
+const fmt = async (src: string) => (await formatConfigSource(src)).output;
+
+const UNFORMATTED = BASE.replace('roles: { supervisor: "a", agent: "gpt-5.1", summary: "a" }', 'roles: {supervisor:"a",agent:"gpt-5.1",summary:"a"}');
 
 async function apply(path: string, changes: ConfigChange[]) {
   const prepared = await prepareConfigChange(path, changes);
@@ -115,13 +120,13 @@ describe("set / unset", () => {
   test("replaces a present scalar, keeping its trailing comment", async () => {
     const path = configFile(BASE);
     await apply(path, [{ op: "set", path: ["draftPrs"], value: false }]);
-    expect(readFileSync(path, "utf8")).toBe(BASE.replace("draftPrs: true,", "draftPrs: false,"));
+    expect(readFileSync(path, "utf8")).toBe(await fmt(BASE.replace("draftPrs: true,", "draftPrs: false,")));
   });
 
   test("inserts an absent key before the closing brace at top-level indentation", async () => {
     const path = configFile(BASE);
     await apply(path, [{ op: "set", path: ["autoOpenPrs"], value: false }]);
-    expect(readFileSync(path, "utf8")).toBe(BASE.replace("};\n", "  autoOpenPrs: false,\n};\n"));
+    expect(readFileSync(path, "utf8")).toBe(await fmt(BASE.replace("};\n", "  autoOpenPrs: false,\n};\n")));
   });
 
   test("appends a new persona and model; unset removes them again", async () => {
@@ -148,7 +153,7 @@ describe("set / unset", () => {
     const path = configFile(BASE);
     await apply(path, [{ op: "unset", path: ["draftPrs"] }]);
     // The trailing comment stays with the line, so only the property goes.
-    expect(readFileSync(path, "utf8")).toBe(BASE.replace("  draftPrs: true, // trailing comment, kept\n", "  // trailing comment, kept\n"));
+    expect(readFileSync(path, "utf8")).toBe(await fmt(BASE.replace("  draftPrs: true, // trailing comment, kept\n", "  // trailing comment, kept\n")));
     expect((await loadConfig(path)).draftPrs).toBe(true);
   });
 
@@ -156,17 +161,25 @@ describe("set / unset", () => {
     const path = configFile(BASE);
     await expect(prepareConfigChange(path, [{ op: "set", path: ["draftPrs"], value: true }])).rejects.toThrow("unchanged");
   });
+
+  test("a no-op change on an unformatted config is still refused", async () => {
+    const path = configFile(UNFORMATTED);
+    expect(await fmt(UNFORMATTED)).not.toBe(UNFORMATTED);
+    await expect(prepareConfigChange(path, [{ op: "set", path: ["draftPrs"], value: true }])).rejects.toThrow("unchanged");
+    expect(readFileSync(path, "utf8")).toBe(UNFORMATTED);
+  });
 });
 
 describe("text preservation", () => {
   test("comments and untouched blocks survive byte for byte", async () => {
-    const path = configFile(STARTER_CONFIG);
+    const starter = await fmt(STARTER_CONFIG);
+    const path = configFile(starter);
     await apply(path, [{ op: "set", path: ["roles", "agent"], value: ["opus-5", "sonnet-5"] }]);
     const after = readFileSync(path, "utf8");
-    const start = STARTER_CONFIG.indexOf("  roles: {");
-    const end = STARTER_CONFIG.indexOf("}", start) + 1;
-    expect(after.slice(0, start)).toBe(STARTER_CONFIG.slice(0, start));
-    expect(after.slice(after.indexOf("}", start) + 1)).toBe(STARTER_CONFIG.slice(end));
+    const start = starter.indexOf("  roles: {");
+    const end = starter.indexOf("}", start) + 1;
+    expect(after.slice(0, start)).toBe(starter.slice(0, start));
+    expect(after.slice(after.indexOf("}", start) + 1)).toBe(starter.slice(end));
     expect((await loadConfig(path)).roles.agent).toEqual(["opus-5", "sonnet-5"]);
   });
 
@@ -184,6 +197,54 @@ describe("text preservation", () => {
 
   test("unified diff shows hunks with context", () => {
     expect(unifiedDiff("a\nb\nc\n", "a\nB\nc\n")).toBe("--- a/config.ts\n+++ b/config.ts\n@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n ");
+  });
+});
+
+describe("formatted writes", () => {
+  test("prepareConfigChange returns prettier-formatted text and commit writes exactly those bytes", async () => {
+    const path = configFile(UNFORMATTED);
+    const prepared = await prepareConfigChange(path, [{ op: "set", path: ["draftPrs"], value: false }]);
+    expect(prepared.after).toBe(await fmt(prepared.after));
+    expect(prepared.after).not.toContain("{supervisor:");
+    expect(prepared.diff).toContain("+");
+    await commitConfigChange(prepared);
+    expect(readFileSync(path, "utf8")).toBe(prepared.after);
+    expect((await loadConfig(path)).draftPrs).toBe(false);
+  });
+
+  test("addProjectsToConfig spreads a project over 120 chars across lines and the file still loads", async () => {
+    const path = configFile(BASE);
+    const description = "A very long description that pushes the one-line project literal well past the print width of 120.";
+    await addProjectsToConfig(path, [{ name: "long", path: "~/long", description }]);
+    const src = readFileSync(path, "utf8");
+    expect(src).not.toContain(`{ name: "long", path: "~/long", description: "${description}" }`);
+    expect(src).toContain('    {\n      name: "long",\n      path: "~/long",\n');
+    expect(src).toBe(await fmt(src));
+    expect((await loadConfig(path)).projects.find((p) => p.name === "long")!.description).toBe(description);
+  });
+
+  test("setRoleInConfig writes prettier-formatted output", async () => {
+    const path = configFile(UNFORMATTED);
+    await setRoleInConfig(path, "agent", ["a", "gpt-5.1"]);
+    const src = readFileSync(path, "utf8");
+    expect(src).toBe(await fmt(src));
+    expect((await loadConfig(path)).roles.agent).toEqual(["a", "gpt-5.1"]);
+  });
+
+  test("pinRuntimeInConfig writes prettier-formatted output", async () => {
+    const path = configFile(UNFORMATTED);
+    await pinRuntimeInConfig(path, "claude", "2.0.0");
+    const src = readFileSync(path, "utf8");
+    expect(src).toBe(await fmt(src));
+    expect((await loadConfig(path)).runtimes.claude?.version).toBe("2.0.0");
+  });
+
+  test("addModelsToConfig writes prettier-formatted output", async () => {
+    const path = configFile(UNFORMATTED);
+    await addModelsToConfig(path, [{ key: "c", provider: "p", name: "C", version: "1", runtime: "claude", id: "c" }]);
+    const src = readFileSync(path, "utf8");
+    expect(src).toBe(await fmt(src));
+    expect((await loadConfig(path)).models.map((m) => m.key)).toContain("c");
   });
 });
 
