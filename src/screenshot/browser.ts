@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_VIEWPORT, type CdpTransport } from "./chrome";
+import { DEFAULT_VIEWPORT, type CdpCloseInfo, type CdpTransport } from "./chrome";
 
 /** Only the session's own booted apps: http(s) on a loopback host, any port. The
  * browser runs outside the agent's sandbox, so it must not become a way to reach
@@ -17,7 +17,20 @@ export function screenshotSlug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "") || "screenshot";
 }
 
-export interface PageTarget { transport: CdpTransport; sessionId: string; close(): void }
+export interface PageTarget {
+  transport: CdpTransport;
+  sessionId: string;
+  close(): void;
+  describeExit?(): string | null;
+}
+
+export const MAX_CHROME_CRASHES = 3;
+
+class ChromeStoppedError extends Error {}
+
+export function chromeRestartedMessage(reason: string): string {
+  return `Tack's headless Chrome stopped (${reason}) and was restarted; page state was lost, so call browser_navigate again.`;
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MAX_TEXT = 4000;
@@ -67,29 +80,109 @@ const SNAPSHOT_SCRIPT = `(() => {
  */
 export class BrowserSession {
   private page: Promise<PageTarget> | null = null;
+  private live: PageTarget | null = null;
   private viewport = { ...DEFAULT_VIEWPORT };
+  private readonly retired = new WeakSet<PageTarget>();
+  private retiring: Promise<void> | null = null;
+  private readonly crashes: string[] = [];
+  private lostState: string | null = null;
 
-  constructor(private readonly connect: () => Promise<PageTarget>, private readonly screenshotsDir: string) {}
+  constructor(
+    private readonly connect: (viewport: { width: number; height: number }) => Promise<PageTarget>,
+    private readonly screenshotsDir: string,
+    private readonly opts: { logPath?: string; exitGraceMs?: number } = {},
+  ) {}
 
   private async target(): Promise<PageTarget> {
+    while (this.retiring) await this.retiring;
     if (!this.page) {
-      this.page = this.connect().then(async (page) => {
-        await page.transport.send("Page.enable", {}, page.sessionId);
-        await page.transport.send("Runtime.enable", {}, page.sessionId);
-        await page.transport.send("Emulation.setDeviceMetricsOverride", { ...this.viewport, deviceScaleFactor: 1, mobile: false }, page.sessionId);
+      if (this.crashes.length >= MAX_CHROME_CRASHES) throw new Error(this.crashCapMessage());
+      const pending = this.connect({ ...this.viewport }).then(async (page) => {
+        this.live = page;
+        page.transport.onClose?.((info) => { void this.retire(page, info); });
+        try {
+          await page.transport.send("Page.enable", {}, page.sessionId);
+          await page.transport.send("Runtime.enable", {}, page.sessionId);
+          await page.transport.send("Emulation.setDeviceMetricsOverride", { ...this.viewport, deviceScaleFactor: 1, mobile: false }, page.sessionId);
+        } catch (error) {
+          if (page.transport.closed) {
+            await this.retire(page);
+            throw new ChromeStoppedError(chromeRestartedMessage(this.lostState ?? "DevTools connection closed"));
+          }
+          this.retired.add(page);
+          if (this.live === page) this.live = null;
+          page.close();
+          throw error;
+        }
         return page;
       });
-      this.page.catch(() => { this.page = null; });
+      this.page = pending;
+      pending.catch(() => { if (this.page === pending) this.page = null; });
     }
     return this.page;
   }
 
+  private crashCapMessage(): string {
+    const reasons = this.crashes.map((r, i) => `${i + 1}) ${r}`).join("; ");
+    const log = this.opts.logPath ? ` Chrome's log is at ${this.opts.logPath}.` : "";
+    return `Tack's headless Chrome stopped ${this.crashes.length} times in this run, so Tack will not relaunch it again: ${reasons}.${log} Stop and report this error verbatim.`;
+  }
+
+  private async describeCrash(page: PageTarget, info?: CdpCloseInfo): Promise<string> {
+    if (page.describeExit) {
+      const deadline = Date.now() + (this.opts.exitGraceMs ?? 500);
+      for (;;) {
+        const exit = page.describeExit();
+        if (exit) return exit;
+        if (Date.now() >= deadline) break;
+        await sleep(50);
+      }
+    }
+    if (!info) return "DevTools connection closed";
+    return `DevTools socket closed (code ${info.code}${info.reason ? `: ${info.reason}` : ""})`;
+  }
+
+  private retire(page: PageTarget, info?: CdpCloseInfo): Promise<void> {
+    if (this.retired.has(page)) return this.retiring ?? Promise.resolve();
+    this.retired.add(page);
+    if (this.live === page) { this.live = null; this.page = null; }
+    const done = (async () => {
+      const reason = await this.describeCrash(page, info);
+      try { page.close(); } catch { /* already gone */ }
+      this.crashes.push(reason);
+      this.lostState = reason;
+    })();
+    const tracked: Promise<void> = done.finally(() => { if (this.retiring === tracked) this.retiring = null; });
+    this.retiring = tracked;
+    return tracked;
+  }
+
   private async send(method: string, params: Record<string, unknown> = {}): Promise<any> {
     const page = await this.target();
-    return page.transport.send(method, params, page.sessionId);
+    try {
+      return await page.transport.send(method, params, page.sessionId);
+    } catch (error) {
+      if (!page.transport.closed && !this.retired.has(page)) throw error;
+      await this.retire(page);
+      await this.target();
+      throw new ChromeStoppedError(chromeRestartedMessage(this.lostState ?? "DevTools connection closed"));
+    }
+  }
+
+  /** Every action but navigate refuses to run on a page that lost its state to a crash. */
+  private async ensureIntact(): Promise<void> {
+    while (this.retiring) await this.retiring;
+    if (!this.lostState) return;
+    await this.target();
+    throw new ChromeStoppedError(chromeRestartedMessage(this.lostState));
   }
 
   async evaluate<T = unknown>(expression: string): Promise<T> {
+    await this.ensureIntact();
+    return this.eval<T>(expression);
+  }
+
+  private async eval<T = unknown>(expression: string): Promise<T> {
     const r = await this.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) {
       const detail = r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? "evaluation failed";
@@ -101,35 +194,49 @@ export class BrowserSession {
   private async settle(timeoutMs = 15_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      try { if ((await this.evaluate<string>("document.readyState")) === "complete") return; }
-      catch { /* mid-navigation: the context is being replaced */ }
+      try { if ((await this.eval<string>("document.readyState")) === "complete") return; }
+      catch (error) { if (error instanceof ChromeStoppedError) throw error; }
       await sleep(200);
     }
   }
 
   private async guardLocation(): Promise<string> {
-    const href = await this.evaluate<string>("location.href").catch(() => "about:blank");
+    const href = await this.eval<string>("location.href").catch((error) => { if (error instanceof ChromeStoppedError) throw error; return "about:blank"; });
     if (href === "about:blank" || isAllowedBrowserUrl(href)) return href;
     await this.send("Page.navigate", { url: "about:blank" });
     throw new Error(`The page left the local app for ${href}; only localhost, 127.0.0.1 and [::1] are allowed, so the browser was reset to about:blank.`);
   }
 
-  async navigate(url: string): Promise<{ url: string; title: string }> {
+  async navigate(url: string): Promise<{ url: string; title: string; browserRestarted?: true; previousCrash?: string }> {
     if (!isAllowedBrowserUrl(url))
       throw new Error(`Refused ${url}: browser_navigate only opens http(s) URLs on localhost, 127.0.0.1 or [::1] (the booted app's url from boot_app).`);
+    let result: { url: string; title: string };
+    try {
+      result = await this.open(url);
+    } catch (error) {
+      if (!(error instanceof ChromeStoppedError)) throw error;
+      result = await this.open(url);
+    }
+    const previousCrash = this.lostState;
+    this.lostState = null;
+    return previousCrash ? { ...result, browserRestarted: true, previousCrash } : result;
+  }
+
+  private async open(url: string): Promise<{ url: string; title: string }> {
     const r = await this.send("Page.navigate", { url });
     if (r.errorText) throw new Error(`Navigation to ${url} failed: ${r.errorText}. Is the app running? Check boot_app's result and logTail.`);
     await this.settle();
     const href = await this.guardLocation();
-    return { url: href, title: await this.evaluate<string>("document.title") };
+    return { url: href, title: await this.eval<string>("document.title") };
   }
 
   async snapshot(): Promise<{ url: string; title: string; text: string; elements: { selector: string; tag: string; type?: string; label: string }[] }> {
-    return this.evaluate(SNAPSHOT_SCRIPT);
+    await this.ensureIntact();
+    return this.eval(SNAPSHOT_SCRIPT);
   }
 
   private async locate(selector: string): Promise<{ x: number; y: number }> {
-    const box = await this.evaluate<{ x: number; y: number } | null>(`(() => {
+    const box = await this.eval<{ x: number; y: number } | null>(`(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return null;
       el.scrollIntoView({ block: 'center', inline: 'center' });
@@ -141,6 +248,7 @@ export class BrowserSession {
   }
 
   async click(selector: string): Promise<{ url: string }> {
+    await this.ensureIntact();
     const { x, y } = await this.locate(selector);
     await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
     await this.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
@@ -152,7 +260,8 @@ export class BrowserSession {
 
   /** Replaces the field's current value, like filling a form. */
   async type(selector: string, text: string, submit = false): Promise<{ url: string }> {
-    const found = await this.evaluate<boolean>(`(() => {
+    await this.ensureIntact();
+    const found = await this.eval<boolean>(`(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return false;
       el.scrollIntoView({ block: 'center' });
@@ -175,6 +284,7 @@ export class BrowserSession {
 
   async waitFor(input: { selector?: string; text?: string; timeoutMs?: number }): Promise<{ found: true; waitedMs: number }> {
     if (!input.selector && !input.text) throw new Error("Give a selector or text to wait for.");
+    await this.ensureIntact();
     const check = `(() => ${[
       input.selector ? `!!document.querySelector(${JSON.stringify(input.selector)})` : "",
       input.text ? `(document.body ? document.body.innerText : '').includes(${JSON.stringify(input.text)})` : "",
@@ -182,7 +292,7 @@ export class BrowserSession {
     const started = Date.now();
     const timeout = input.timeoutMs ?? 10_000;
     for (;;) {
-      if (await this.evaluate<boolean>(check).catch(() => false)) return { found: true, waitedMs: Date.now() - started };
+      if (await this.eval<boolean>(check).catch((error) => { if (error instanceof ChromeStoppedError) throw error; return false; })) return { found: true, waitedMs: Date.now() - started };
       if (Date.now() - started >= timeout)
         throw new Error(`Timed out after ${timeout}ms waiting for ${[input.selector && `selector ${input.selector}`, input.text && `text ${JSON.stringify(input.text)}`].filter(Boolean).join(" and ")}.`);
       await sleep(250);
@@ -191,14 +301,18 @@ export class BrowserSession {
 
   async setViewport(width: number, height: number): Promise<{ width: number; height: number }> {
     this.viewport = { width, height };
-    if (this.page) await this.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    if (this.live) {
+      try { await this.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }); }
+      catch (error) { if (!(error instanceof ChromeStoppedError)) throw error; }
+    }
     return this.viewport;
   }
 
   async screenshot(input: { name: string; selector?: string; fullPage?: boolean }): Promise<{ path: string; data: string; width: number; height: number; truncated: boolean }> {
+    await this.ensureIntact();
     let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
     if (input.selector) {
-      const box = await this.evaluate<{ x: number; y: number; width: number; height: number } | null>(`(() => {
+      const box = await this.eval<{ x: number; y: number; width: number; height: number } | null>(`(() => {
         const el = document.querySelector(${JSON.stringify(input.selector)});
         if (!el) return null;
         el.scrollIntoView({ block: 'nearest' });
@@ -226,7 +340,8 @@ export class BrowserSession {
   close(): void {
     const page = this.page;
     this.page = null;
-    void page?.then((p) => p.close(), () => {});
+    this.live = null;
+    void page?.then((p) => { this.retired.add(p); p.close(); }, () => {});
   }
 }
 

@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { TackConfig } from "../config/schema";
@@ -5,7 +6,7 @@ import { agentScreenshotsDir } from "../artifacts/store";
 import { MAX_SCREENSHOTS, attachScreenshot } from "./attach";
 import { bootForAgent, type BootDeps } from "./boot";
 import { BrowserSession, attachToPage, type PageTarget } from "./browser";
-import { connectCdp, launchChrome, resolveChromePath } from "./chrome";
+import { DEFAULT_VIEWPORT, connectCdp, describeChromeExit, launchChrome, resolveChromePath } from "./chrome";
 
 export const SCREENSHOT_TOOLS = [
   "boot_app", "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
@@ -15,7 +16,7 @@ export const SCREENSHOT_TOOLS = [
 export interface ScreenshotToolDeps {
   loadConfig: () => Promise<TackConfig>;
   /** Replaces launching Chrome (tests use a fake CDP transport). */
-  connectPage?: (config: TackConfig) => Promise<PageTarget>;
+  connectPage?: (config: TackConfig, opts: { viewport: typeof DEFAULT_VIEWPORT; logPath: string }) => Promise<PageTarget>;
   boot?: BootDeps;
 }
 
@@ -25,12 +26,12 @@ function json(value: unknown) {
 
 /** Launches this agent's Chrome and attaches to its page. The returned `close` is
  * synchronous so the server's exit path can always reap the browser. */
-async function launchPage(config: TackConfig): Promise<PageTarget> {
-  const chrome = await launchChrome(resolveChromePath(config));
+async function launchPage(config: TackConfig, opts: { viewport: typeof DEFAULT_VIEWPORT; logPath: string }): Promise<PageTarget> {
+  const chrome = await launchChrome(resolveChromePath(config), opts);
   try {
     const transport = await connectCdp(chrome.wsUrl);
     const sessionId = await attachToPage(transport);
-    return { transport, sessionId, close: () => { transport.close(); chrome.kill(); } };
+    return { transport, sessionId, close: () => { transport.close(); chrome.kill(); }, describeExit: () => describeChromeExit(chrome) };
   } catch (error) {
     chrome.kill();
     throw error;
@@ -44,23 +45,29 @@ async function launchPage(config: TackConfig): Promise<PageTarget> {
  */
 export function registerScreenshotTools(server: McpServer, sessionId: string, agentId: string, deps: ScreenshotToolDeps): () => void {
   let pageClose: (() => void) | null = null;
-  const browser = new BrowserSession(async () => {
+  const screenshotsDir = agentScreenshotsDir(sessionId, agentId);
+  const logPath = join(dirname(screenshotsDir), "chrome.log");
+  const browser = new BrowserSession(async (viewport) => {
     const config = await deps.loadConfig();
-    const page = await (deps.connectPage ?? launchPage)(config);
+    const page = await (deps.connectPage ?? launchPage)(config, { viewport, logPath });
     pageClose = page.close;
     return page;
-  }, agentScreenshotsDir(sessionId, agentId));
+  }, screenshotsDir, { logPath });
 
   server.registerTool("boot_app", {
     description:
       "Boot the PR's app (and optionally other session projects it needs) through Tack, then wait up to ~3 minutes " +
       "for each status probe. Tack takes over servers running in other sessions and restarts them there afterwards. Returns per project { status: ready | started | unhealthy | failed | locked | skipped, url, error?, logTail? }. " +
-      "Open the returned url with browser_navigate. On failure, stop and report the error and logTail verbatim.",
+      "Open the returned url with browser_navigate. On failure, stop and report the error and logTail verbatim. " +
+      "It does not restart the browser; Tack relaunches Chrome itself.",
     inputSchema: { projects: z.array(z.string()).optional().describe("Other session projects to boot from their existing session worktree, e.g. an API the frontend calls") },
   }, async ({ projects }) => json(await bootForAgent(await deps.loadConfig(), sessionId, agentId, projects ?? [], deps.boot)));
 
   server.registerTool("browser_navigate", {
-    description: "Open a URL in Tack's headless Chrome. Only http(s) on localhost, 127.0.0.1 or [::1] is allowed.",
+    description:
+      "Open a URL in Tack's headless Chrome. Only http(s) on localhost, 127.0.0.1 or [::1] is allowed. " +
+      "If Chrome stopped, Tack relaunches it and retries once; the result then has browserRestarted: true and previousCrash. " +
+      "boot_app never restarts the browser. If the browser keeps failing, stop and report the error verbatim, including the chrome.log path.",
     inputSchema: { url: z.string() },
   }, async ({ url }) => json(await browser.navigate(url)));
 
