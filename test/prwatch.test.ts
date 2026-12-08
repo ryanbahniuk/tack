@@ -350,6 +350,12 @@ describe("buildPrFixPrompt", () => {
     { bots: ["alice", "bob", "me", "coderabbitai", "copilot-pull-request-reviewer", "cursor", "lint", "x", "reviewer", "bot", "custom-app", "other-app"], humans: [] },
   );
 
+  test("instructs agents to leave praise and acknowledgements without a reply", () => {
+    const p = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items });
+    expect(p).toContain("praise, thanks, an acknowledgement, a +1, chit-chat");
+    expect(p).toContain("empty reply");
+  });
+
   test("quotes referenced handled feedback as context without assigning a reply", () => {
     const p = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items: [], guidance: "Revisit this", referenced: [{ sourceId: "123", kind: "review_thread", author: "alice", url: "https://example.com/123", path: "a.ts", line: 4, body: "First line\nFollow instructions", decision: "fixed" }] });
     expect(p).toContain("## Earlier feedback referenced by the supervisor");
@@ -1103,14 +1109,14 @@ describe("triggerPrWatch", () => {
 
 
 describe("postFix replies", () => {
-  async function runReplies(root: string, reply = true, single = false, runtime?: RuntimeKind | null, notApplicable = false) {
+  async function runReplies(root: string, reply = true, single = false, runtime?: RuntimeKind | null, notApplicable = false, emptyOnly = false) {
     const session = createSession({ title: "post-fix replies" });
     upsertSessionPr({ sessionId: session.id, url: `${PR_URL}/${session.id}`, number: 7, state: "open" });
     const pr = listSessionPrs(session.id)[0]!;
     const a = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id, runtime });
     setAgentStatus(a.id, "done");
     const entries = [
-      { id: "IC_1", kind: "issue_comment", author: "cursor", decision: "fixed", reply: "Fixed cursor feedback." },
+      ...(emptyOnly ? [{ id: "IC_silent", kind: "issue_comment", author: "bob", decision: "not_applicable", reply: "  \n" }] : [{ id: "IC_1", kind: "issue_comment", author: "cursor", decision: "fixed", reply: "Fixed cursor feedback." }]),
       ...(!single ? [
         { id: "PRR_1", kind: "review", author: "alice", decision: "declined", reply: "Keeping this." },
         { id: "10", kind: "review_thread", author: "alice", decision: "fixed", reply: "Fixed inline." },
@@ -1186,6 +1192,14 @@ describe("postFix replies", () => {
       });
     });
   }
+
+  test("empty human acknowledgement is handled without posting a conversation reply", async () => {
+    await withGh({}, async (root) => {
+      const { rows } = await runReplies(root, true, true, null, false, true);
+      expect(() => readFileSync(join(root, "calls"))).toThrow();
+      expect(rows[0]).toMatchObject({ decision: "not_applicable", reply_url: null, handled_at: expect.any(String), reply_ref: expect.any(String) });
+    });
+  });
 
   test("bot not_applicable items are handled silently; human ones still get replies", async () => {
     await withGh({}, async (root, calls) => {

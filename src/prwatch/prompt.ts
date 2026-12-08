@@ -92,6 +92,7 @@ export function buildPrFixPrompt(input: {
       "- If it isn't actionable (informational, a bot summary, already addressed, out of scope): change no code. " +
         "Decision `not_applicable`.",
     );
+    out.push("- If a comment needs no response at all (praise, thanks, an acknowledgement, a +1, chit-chat): change no code, report `not_applicable` with an empty reply, and Tack will not post anything.");
     for (const [i, item] of reviewItems.entries()) {
       out.push("");
       const where = item.path ? ` · ${item.path}${item.line !== undefined ? `:${item.line}` : ""}` : "";
@@ -167,6 +168,7 @@ export function buildPrFixPrompt(input: {
     out.push(
       "- Before finishing, call `report_pr_feedback` ONCE with an entry for EVERY review and CI check item above, and every dependency item: its `sourceId`, " +
         "your `decision`, and a short `reply` (1-3 plain sentences explaining what you did, or why not). " +
+        "A reply may be empty only for a `not_applicable` comment that needs no response; CI check and dependency items still need a reply. " +
         "Items you don't report are treated as declined with no reply.",
     );
   }

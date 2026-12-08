@@ -109,7 +109,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
             "- `report_pr_feedback` — record your decision (`fixed` | `declined` |",
             "  `not_applicable`) and a short plain reply (1-3 sentences) for EVERY review or CI check item",
             "  in your task, by its `sourceId`. Call it once, before you finish. Tack posts",
-            "  each reply on GitHub for you; items you don't report are treated as declined.",
+            "  each reply on GitHub for you; use an empty reply only for `not_applicable` comments needing no response (praise, thanks, acknowledgements, +1, chit-chat).",
+            "  Items you don't report are treated as declined.",
           ]
         : []),
     ].join("\n"),

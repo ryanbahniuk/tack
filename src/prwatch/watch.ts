@@ -1094,8 +1094,7 @@ export async function postFix(
       markPrFeedbackHandled(f.id);
       continue;
     }
-    // Empty declined replies have nothing to publish on the agent's behalf.
-    if (f.decision === "declined" && !readArtifact(f.reply_ref).trim()) {
+    if (!readArtifact(f.reply_ref).trim()) {
       markPrFeedbackHandled(f.id);
       continue;
     }

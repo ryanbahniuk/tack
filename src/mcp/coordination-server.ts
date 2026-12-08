@@ -156,7 +156,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
           "Report your decision and reply for each PR review, CI check or dependency release item you were asked to handle, by its sourceId. " +
           "Call once before finishing, covering EVERY item. decision: 'fixed' (you changed code and committed), " +
           "'declined' (relevant but not justified / you disagree), or 'not_applicable' (not actionable, e.g. " +
-          "informational, bot noise, or CI failures unrelated to the PR). reply: 1-3 plain sentences saying what you did or why not. Tack posts the " +
+          "informational, bot noise, or CI failures unrelated to the PR). For praise, thanks, an acknowledgement, a +1, or chit-chat that needs no response, report not_applicable with an empty reply; Tack posts nothing. Otherwise reply in 1-3 plain sentences saying what you did or why not. Tack posts the " +
           "replies on GitHub after pushing your commits — do not push or call gh yourself.",
         inputSchema: {
           items: z
@@ -164,7 +164,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
               z.object({
                 sourceId: z.string().describe("The item's sourceId from your task"),
                 decision: z.enum(["fixed", "declined", "not_applicable"]),
-                reply: z.string().min(1).describe("1-3 sentences: what you did, or why not"),
+                reply: z.string().describe("1-3 sentences: what you did or why not; empty only for a not_applicable comment needing no response"),
               }),
             )
             .min(1),
@@ -181,6 +181,10 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
           throw new Error(
             `Unknown sourceId(s): ${unknown.join(", ")}. Valid ids for your task: ${[...byId.keys()].join(", ") || "(none)"}`,
           );
+        }
+        const emptyReplies = items.filter((i) => i.decision !== "not_applicable" && !i.reply.trim()).map((i) => i.sourceId);
+        if (emptyReplies.length > 0) {
+          throw new Error(`A non-empty reply is required for fixed or declined items: ${emptyReplies.join(", ")}`);
         }
         for (const item of items) {
           const row = byId.get(item.sourceId)!;
