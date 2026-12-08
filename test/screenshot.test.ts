@@ -14,8 +14,8 @@ import * as store from "../src/artifacts/store";
 import { agentScreenshotsDir, readArtifact } from "../src/artifacts/store";
 import { createCoordinationServer } from "../src/mcp/coordination-server";
 import { SCREENSHOT_TOOLS } from "../src/screenshot/tools";
-import { BrowserSession, isAllowedBrowserUrl, screenshotSlug } from "../src/screenshot/browser";
-import { chromeArgs, parseDevToolsActivePort, resolveChromePath, type CdpTransport } from "../src/screenshot/chrome";
+import { BrowserSession, MAX_CHROME_CRASHES, isAllowedBrowserUrl, screenshotSlug, type PageTarget } from "../src/screenshot/browser";
+import { chromeArgs, describeChromeExit, parseDevToolsActivePort, readLogTail, resolveChromePath, type CdpCloseInfo, type CdpTransport } from "../src/screenshot/chrome";
 import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, screenshotOutput } from "../src/screenshot/attach";
 import { ensureScreenshotBranch, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
 import * as screenshotBoot from "../src/screenshot/boot";
@@ -84,8 +84,32 @@ describe("Chrome path resolution", () => {
     expect(() => resolveChromePath({}, { platform: "linux", which: () => null })).toThrow(/No Chrome or Chromium found.*browser\.chromePath/);
     expect(() => resolveChromePath({}, { platform: "win32" })).toThrow("No Chrome or Chromium found");
   });
+  test("launch flags keep Chrome off the keychain, updater and background services, with about:blank last", () => {
+    const args = chromeArgs("/tmp/p");
+    for (const flag of [
+      "--use-mock-keychain", "--password-store=basic", "--disable-background-networking", "--disable-component-update",
+      "--disable-default-apps", "--disable-extensions", "--disable-sync", "--disable-breakpad", "--disable-crash-reporter",
+      "--disable-hang-monitor", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding", "--disable-dev-shm-usage", "--metrics-recording-only", "--no-service-autorun",
+      "--disable-features=Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider",
+    ]) expect(args).toContain(flag);
+    expect(args.at(-1)).toBe("about:blank");
+  });
+  test("a crash reason names Chrome's exit and its last log lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tack-chrome-log-"));
+    try {
+      const log = join(dir, "chrome.log");
+      writeFileSync(log, "starting\n\nGPU process isn't usable\nFATAL: out of memory\n");
+      expect(readLogTail(log, 2)).toBe("GPU process isn't usable\nFATAL: out of memory");
+      expect(readLogTail(join(dir, "missing.log"))).toBe("");
+      expect(describeChromeExit({ exitInfo: () => ({ code: null, signal: "SIGTRAP" }), logTail: (n) => readLogTail(log, n) }))
+        .toBe("Chrome exited with signal SIGTRAP; last log lines: starting | GPU process isn't usable | FATAL: out of memory");
+      expect(describeChromeExit({ exitInfo: () => ({ code: 21, signal: null }), logTail: () => "" })).toBe("Chrome exited with code 21");
+      expect(describeChromeExit({ exitInfo: () => null, logTail: () => "x" })).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   test("launch flags and DevToolsActivePort parsing", () => {
-    expect(chromeArgs("/tmp/p")).toEqual(["--headless=new", "--remote-debugging-port=0", "--user-data-dir=/tmp/p", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800", "about:blank"]);
+    expect(chromeArgs("/tmp/p").slice(0, 6)).toEqual(["--headless=new", "--remote-debugging-port=0", "--user-data-dir=/tmp/p", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800"]);
     expect(parseDevToolsActivePort("9222\n/devtools/browser/abc\n")).toBe("ws://127.0.0.1:9222/devtools/browser/abc");
     expect(parseDevToolsActivePort("")).toBeNull();
   });
@@ -94,8 +118,12 @@ describe("Chrome path resolution", () => {
 /** A fake page: answers the handful of CDP methods the tools use and records calls. */
 function fakePage(state: { href: string; title?: string }) {
   const calls: { method: string; params: any; sessionId?: string }[] = [];
-  const transport: CdpTransport = {
+  const listeners: ((info: CdpCloseInfo) => void)[] = [];
+  const transport: CdpTransport & { closed: boolean } = {
+    closed: false,
+    onClose(cb) { listeners.push(cb); },
     async send(method, params = {}, sessionId) {
+      if (transport.closed) throw new Error("Chrome DevTools connection is closed");
       calls.push({ method, params, sessionId });
       if (method === "Page.navigate") { state.href = params.url; return {}; }
       if (method === "Page.captureScreenshot") return { data: Buffer.from(PNG).toString("base64") };
@@ -111,8 +139,29 @@ function fakePage(state: { href: string; title?: string }) {
     },
     close() {},
   };
-  return { calls, page: { transport, sessionId: "S1", close() {} } };
+  const drop = (info: CdpCloseInfo = { code: 1006, reason: "" }) => {
+    transport.closed = true;
+    for (const cb of listeners.splice(0)) cb(info);
+  };
+  let closedByTack = 0;
+  const page: PageTarget = { transport, sessionId: "S1", close() { closedByTack++; } };
+  return { calls, page, drop, transport, closedByTack: () => closedByTack };
 }
+
+/** A connect that hands out a fresh fake Chrome per launch, like the real relaunch. */
+function fakeLaunches(describeExit?: () => string | null) {
+  const launches: ReturnType<typeof fakePage>[] = [];
+  const viewports: { width: number; height: number }[] = [];
+  const connect = async (viewport: { width: number; height: number }) => {
+    viewports.push(viewport);
+    const launch = fakePage({ href: "about:blank" });
+    if (describeExit) launch.page.describeExit = describeExit;
+    launches.push(launch);
+    return launch.page;
+  };
+  return { launches, viewports, connect };
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("BrowserSession over a fake CDP transport", () => {
   test("refuses non-local URLs without touching the browser", async () => {
@@ -145,6 +194,96 @@ describe("BrowserSession over a fake CDP transport", () => {
       expect(calls.at(-1)).toMatchObject({ method: "Page.captureScreenshot", params: { format: "png", clip: { x: 10, y: 20, width: 100, height: 50, scale: 1 } } });
       await expect(browser.screenshot({ name: "x", selector: "#missing" })).rejects.toThrow("No element matches #missing");
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("BrowserSession when Chrome stops", () => {
+  test("navigate after the socket drops relaunches Chrome with the current viewport and reports the restart", async () => {
+    const { launches, viewports, connect } = fakeLaunches();
+    const browser = new BrowserSession(connect, "/unused", { logPath: "/arts/chrome.log" });
+    await browser.setViewport(900, 700);
+    expect(await browser.navigate("http://localhost:3000/")).toEqual({ url: "http://localhost:3000/", title: "App" });
+    launches[0]!.drop();
+    await tick();
+    expect(launches[0]!.closedByTack()).toBe(1);
+    expect(await browser.navigate("http://localhost:3000/a")).toEqual({
+      url: "http://localhost:3000/a", title: "App", browserRestarted: true, previousCrash: "DevTools socket closed (code 1006)",
+    });
+    expect(launches).toHaveLength(2);
+    expect(viewports[1]).toEqual({ width: 900, height: 700 });
+    expect(launches[1]!.calls.find((c) => c.method === "Emulation.setDeviceMetricsOverride")?.params).toMatchObject({ width: 900, height: 700 });
+    expect(await browser.navigate("http://localhost:3000/b")).toEqual({ url: "http://localhost:3000/b", title: "App" });
+  });
+
+  test("navigate retries once when its own send finds the connection closed", async () => {
+    const { launches, connect } = fakeLaunches();
+    const browser = new BrowserSession(connect, "/unused");
+    await browser.navigate("http://localhost:3000/");
+    launches[0]!.transport.closed = true;
+    const result = await browser.navigate("http://localhost:3000/again");
+    expect(result).toMatchObject({ url: "http://localhost:3000/again", browserRestarted: true });
+    expect(launches).toHaveLength(2);
+  });
+
+  test("other actions after a crash fail with the restart error, never the bare closed-connection error", async () => {
+    const { launches, connect } = fakeLaunches();
+    const browser = new BrowserSession(connect, "/unused");
+    await browser.navigate("http://localhost:3000/");
+    launches[0]!.drop({ code: 1006, reason: "abnormal" });
+    const restarted = "Tack's headless Chrome stopped (DevTools socket closed (code 1006: abnormal)) and was restarted; page state was lost, so call browser_navigate again.";
+    await expect(browser.snapshot()).rejects.toThrow(restarted);
+    await expect(browser.click("#go")).rejects.toThrow(restarted);
+    await expect(browser.evaluate("1")).rejects.toThrow(restarted);
+    await expect(browser.screenshot({ name: "x" })).rejects.toThrow(restarted);
+    expect(launches).toHaveLength(2);
+    await browser.navigate("http://localhost:3000/");
+    await expect(browser.snapshot()).resolves.toBeTruthy();
+  });
+
+  test("an action whose send hits a closed connection reports the restart instead of the transport error", async () => {
+    const { launches, connect } = fakeLaunches();
+    const browser = new BrowserSession(connect, "/unused");
+    await browser.navigate("http://localhost:3000/");
+    launches[0]!.transport.closed = true;
+    const error = await browser.click("#go").catch((e: Error) => e);
+    expect(String(error)).toContain("and was restarted; page state was lost, so call browser_navigate again.");
+    expect(String(error)).not.toContain("connection is closed");
+  });
+
+  test("the crash reason uses Chrome's exit and log tail when it exited", async () => {
+    const { launches, connect } = fakeLaunches(() => "Chrome exited with signal SIGTRAP; last log lines: FATAL: boom");
+    const browser = new BrowserSession(connect, "/unused");
+    await browser.navigate("http://localhost:3000/");
+    launches[0]!.drop();
+    expect((await browser.navigate("http://localhost:3000/")).previousCrash).toBe("Chrome exited with signal SIGTRAP; last log lines: FATAL: boom");
+  });
+
+  test(`stops relaunching after ${MAX_CHROME_CRASHES} crashes and points at chrome.log`, async () => {
+    const { launches, connect } = fakeLaunches();
+    const browser = new BrowserSession(connect, "/unused", { logPath: "/arts/ses/agt/chrome.log" });
+    for (let i = 0; i < MAX_CHROME_CRASHES; i++) {
+      await browser.navigate("http://localhost:3000/");
+      launches.at(-1)!.drop({ code: 1006, reason: `crash ${i + 1}` });
+      await tick();
+    }
+    const error = await browser.navigate("http://localhost:3000/").catch((e: Error) => e.message);
+    expect(launches).toHaveLength(MAX_CHROME_CRASHES);
+    expect(error).toContain(`stopped ${MAX_CHROME_CRASHES} times`);
+    expect(error).toContain("1) DevTools socket closed (code 1006: crash 1); 2) DevTools socket closed (code 1006: crash 2); 3) DevTools socket closed (code 1006: crash 3)");
+    expect(error).toContain("/arts/ses/agt/chrome.log");
+    expect(error).toContain("report this error verbatim");
+    await expect(browser.snapshot()).rejects.toThrow("will not relaunch it again");
+  });
+
+  test("closing the session on shutdown is not counted as a crash", async () => {
+    const { launches, connect } = fakeLaunches();
+    const browser = new BrowserSession(connect, "/unused");
+    await browser.navigate("http://localhost:3000/");
+    browser.close();
+    await tick();
+    launches[0]!.drop();
+    await tick();
+    expect(await browser.navigate("http://localhost:3000/")).toEqual({ url: "http://localhost:3000/", title: "App" });
   });
 });
 

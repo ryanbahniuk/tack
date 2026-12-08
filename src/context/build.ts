@@ -99,6 +99,9 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       "- Never enter credentials. Rely on the project's boot environment (e.g. `AUTH_MODE=dev`) for sign-in;",
       "  if the app demands a real login, stop and say so.",
       "- If boot or the browser fails, stop and report the exact error (and log tail) instead of working around it.",
+      "- Tack relaunches its headless Chrome itself if it stops; `boot_app` does not restart the browser. After a",
+      "  restart, page state is lost: call `browser_navigate` again. If the browser keeps failing, stop and report",
+      "  the error verbatim, including the chrome.log path it names.",
     ].join("\n"));
   }
 

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TackConfig } from "../config/schema";
 
 /**
@@ -50,7 +50,11 @@ export function resolveChromePath(
 export interface CdpTransport {
   send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<any>;
   close(): void;
+  readonly closed?: boolean;
+  onClose?(cb: (info: CdpCloseInfo) => void): void;
 }
+
+export interface CdpCloseInfo { code: number; reason: string }
 
 /** A minimal CDP client: request/response correlation by id over one WebSocket.
  * Events are ignored; the tools poll page state instead of subscribing. */
@@ -73,11 +77,18 @@ export async function connectCdp(wsUrl: string, timeoutMs = 10_000): Promise<Cdp
     if (msg.error) waiter.reject(new Error(msg.error.message ?? "DevTools error"));
     else waiter.resolve(msg.result ?? {});
   });
-  ws.addEventListener("close", () => {
+  let closed = false;
+  const listeners: ((info: CdpCloseInfo) => void)[] = [];
+  ws.addEventListener("close", (event) => {
+    closed = true;
     for (const waiter of pending.values()) waiter.reject(new Error("Chrome DevTools connection closed"));
     pending.clear();
+    const info = { code: event.code, reason: event.reason };
+    for (const cb of listeners.splice(0)) { try { cb(info); } catch { /* listener bug must not break close */ } }
   });
   return {
+    get closed() { return closed || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING; },
+    onClose(cb) { listeners.push(cb); },
     send(method, params = {}, sessionId) {
       if (ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Chrome DevTools connection is closed"));
       const id = next++;
@@ -92,10 +103,32 @@ export async function connectCdp(wsUrl: string, timeoutMs = 10_000): Promise<Cdp
 
 export const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
 
+export interface ChromeExitInfo { code: number | null; signal: string | null }
+
 export interface LaunchedChrome {
   wsUrl: string;
   /** Synchronous so it can run from a process `exit` handler. */
   kill(): void;
+  /** How Chrome exited on its own; null while running or after Tack killed it. */
+  exitInfo(): ChromeExitInfo | null;
+  logTail(lines?: number): string;
+}
+
+export function readLogTail(path: string | undefined, lines = 10): string {
+  if (!path) return "";
+  try {
+    return readFileSync(path, "utf8").split("\n").map((l) => l.trimEnd()).filter(Boolean).slice(-lines).join("\n");
+  } catch { return ""; }
+}
+
+/** One line for a crash report: how Chrome exited plus its last log lines, or null
+ * when it is still running (the socket dropped on its own). */
+export function describeChromeExit(chrome: Pick<LaunchedChrome, "exitInfo" | "logTail">, lines = 5): string | null {
+  const exit = chrome.exitInfo();
+  if (!exit) return null;
+  const head = exit.signal ? `Chrome exited with signal ${exit.signal}` : `Chrome exited with code ${exit.code}`;
+  const tail = chrome.logTail(lines).split("\n").map((l) => l.trim()).filter(Boolean).join(" | ");
+  return tail ? `${head}; last log lines: ${tail}` : head;
 }
 
 export function chromeArgs(userDataDir: string, viewport = DEFAULT_VIEWPORT): string[] {
@@ -106,6 +139,23 @@ export function chromeArgs(userDataDir: string, viewport = DEFAULT_VIEWPORT): st
     "--no-first-run",
     "--no-default-browser-check",
     `--window-size=${viewport.width},${viewport.height}`,
+    "--use-mock-keychain",
+    "--password-store=basic",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-extensions",
+    "--disable-sync",
+    "--disable-breakpad",
+    "--disable-crash-reporter",
+    "--disable-hang-monitor",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--disable-dev-shm-usage",
+    "--metrics-recording-only",
+    "--no-service-autorun",
+    "--disable-features=Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider",
     "about:blank",
   ];
 }
@@ -116,29 +166,48 @@ export function parseDevToolsActivePort(body: string): string | null {
   return port && /^\d+$/.test(port) && path?.startsWith("/") ? `ws://127.0.0.1:${port}${path}` : null;
 }
 
-export async function launchChrome(chromePath: string, opts: { viewport?: typeof DEFAULT_VIEWPORT; timeoutMs?: number } = {}): Promise<LaunchedChrome> {
+export async function launchChrome(
+  chromePath: string,
+  opts: { viewport?: typeof DEFAULT_VIEWPORT; timeoutMs?: number; logPath?: string } = {},
+): Promise<LaunchedChrome> {
   // A fresh profile per launch: no cookies, extensions or sign-ins of the human's.
   const userDataDir = mkdtempSync(join(tmpdir(), "tack-chrome-"));
   let child: ChildProcess | null = null;
+  let exit: ChromeExitInfo | null = null;
+  let killed = false;
   const kill = () => {
-    if (child?.pid && child.exitCode === null) { try { process.kill(child.pid, "SIGKILL"); } catch { /* gone */ } }
+    killed = true;
+    if (child?.pid && child.exitCode === null && child.signalCode === null) { try { process.kill(child.pid, "SIGKILL"); } catch { /* gone */ } }
     child = null;
     rmSync(userDataDir, { recursive: true, force: true });
   };
+  const logTail = (lines = 10) => readLogTail(opts.logPath, lines);
   try {
-    child = spawn(chromePath, chromeArgs(userDataDir, opts.viewport), { stdio: "ignore" });
+    let logFd: number | null = null;
+    if (opts.logPath) {
+      mkdirSync(dirname(opts.logPath), { recursive: true });
+      logFd = openSync(opts.logPath, "w");
+    }
+    try {
+      child = spawn(chromePath, chromeArgs(userDataDir, opts.viewport), { stdio: logFd === null ? "ignore" : ["ignore", logFd, logFd] });
+    } finally {
+      if (logFd !== null) closeSync(logFd);
+    }
+    child.once("exit", (code, signal) => { if (!killed) exit = { code, signal }; });
     let spawnError: Error | null = null;
     child.once("error", (error) => { spawnError = error; });
     const deadline = Date.now() + (opts.timeoutMs ?? 20_000);
     const portFile = join(userDataDir, "DevToolsActivePort");
+    const withLog = (message: string) => { const tail = logTail(5); return tail ? `${message} Last log lines:\n${tail}` : message; };
     while (Date.now() < deadline) {
       if (spawnError) throw new Error(`Could not start Chrome at ${chromePath}: ${(spawnError as Error).message}`);
-      if (child.exitCode !== null) throw new Error(`Chrome at ${chromePath} exited with code ${child.exitCode} before DevTools started.`);
+      if (child.exitCode !== null || child.signalCode !== null)
+        throw new Error(withLog(`Chrome at ${chromePath} exited with ${child.signalCode ? `signal ${child.signalCode}` : `code ${child.exitCode}`} before DevTools started.`));
       const wsUrl = existsSync(portFile) ? parseDevToolsActivePort(readFileSync(portFile, "utf8")) : null;
-      if (wsUrl) return { wsUrl, kill };
+      if (wsUrl) return { wsUrl, kill, exitInfo: () => exit, logTail };
       await Bun.sleep(100);
     }
-    throw new Error(`Chrome at ${chromePath} did not open DevTools within ${Math.round((opts.timeoutMs ?? 20_000) / 1000)}s.`);
+    throw new Error(withLog(`Chrome at ${chromePath} did not open DevTools within ${Math.round((opts.timeoutMs ?? 20_000) / 1000)}s.`));
   } catch (error) {
     kill();
     throw error;
