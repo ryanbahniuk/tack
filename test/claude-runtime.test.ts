@@ -122,6 +122,14 @@ describe("ClaudeRuntime.interactiveCommand settings permissions", () => {
       .toContain("__await-plan");
   });
 
+  test("denies Claude in Chrome server-wide in read-only sessions without enableChrome", () => {
+    expect(settingsOf().permissions.deny).toContain("mcp__claude-in-chrome");
+  });
+
+  test("does not deny Claude in Chrome when enableChrome is set", () => {
+    expect(settingsOf({ enableChrome: true }).permissions.deny).not.toContain("mcp__claude-in-chrome");
+  });
+
   test("keeps the --allowedTools flag alongside the settings rule", () => {
     const { args } = new ClaudeRuntime().interactiveCommand({
       readOnly: true,

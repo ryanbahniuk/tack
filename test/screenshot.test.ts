@@ -139,6 +139,12 @@ describe("attended screenshot spec", () => {
     expect(args[args.indexOf("--disallowedTools") + 1]!.split(",")).toContain("Bash");
   });
 
+  test("keeps Claude in Chrome reachable: no mcp__claude-in-chrome deny and still --chrome", () => {
+    const { args } = spec();
+    expect(settings().permissions.deny).not.toContain("mcp__claude-in-chrome");
+    expect(args).toContain("--chrome");
+  });
+
   test("mounts only Tack's tack server, auto-allowing boot_app while attach and finish ask", () => {
     const { args } = spec();
     const mcp = JSON.parse(args[args.indexOf("--mcp-config") + 1]!).mcpServers;
