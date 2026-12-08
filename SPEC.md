@@ -938,6 +938,16 @@ for this kind. `agentSandbox` is not widened.
   `[::1]`, and any action that leaves those hosts resets the page to `about:blank`.
   Screenshots are written to `<artifacts>/<session>/<agent>/screenshots/<slug>.png` and
   returned as an MCP image so the model can check them.
+  Chrome runs with the standard automation flags (mock keychain, basic password store, no
+  background networking, component updates, sync, extensions or crash reporter), and its
+  stdout/stderr go to `<artifacts>/<session>/<agent>/chrome.log`, truncated per launch. When
+  the DevTools socket closes, Tack drops the page, kills that Chrome, records a one-line reason
+  (exit code or signal plus the log tail, else the socket close code) and relaunches lazily
+  with the current viewport. `browser_navigate` retries once and returns
+  `browserRestarted: true, previousCrash`; other actions fail with a "restarted; call
+  browser_navigate again" error until it does. After three crashes in one run Tack stops
+  relaunching and fails with the reasons and the `chrome.log` path. `boot_app` never touches
+  the browser.
 - `attach_screenshot { path, caption }` accepts only a PNG whose realpath is in that
   directory, links it as a session document (`added_by = 'agent'`, title = caption) and
   appends it to `screenshots.manifest.json`. At most five per run.
