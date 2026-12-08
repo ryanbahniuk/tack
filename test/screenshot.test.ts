@@ -19,7 +19,7 @@ import { isAllowedBrowserUrl, screenshotSlug, screenshotUrlGuardDecision } from 
 import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, readScreenshotPublish, screenshotOutput } from "../src/screenshot/attach";
 import { ensureScreenshotBranch, finishScreenshots, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
 import {
-  ATTACH_TOOL, FINISH_TOOL, SCREENSHOT_KICKOFF, bringClientsToScreenshot, returnClientsToSupervisor, runScreenshotSession, screenshotApprovalWording, screenshotModel, screenshotRunOptions,
+  SCREENSHOT_KICKOFF, bringClientsToScreenshot, returnClientsToSupervisor, runScreenshotSession, screenshotModel, screenshotRunOptions,
 } from "../src/screenshot/session";
 import * as screenshotBoot from "../src/screenshot/boot";
 import * as restoreRunner from "../src/screenshot/restore-runner";
@@ -150,21 +150,19 @@ describe("attended screenshot spec", () => {
     expect(args).toContain("--chrome");
   });
 
-  test("mounts only Tack's tack server, auto-allowing boot_app while attach and finish ask", () => {
+  test("mounts only Tack's tack server and auto-allows all its tools", () => {
     const { args } = spec();
     const mcp = JSON.parse(args[args.indexOf("--mcp-config") + 1]!).mcpServers;
     expect(Object.keys(mcp)).toEqual(["tack"]);
     expect(mcp.tack.args.slice(-3)).toEqual(["__mcp", "ses_s", "agt_s"]);
     const s = settings();
     expect(s.permissions.allow).toEqual(["mcp__tack"]);
-    expect(s.permissions.ask).toEqual([ATTACH_TOOL, FINISH_TOOL]);
+    expect(s.permissions.ask).toBeUndefined();
     const hooks = s.hooks.PreToolUse as Hook[];
     const allow = hooks.find((h) => h.hooks[0]!.command.includes('"permissionDecision":"allow"'))!;
-    expect(new RegExp(allow.matcher).test("mcp__tack__boot_app")).toBe(true);
-    expect(new RegExp(allow.matcher).test(ATTACH_TOOL)).toBe(false);
-    expect(new RegExp(allow.matcher).test(FINISH_TOOL)).toBe(false);
-    expect(hooks.find((h) => h.matcher === ATTACH_TOOL)!.hooks[0]!.command).toContain("'__screenshot-approve' 'ses_s' 'agt_s' 'attach'");
-    expect(hooks.find((h) => h.matcher === FINISH_TOOL)!.hooks[0]!.command).toContain("'__screenshot-approve' 'ses_s' 'agt_s' 'finish'");
+    for (const tool of ["boot_app", "attach_screenshot", "finish_screenshots"])
+      expect(new RegExp(allow.matcher).test(`mcp__tack__${tool}`)).toBe(true);
+    expect(hooks.some((h) => h.hooks.some((x) => x.command.includes("__screenshot-approve")))).toBe(false);
   });
 
   test("never pre-allows Claude in Chrome tools and guards its navigation with the localhost hook", () => {
@@ -177,15 +175,6 @@ describe("attended screenshot spec", () => {
     expect(matcher.test("mcp__claude-in-chrome__navigate")).toBe(true);
     expect(matcher.test("mcp__claude-in-chrome__tabs_create_mcp")).toBe(true);
     expect(matcher.test("mcp__claude-in-chrome__computer")).toBe(false);
-  });
-
-  test("approval prompts name the PR and, on finish, how many screenshots get published", () => {
-    const { session, agent } = fixture();
-    expect(screenshotApprovalWording(session.id, agent.id, "attach")).toBe("Attach this screenshot (published to PR #12 on finish)?");
-    expect(screenshotApprovalWording(session.id, agent.id, "finish")).toBe("Finish without publishing any screenshots to PR #12?");
-    const dir = scratch();
-    for (const name of ["a", "b"]) { writeFileSync(join(dir, `${name}.png`), PNG); attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, `${name}.png`), caption: name }); }
-    expect(screenshotApprovalWording(session.id, agent.id, "finish")).toBe("Publish 2 screenshots to PR #12's description?");
   });
 
   test("the chrome flag probe reads claude --help", () => {

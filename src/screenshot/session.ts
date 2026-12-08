@@ -25,8 +25,6 @@ import { recordNotPublished } from "./publish";
 import { CHROME_NAVIGATION_TOOLS } from "./url";
 
 export const SCREENSHOT_MCP_NAME = "tack";
-export const ATTACH_TOOL = `mcp__${SCREENSHOT_MCP_NAME}__attach_screenshot`;
-export const FINISH_TOOL = `mcp__${SCREENSHOT_MCP_NAME}__finish_screenshots`;
 export const SCREENSHOT_KICKOFF = "Start the screenshot session: follow the steps in your instructions, beginning with boot_app.";
 export const SCREENSHOT_ATTACH_NOTE =
   "The human must attach to this session to take the screenshots, with Chrome open and the Claude in Chrome extension connected.";
@@ -58,14 +56,13 @@ export function screenshotAttachCommand(sessionId: string, agentId: string): str
 }
 
 /** The attended spec's options: read-only and shell-less, Chrome connected, only
- * Tack's screenshot tools mounted (boot_app auto-allowed; attach and finish each
- * asking the human), and a localhost guard in front of Claude in Chrome navigation.
+ * Tack's screenshot tools mounted (boot_app, attach_screenshot and finish_screenshots
+ * all auto-allowed), and a localhost guard in front of Claude in Chrome navigation.
  * Claude in Chrome's own tools are deliberately not pre-allowed. */
 export function screenshotRunOptions(input: {
   sessionId: string; agentId: string; cwd: string; model: Model; bin: string; contextFile: string; sessionRef: string;
 }): RunOptions {
   const mcp = selfCommand(["__mcp", input.sessionId, input.agentId]);
-  const approve = (tool: "attach" | "finish") => selfCommand(["__screenshot-approve", input.sessionId, input.agentId, tool]);
   const guard = selfCommand(["__screenshot-url-guard"]);
   return {
     prompt: SCREENSHOT_KICKOFF,
@@ -81,27 +78,9 @@ export function screenshotRunOptions(input: {
     trustedDirs: [input.cwd],
     // boot_app can run install steps and wait minutes for a health probe.
     mcpServers: [{ name: SCREENSHOT_MCP_NAME, command: mcp.command, args: mcp.args, toolTimeoutSec: 900 }],
-    approvalTools: [ATTACH_TOOL, FINISH_TOOL],
-    approvalPrompts: { [ATTACH_TOOL]: approve("attach"), [FINISH_TOOL]: approve("finish") },
     preToolUseHooks: [{ matcher: CHROME_NAVIGATION_TOOLS.join("|"), command: guard.command, args: guard.args }],
     logPath: join(LOGS_DIR, input.sessionId, `${input.agentId}.log`),
   };
-}
-
-/** The wording on the per-call approval prompts (`tack __screenshot-approve`). */
-export function screenshotApprovalWording(sessionId: string, agentId: string, tool: string): string {
-  const agent = getAgent(agentId);
-  const pr = agent?.session_pr_id ? getSessionPr(agent.session_pr_id) : null;
-  const ref = `PR #${pr?.number ?? "?"}`;
-  if (tool === "finish") {
-    const count = readScreenshotManifest(sessionId, agentId).length;
-    return count ? `Publish ${count} screenshot${count === 1 ? "" : "s"} to ${ref}'s description?` : `Finish without publishing any screenshots to ${ref}?`;
-  }
-  return `Attach this screenshot (published to ${ref} on finish)?`;
-}
-
-export function screenshotApprovalPayload(reason: string): string {
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
 }
 
 /** Starts the session's wrapper detached in Tack's tmux server; false without tmux. */

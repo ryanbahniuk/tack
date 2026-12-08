@@ -7,7 +7,7 @@ import { runOpsServer } from "../src/mcp/ops-server";
 import { bootSession, unbootSession, bootStatus, bootedFrontends, listSessionServers, restartServers } from "../src/boot";
 import { restoreDisplaced } from "../src/screenshot/boot";
 import { screenshotUrlGuardDecision } from "../src/screenshot/url";
-import { attachScreenshotSession, runScreenshotSession, screenshotApprovalPayload, screenshotApprovalWording } from "../src/screenshot/session";
+import { attachScreenshotSession, runScreenshotSession } from "../src/screenshot/session";
 import { startScreenshot, stopScreenshot } from "../src/session/screenshot";
 import { bootLogPath } from "../src/boot/exec";
 import { decodePreflight } from "../src/agent/preflight";
@@ -2127,12 +2127,6 @@ if (hidden === "__mcp") {
   try { raw = await Bun.stdin.text(); } catch { /* Empty input denies. */ }
   const decision = screenshotUrlGuardDecision(raw);
   if (decision) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...decision } }));
-  process.exit(0);
-} else if (hidden === "__screenshot-approve") {
-  const [, , , sessionId, agentId, tool] = process.argv;
-  let reason = "Approve this screenshot action?";
-  try { reason = screenshotApprovalWording(sessionId!, agentId!, tool!); } catch {}
-  process.stdout.write(screenshotApprovalPayload(reason));
   process.exit(0);
 } else if (hidden === "__run-agent") {
   const [, , , agentId] = process.argv;

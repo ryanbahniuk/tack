@@ -281,8 +281,8 @@ export function buildScreenshotSessionContext(parts: ScreenshotSessionContextPar
       "6. Capture with the `computer` tool, action `screenshot`, with `save_to_disk: true`, and look at the image.",
       "   Retake it if it shows a loading state, an error page, a login screen or the wrong view.",
       "7. Call `attach_screenshot` with the saved file's absolute path and a one-sentence caption of what it shows",
-      "   (at most 5; 1–3 is best). The human approves each attachment.",
-      "8. Call `finish_screenshots` once to publish them to the PR description (the human approves it), then tell",
+      "   (at most 5; 1–3 is best).",
+      "8. Call `finish_screenshots` once to publish them to the PR description, then tell",
       "   the human they can exit (`/exit`).",
     ].join("\n"),
     [
