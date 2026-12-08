@@ -406,8 +406,9 @@ tack session screenshot <session> --attach <agentId>     # join one the supervis
 ```
 
 Ask the supervisor for screenshots and it calls `screenshot_pr`. That checks out the
-PR head and parks the session in tmux. It replies with the `--attach` command, and
-nothing starts until you attach. In the dashboard's agent picker (`v`), press `a` or
+PR head and parks the session in tmux. If your terminal is attached to the supervisor,
+Tack switches it to the screenshot session and returns it to the supervisor when the
+session ends. Otherwise, use the returned `--attach` command. In the dashboard's agent picker (`v`), press `a` or
 Enter on a pending or running `screenshot #<n>` row. Without tmux, the attach command
 runs the session in your terminal.
 

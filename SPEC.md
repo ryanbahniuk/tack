@@ -926,8 +926,10 @@ claude model. It creates the `kind = 'screenshot'` row (`session_pr_id` set) and
 worktree (`ensurePrWorktree`). With tmux, it parks `tack __screenshot-session <session> <agent>`
 in a detached session on Tack's tmux server (`tack-shot-<agent>`). It never starts a headless
 runner, and `runAgent` refuses screenshot rows. It returns `{ agentId, pr, model, attach,
-launched, note, carriedOver? }`. `attach` is `tack session screenshot <session> --attach
-<agent>`, and the note says the human must attach with Chrome open and the extension connected.
+launched, switchedClients, note, carriedOver? }`. The supervisor request switches attached
+supervisor clients to the screenshot session and returns them when it ends. Otherwise `attach`
+is `tack session screenshot <session> --attach <agent>`. The note describes the handoff or
+attachment and asks for Chrome and the extension to be connected.
 `--attach` joins the tmux pane. Without tmux, it runs the wrapper in the foreground when the
 row is still pending. The CLI `--pr` form starts the session and attaches right away. The
 dashboard agent picker attaches with `a` (or Enter) on a pending or running screenshot row.

@@ -14,7 +14,7 @@ import { CHROME_MIN_CLAUDE_VERSION, supportsChromeFlag } from "../runtimes/claud
 import type { InteractiveSpec, RunOptions } from "../runtimes/types";
 import {
   tmuxAttachArgs, tmuxAvailable, tmuxClientEnv, tmuxEnsureSession, tmuxHasSession, tmuxKillSession,
-  tmuxSessionAttached, tmuxSessionName, tmuxSetStatusHint,
+  tmuxSessionAttached, tmuxSessionName, tmuxSetStatusHint, tmuxSessionClients, tmuxSwitchClient,
 } from "../session/tmux";
 import { uuid } from "../util/id";
 import { isTerminalAgentStatus } from "../cli/follow";
@@ -112,6 +112,28 @@ export function startScreenshotTmux(sessionId: string, agent: Pick<AgentRow, "id
   return tmuxEnsureSession(id, agent.worktree_path, spec, screenshotAttachCommand(sessionId, agent.id));
 }
 
+type ClientHandoffDeps = {
+  clients?: typeof tmuxSessionClients;
+  switch?: typeof tmuxSwitchClient;
+  hasSession?: typeof tmuxHasSession;
+  statusHint?: typeof tmuxSetStatusHint;
+};
+
+export function bringClientsToScreenshot(sessionId: string, agentId: string, deps: ClientHandoffDeps = {}): number {
+  const target = tmuxSessionName(screenshotTmuxId(agentId));
+  const count = (deps.clients ?? tmuxSessionClients)(tmuxSessionName(sessionId))
+    .filter((client) => (deps.switch ?? tmuxSwitchClient)(client, target)).length;
+  if (count) (deps.statusHint ?? tmuxSetStatusHint)(screenshotTmuxId(agentId), screenshotAttachCommand(sessionId, agentId));
+  return count;
+}
+
+export function returnClientsToSupervisor(sessionId: string, agentId: string, deps: ClientHandoffDeps = {}): number {
+  const target = tmuxSessionName(sessionId);
+  if (!(deps.hasSession ?? tmuxHasSession)(target)) return 0;
+  return (deps.clients ?? tmuxSessionClients)(tmuxSessionName(screenshotTmuxId(agentId)))
+    .filter((client) => (deps.switch ?? tmuxSwitchClient)(client, target)).length;
+}
+
 export function killScreenshotTmux(agentId: string): void {
   tmuxKillSession(screenshotTmuxId(agentId));
 }
@@ -145,6 +167,7 @@ export interface ScreenshotSessionDeps {
   /** Pre-records workspace trust for the worktree (claude's `prepareInteractive`). */
   prepare?: (opts: RunOptions) => void;
   cleanup?: { unboot?: typeof unbootForAgent; restore?: typeof restoreDisplaced };
+  returnClients?: typeof returnClientsToSupervisor;
 }
 
 async function spawnInteractive(spec: InteractiveSpec, cwd: string) {
@@ -223,6 +246,9 @@ export async function runScreenshotSession(config: TackConfig, agentId: string, 
   const finalize = (outcome: { ok: boolean; reason?: string }) => {
     if (finalized) return;
     finalized = true;
+    try {
+      if (deps.returnClients || process.env.TACK_SCREENSHOT_TMUX) (deps.returnClients ?? returnClientsToSupervisor)(agent.session_id, agentId);
+    } catch {}
     finalizeScreenshotSession(config, agentId, outcome, deps.cleanup);
   };
   const fail = (reason: string) => { finalize({ ok: false, reason }); return { code: 1, status: getAgent(agentId)?.status ?? "failed" }; };
