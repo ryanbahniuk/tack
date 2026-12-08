@@ -90,6 +90,19 @@ export interface RunOptions {
    */
   approvalPrompt?: string;
   /**
+   * Per-tool wording for `approvalTools`, overriding `approvalPrompt`: a fixed
+   * string, or a command that prints the PreToolUse `ask` decision itself (for
+   * wording that depends on state at call time, e.g. how many screenshots).
+   */
+  approvalPrompts?: Record<string, string | { command: string; args: string[] }>;
+  /** Extra tools denied in an attended read-only run, beyond the edit tools. */
+  denyTools?: string[];
+  /** Extra PreToolUse hook commands (claude only), e.g. a URL guard. The command
+   * prints a decision or nothing; it never needs to allow. */
+  preToolUseHooks?: { matcher: string; command: string; args: string[] }[];
+  /** Attended claude only: connect Claude in Chrome (`--chrome`). */
+  enableChrome?: boolean;
+  /**
    * Fully-qualified name of the tool the supervisor calls to present its plan for
    * approval (e.g. `mcp__tack-supervisor__request_plan_approval`). The
    * `onPlanPresented` hook matches exactly this tool. Only the attended read-only

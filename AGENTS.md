@@ -52,8 +52,8 @@ src/session/shell.ts     workspace shells: T picker options, banner/exit notice,
 src/session/readme.ts    bounded session digest, README authoring and link management
 src/publish/             pluggable README publishers: local, Claude Artifact, Confluence, Google Doc (connector.ts: shared headless claude run + PUBLISHED_URL/PRIVATE parsing)
 src/session/review.ts    human-requested persona review startup
-src/session/screenshot.ts screenshot_pr startup (open session PR with boot config → screenshot agent)
-src/screenshot/          screenshot agents: boot.ts (boot_app + health wait), chrome.ts (Chrome path, launch, CDP client), browser.ts (browser_* tools), attach.ts, publish.ts (gh upload + PR body section), tools.ts (MCP registration)
+src/session/screenshot.ts screenshot_pr startup (open session PR with boot config → attended screenshot session)
+src/screenshot/          screenshot sessions: session.ts (attended Claude in Chrome spec, tmux launch, wrapper + finalize), url.ts (localhost guard), boot.ts (boot_app + health wait), attach.ts, publish.ts (gh upload + PR body section), tools.ts (MCP registration)
 src/session/pr-fix.ts    session and per-PR auto-fix toggles
 src/session/link-pr.ts   link_pr / unlink_pr: adopt an existing GitHub PR (baseline its feedback (fix_pr reopens live comments automatically; sourceId or URL in prompt revisits one, skipExisting skips unrelated comments), latch readiness)
 src/session/auto-link-prs.ts  autoLinkPrs: link PR URLs from the human's messages (prompt hook / before launch)
@@ -183,17 +183,23 @@ Release-gated dependencies use `open_pr` with `awaitsRelease` after opening the 
 
 Session READMEs can be linked or unlinked with `tack session readme <id> --link <url>` / `--unlink` or supervisor tools `link_readme` / `unlink_readme`. Regeneration republishes into and overwrites the linked URL when the chosen destination owns it; `--no-publish` keeps the link. `readme.publisher` sets the default destination (`claude-artifact`, `confluence`, `google-doc`, `local`); `--to <kind>` or the dashboard `S` → `D` → `p` picker overrides it for one run, and a plain refresh keeps the destination that owns the current URL. Confluence and Google Docs publishing need the claude runtime plus the user's Atlassian MCP / Google Drive connector (`claude mcp list` shows server names): the publish run sets `inheritUserMcp` (drops `--strict-mcp-config`) but stays read-only and shell-less, allowing only `Read` and the listed connector tools. Every other run keeps strict MCP isolation. Tests inject runners; never make live publish calls. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
 
-## Screenshot agents
+## Screenshot sessions
 
-`screenshot_pr` starts a `kind = 'screenshot'` agent on an open session PR whose project has
-`boot`. Booting and headless Chrome run inside its coordination MCP server (Tack's process,
-outside the agent's sandbox), registered only for that kind; never widen `agentSandbox`
-for them. Navigation is limited to http(s) on localhost, 127.0.0.1 and [::1]. Attached PNGs become
-session documents (`added_by = 'agent'`), and after a successful run Tack uploads them with
-`gh` to `tack/screenshots/<session>` and rewrites only the PR body's
-`<!-- tack:screenshots:start/end -->` block. Its own boot links are torn down at the end of
-every run. `browser.chromePath` overrides Chrome detection. Tests use a fake CDP transport and
-an injected `GhRunner`; never launch Chrome or call GitHub from tests. See SPEC §11 "Screenshot agents".
+`screenshot_pr` (and `tack session screenshot --pr`) starts an attended `kind = 'screenshot'`
+session on an open session PR whose project has `boot`: a PR-head worktree plus a tmux-parked
+`tack __screenshot-session` wrapper that runs `claude --chrome` (Claude in Chrome, the human's
+real Chrome) once the human attaches (`tack session screenshot <s> --attach <agent>`). Claude
+only; refuse codex/grok. The spec is read-only and shell-less and mounts only `boot_app`,
+`attach_screenshot` and `finish_screenshots` on the `tack` server. The last two ask per call
+(`__screenshot-approve`), and a PreToolUse hook (`__screenshot-url-guard`) denies Claude in
+Chrome navigation off http(s) localhost/127.0.0.1/[::1]. Never pre-allow
+`mcp__claude-in-chrome__*` or try to get around Chrome policy. `attach_screenshot` copies a
+validated PNG/JPEG (absolute, regular file, no symlink, ≤ 10 MB) into the agent's screenshots
+dir. `finish_screenshots` uploads with `gh` to `tack/screenshots/<session>` and rewrites only
+the PR body's `<!-- tack:screenshots:start/end -->` block. Exiting without finishing records
+`not_published`, and a rerun carries the attachments over. `browser.chromePath` is ignored
+(warning at load). Tests inject the spawn, the chrome probe and a `GhRunner`; never launch
+Chrome, claude or GitHub from tests. See SPEC §11 "Screenshot sessions".
 
 ## Session documents
 

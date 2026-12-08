@@ -29,8 +29,6 @@ export interface AgentContextParts {
   persona?: { name: string; description: string };
   reviewedPr?: { number: number | null; url: string; headBranch: string; base: string };
   reviewedAgent?: { id: string; branch: string; base: string };
-  /** The PR a screenshot agent captures. */
-  screenshotPr?: { number: number | null; url: string; headBranch: string };
 }
 
 /**
@@ -49,7 +47,6 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
   const sections: string[] = [];
   const review = parts.kind === "review";
   const prFix = parts.kind === "pr_fix";
-  const screenshot = parts.kind === "screenshot";
 
   sections.push(
     [
@@ -67,46 +64,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
             "conflict. Your commits are pushed onto that PR by Tack once you finish.",
           ]
         : []),
-      ...(screenshot
-        ? [
-            "",
-            `You are a screenshot agent for PR #${parts.screenshotPr?.number ?? "?"}${parts.screenshotPr ? ` (${parts.screenshotPr.url})` : ""}: your worktree is`,
-            "checked out at the PR's head. Your task is to show what the PR looks like in the running app:",
-            "boot it, browse to what your task describes, and attach 1–3 clear screenshots. Tack boots",
-            "the app and drives a headless Chrome for you through `tack` MCP tools, outside your",
-            "sandbox; you do not run the app, node or a browser yourself.",
-          ]
-        : []),
     ].join("\n"),
   );
-
-  if (screenshot) {
-    sections.push([
-      "## How to capture",
-      "",
-      "1. `boot_app` — boots this PR's app (pass `projects` for other session projects it needs, e.g. an API).",
-      "   Use the returned `url`. If a project is not `ready`/`started`, stop and report its `error` and `logTail` verbatim.",
-      "2. `browser_navigate` to that url (only localhost, 127.0.0.1 and [::1] are allowed), then `browser_snapshot`",
-      "   to read the page and find selectors; use `browser_click`, `browser_type`, `browser_wait_for` and",
-      "   `browser_set_viewport` to reach the state to show. `browser_eval` is for setup only.",
-      "3. `browser_screenshot` with a short descriptive `name` (a `selector` or `fullPage` when that frames it better).",
-      "4. Look at the returned image. Retake it if it shows a loading state, an error page, a login screen or the wrong view.",
-      "5. `attach_screenshot` with its `path` and a one-sentence caption of what it shows (at most 5; 1–3 is best).",
-      "",
-      "Rules:",
-      "- Do not edit files, commit or push. Never run `gh` or call GitHub; Tack uploads attached screenshots",
-      "  to the PR description after you finish.",
-      "- Never enter credentials. Rely on the project's boot environment (e.g. `AUTH_MODE=dev`) for sign-in;",
-      "  if the app demands a real login, stop and say so.",
-      "- If boot or the browser fails, stop and report the exact error (and log tail) instead of working around it.",
-      "- Tack relaunches its headless Chrome itself if it stops; `boot_app` does not restart the browser. After a",
-      "  restart, page state is lost: call `browser_navigate` again. If the browser keeps failing, stop and report",
-      "  the error verbatim, including the chrome.log path it names.",
-      "- If a browser tool says Chrome's enterprise policy disallows DevTools remote debugging, stop immediately",
-      "  and report that error verbatim. Don't retry, don't call `boot_app` again, and don't try other browsers or",
-      "  workarounds.",
-    ].join("\n"));
-  }
 
   if (review) {
     sections.push([
@@ -149,13 +108,6 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
             "  `not_applicable`) and a short plain reply (1-3 sentences) for EVERY review or CI check item",
             "  in your task, by its `sourceId`. Call it once, before you finish. Tack posts",
             "  each reply on GitHub for you; items you don't report are treated as declined.",
-          ]
-        : []),
-      ...(screenshot
-        ? [
-            "- `boot_app`, `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`,",
-            "  `browser_wait_for`, `browser_eval`, `browser_set_viewport`, `browser_screenshot` and",
-            "  `attach_screenshot` — see How to capture above.",
           ]
         : []),
     ].join("\n"),
@@ -213,9 +165,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
   ];
 
   sections.push(
-    screenshot
-      ? "## Finishing up\n\nDo not commit, push, or open a PR. Finish with a short summary listing each attached screenshot's caption, or the exact error that stopped you."
-      : review
+    review
       ? "## Finishing up\n\nDo not commit, push, or open a PR. Call `report_review` exactly once before finishing."
       : prFix
       ? [
@@ -282,4 +232,72 @@ function networkLine(runtime: RuntimeKind | undefined, domains: string[], platfo
   if (domains.length === 0) return "There is no network access.";
   if (runtime === "codex" || runtime === "grok") return "Network access is on for all hosts.";
   return `Network access is limited to these hosts: ${domains.join(", ")}.`;
+}
+
+export interface ScreenshotSessionContextParts {
+  sessionId: string;
+  agentId: string;
+  projectName: string;
+  pr: { number: number | null; url: string; headBranch: string };
+  /** The supervisor's description of what to show. */
+  prompt: string;
+  /** Captions attached by an earlier run on this PR that never published. */
+  carriedOver?: string[];
+}
+
+/**
+ * The `--append-system-prompt-file` for an attended screenshot session: the human
+ * is present, Claude in Chrome drives their real Chrome, and Tack's `tack` tools
+ * boot the app and publish. Kept separate from `buildAgentContext`, which frames an
+ * autonomous worktree agent.
+ */
+export function buildScreenshotSessionContext(parts: ScreenshotSessionContextParts): string {
+  const n = parts.pr.number ?? "?";
+  const sections = [
+    [
+      "# Tack screenshot session",
+      "",
+      `This is an attended screenshot session for PR #${n} (${parts.pr.url}) in project ${parts.projectName}.`,
+      `Your working directory is checked out at the PR's head (\`${parts.pr.headBranch}\`). The human is here with you,`,
+      "and you take screenshots in their real Chrome through Claude in Chrome (the `mcp__claude-in-chrome__*` tools).",
+      "You are read-only: you can't edit files or run shell commands. Tack's `tack` tools boot the app and publish.",
+    ].join("\n"),
+    ["## What to show", "", parts.prompt.trim() || "(no description given; ask the human what to capture)"].join("\n"),
+    [
+      "## Steps",
+      "",
+      "1. If the `mcp__claude-in-chrome__*` tools are missing, tell the human to connect Claude in Chrome (run `/chrome`,",
+      "   with Chrome open and the extension installed and signed in) and stop until they say it is connected.",
+      "2. Call `boot_app` (pass `projects` for other session projects it needs, e.g. an API). Use the returned `url`.",
+      "   If a project is not `ready`/`started`, stop and report its `error` and `logTail` verbatim.",
+      "3. Call `tabs_context_mcp`, then `tabs_create_mcp` to open a new tab, and navigate that tab to the url.",
+      "   Never use or navigate the human's existing tabs.",
+      "4. Only open http(s) pages on localhost, 127.0.0.1 or [::1]; Tack blocks anything else.",
+      "5. Reach the state to show. Never type credentials or real member data; rely on the project's boot",
+      "   environment (e.g. `AUTH_MODE=dev`) for sign-in, and if the app demands a real login, stop and say so.",
+      "6. Capture with the `computer` tool, action `screenshot`, with `save_to_disk: true`, and look at the image.",
+      "   Retake it if it shows a loading state, an error page, a login screen or the wrong view.",
+      "7. Call `attach_screenshot` with the saved file's absolute path and a one-sentence caption of what it shows",
+      "   (at most 5; 1–3 is best). The human approves each attachment.",
+      "8. Call `finish_screenshots` once to publish them to the PR description (the human approves it), then tell",
+      "   the human they can exit (`/exit`).",
+    ].join("\n"),
+    [
+      "## Rules",
+      "",
+      "- Never run `gh` or call GitHub yourself; `finish_screenshots` publishes. Nothing is published if the session",
+      "  ends without it.",
+      "- Don't reuse the human's tabs, read their other sites, or change browser settings.",
+      "- If boot or the browser fails, stop and report the exact error instead of working around it.",
+    ].join("\n"),
+  ];
+  if (parts.carriedOver?.length)
+    sections.push([
+      "## Already attached",
+      "",
+      "An earlier session for this PR attached these and never published them. They count toward the 5; publish them",
+      "with `finish_screenshots`, or attach replacements first:",
+      ...parts.carriedOver.map((c) => `- ${c}`),
+    ].join("\n"));
+  return writeContextFile(parts.sessionId, `${parts.agentId}-screenshot`, sections.join("\n\n") + "\n");
 }

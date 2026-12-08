@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { TackConfig } from "../src/config/schema";
 import { ConfigSchema } from "../src/config/schema";
+import { CHROME_PATH_DEPRECATION, loadConfig } from "../src/config/load";
 import {
   createAgent, createSession, deleteSession, getAgent, getDb, getSessionPr, listSessionDocuments, listSessionPrs,
   setAgentStatus, setAgentWorktree, upsertSessionPr, type AgentRow,
@@ -14,25 +15,29 @@ import * as store from "../src/artifacts/store";
 import { agentScreenshotsDir, readArtifact } from "../src/artifacts/store";
 import { createCoordinationServer } from "../src/mcp/coordination-server";
 import { SCREENSHOT_TOOLS } from "../src/screenshot/tools";
-import { BrowserSession, MAX_CHROME_CRASHES, isAllowedBrowserUrl, screenshotSlug, type PageTarget } from "../src/screenshot/browser";
+import { isAllowedBrowserUrl, screenshotSlug, screenshotUrlGuardDecision } from "../src/screenshot/url";
+import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, readScreenshotPublish, screenshotOutput } from "../src/screenshot/attach";
+import { ensureScreenshotBranch, finishScreenshots, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
 import {
-  CHROME_POLICY_BLOCK_MARKER, ChromePolicyBlockedError, chromeArgs, chromePolicyBlocked, chromePolicyBlockedMessage, describeChromeExit,
-  parseDevToolsActivePort, readLogTail, readPolicyBlocked, resolveChromePath, type CdpCloseInfo, type CdpTransport,
-} from "../src/screenshot/chrome";
-import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, screenshotOutput } from "../src/screenshot/attach";
-import { ensureScreenshotBranch, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
+  ATTACH_TOOL, FINISH_TOOL, SCREENSHOT_KICKOFF, runScreenshotSession, screenshotApprovalWording, screenshotModel, screenshotRunOptions,
+} from "../src/screenshot/session";
 import * as screenshotBoot from "../src/screenshot/boot";
 import * as restoreRunner from "../src/screenshot/restore-runner";
 import * as bootModule from "../src/boot";
+import * as detached from "../src/agent/detached";
 import { stopAgent } from "../src/session/lifecycle";
 import { resolveBootTarget } from "../src/boot/resolve";
 import { startScreenshot } from "../src/session/screenshot";
 import { prepareContinuation } from "../src/agent/continue";
+import { runAgent } from "../src/agent/execute";
 import { selectAgentsToRevive } from "../src/session/restart";
-import { buildAgentContext } from "../src/context/build";
-import { agentLabel } from "../src/cli/dashboard";
+import { buildScreenshotSessionContext } from "../src/context/build";
+import { agentLabel, dashboardLaunchCommand, screenshotAttachable } from "../src/cli/dashboard";
+import { ClaudeRuntime, supportsChromeFlag } from "../src/runtimes/claude";
+import type { Model } from "../src/config/schema";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+const JPEG = Buffer.from("ffd8ffe000104a464946000101", "hex");
 const sessions: string[] = [];
 afterEach(() => { for (const id of sessions.splice(0)) deleteSession(id); });
 
@@ -45,16 +50,23 @@ function fixture(opts: { state?: string; kind?: AgentRow["kind"] } = {}) {
   return { session, pr, agent };
 }
 
-function config(boot = true): TackConfig {
+const CLAUDE = { key: "m", provider: "anthropic", name: "M", version: "1", runtime: "claude", id: "m" };
+const CODEX = { key: "gpt", provider: "openai", name: "G", version: "1", runtime: "codex", id: "gpt" };
+
+function config(boot = true, over: { models?: object[]; agent?: string[] } = {}): TackConfig {
   return {
     projects: [{ name: "web", path: "/repo/web", description: "", ...(boot ? { boot: { run: "bun dev", url: "http://localhost:3000" } } : {}) }],
-    models: [{ key: "m", provider: "anthropic", name: "M", version: "1", runtime: "claude", id: "m" }],
-    roles: { supervisor: ["m"], agent: ["m"], summary: ["m"], readme: ["m"] },
-    personas: [], bootRecipes: {}, readAllowlist: [], supervisorMcpServers: [], supervisorConnectors: [],
+    models: over.models ?? [CLAUDE],
+    roles: { supervisor: ["m"], agent: over.agent ?? ["m"], summary: ["m"], readme: ["m"] },
+    personas: [], bootRecipes: {}, readAllowlist: [], supervisorMcpServers: [], supervisorConnectors: [], runtimes: {},
   } as unknown as TackConfig;
 }
 
-describe("browser URL policy", () => {
+function scratch(): string {
+  return mkdtempSync(join(tmpdir(), "tack-shot-src-"));
+}
+
+describe("localhost URL guard", () => {
   test("only http(s) on loopback hosts, any port", () => {
     for (const url of ["http://localhost:3000/settings", "https://localhost", "http://127.0.0.1:5173/#/a", "http://[::1]:8080/"])
       expect(isAllowedBrowserUrl(url)).toBe(true);
@@ -63,361 +75,193 @@ describe("browser URL policy", () => {
       expect(isAllowedBrowserUrl(url)).toBe(false);
   });
 
-  test("screenshot names become safe file slugs", () => {
+  const hook = (tool_name: string, tool_input: unknown) => screenshotUrlGuardDecision(JSON.stringify({ tool_name, tool_input }));
+
+  test("navigate and tabs_create_mcp to a local app are left to the normal permission prompts", () => {
+    expect(hook("mcp__claude-in-chrome__navigate", { url: "http://localhost:3000/settings", tabId: 4 })).toBeNull();
+    expect(hook("mcp__claude-in-chrome__navigate", { url: "localhost:3000" })).toBeNull();
+    expect(hook("mcp__claude-in-chrome__navigate", { url: "back", tabId: 4 })).toBeNull();
+    expect(hook("mcp__claude-in-chrome__tabs_create_mcp", {})).toBeNull();
+    expect(hook("mcp__claude-in-chrome__tabs_create_mcp", { url: "http://127.0.0.1:5173" })).toBeNull();
+  });
+
+  test("any other URL on a navigation tool is denied with a reason", () => {
+    for (const [tool, input] of [
+      ["mcp__claude-in-chrome__navigate", { url: "https://mail.google.com" }],
+      ["mcp__claude-in-chrome__navigate", { url: "example.com" }],
+      ["mcp__claude-in-chrome__navigate", { url: "javascript:alert(1)" }],
+      ["mcp__claude-in-chrome__navigate", { url: "file:///etc/passwd" }],
+      ["mcp__claude-in-chrome__tabs_create_mcp", { url: "https://evil.example" }],
+      ["mcp__claude-in-chrome__tabs_create_mcp", { options: { initialUrl: "http://10.0.0.1" } }],
+    ] as const) {
+      const decision = hook(tool, input);
+      expect(decision?.permissionDecision).toBe("deny");
+      expect(decision?.permissionDecisionReason).toContain("localhost, 127.0.0.1 or [::1]");
+    }
+  });
+
+  test("unreadable hook input is denied and other tools are not judged", () => {
+    expect(screenshotUrlGuardDecision("not json")?.permissionDecision).toBe("deny");
+    expect(hook("mcp__claude-in-chrome__read_page", { url: "https://example.com" })).toBeNull();
+  });
+
+  test("caption slugs are safe file names", () => {
     expect(screenshotSlug("Settings Page — dark mode!")).toBe("settings-page-dark-mode");
     expect(screenshotSlug("../../etc")).toBe("etc");
     expect(screenshotSlug("***")).toBe("screenshot");
   });
 });
 
-describe("Chrome path resolution", () => {
-  const mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-  test("a configured path wins and must exist", () => {
-    expect(resolveChromePath({ browser: { chromePath: "/opt/chrome" } }, { exists: (p) => p === "/opt/chrome" })).toBe("/opt/chrome");
-    expect(() => resolveChromePath({ browser: { chromePath: "/missing" } }, { exists: () => false })).toThrow("browser.chromePath /missing does not exist");
+describe("attended screenshot spec", () => {
+  const model = CLAUDE as unknown as Model;
+  const opts = () => screenshotRunOptions({ sessionId: "ses_s", agentId: "agt_s", cwd: "/wt", model, bin: "claude", contextFile: "/ctx.md", sessionRef: "uuid-1" });
+  const spec = () => new ClaudeRuntime().interactiveCommand(opts());
+  const settings = () => { const { args } = spec(); return JSON.parse(args[args.indexOf("--settings") + 1]!); };
+  type Hook = { matcher: string; hooks: { command: string }[] };
+
+  test("connects Claude in Chrome, runs in the PR worktree context and seeds a kickoff turn", () => {
+    const { args } = spec();
+    expect(args).toContain("--chrome");
+    expect(args.slice(args.indexOf("--append-system-prompt-file"), args.indexOf("--append-system-prompt-file") + 2)).toEqual(["--append-system-prompt-file", "/ctx.md"]);
+    expect(args.at(-1)).toBe(SCREENSHOT_KICKOFF);
+    expect(args.slice(args.indexOf("--session-id"), args.indexOf("--session-id") + 2)).toEqual(["--session-id", "uuid-1"]);
   });
-  test("macOS prefers Google Chrome, then Chromium", () => {
-    expect(resolveChromePath({}, { platform: "darwin", exists: () => true })).toBe(mac);
-    expect(resolveChromePath({}, { platform: "darwin", exists: (p) => p.includes("Chromium") })).toBe("/Applications/Chromium.app/Contents/MacOS/Chromium");
+
+  test("is read-only and shell-less", () => {
+    const { args } = spec();
+    const deny = settings().permissions.deny as string[];
+    for (const tool of ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"]) expect(deny).toContain(tool);
+    expect(args[args.indexOf("--disallowedTools") + 1]!.split(",")).toContain("Bash");
   });
-  test("Linux searches PATH in order", () => {
-    expect(resolveChromePath({}, { platform: "linux", which: (b) => (b === "chromium" || b === "chromium-browser" ? `/usr/bin/${b}` : null) })).toBe("/usr/bin/chromium");
+
+  test("mounts only Tack's tack server, auto-allowing boot_app while attach and finish ask", () => {
+    const { args } = spec();
+    const mcp = JSON.parse(args[args.indexOf("--mcp-config") + 1]!).mcpServers;
+    expect(Object.keys(mcp)).toEqual(["tack"]);
+    expect(mcp.tack.args.slice(-3)).toEqual(["__mcp", "ses_s", "agt_s"]);
+    const s = settings();
+    expect(s.permissions.allow).toEqual(["mcp__tack"]);
+    expect(s.permissions.ask).toEqual([ATTACH_TOOL, FINISH_TOOL]);
+    const hooks = s.hooks.PreToolUse as Hook[];
+    const allow = hooks.find((h) => h.hooks[0]!.command.includes('"permissionDecision":"allow"'))!;
+    expect(new RegExp(allow.matcher).test("mcp__tack__boot_app")).toBe(true);
+    expect(new RegExp(allow.matcher).test(ATTACH_TOOL)).toBe(false);
+    expect(new RegExp(allow.matcher).test(FINISH_TOOL)).toBe(false);
+    expect(hooks.find((h) => h.matcher === ATTACH_TOOL)!.hooks[0]!.command).toContain("'__screenshot-approve' 'ses_s' 'agt_s' 'attach'");
+    expect(hooks.find((h) => h.matcher === FINISH_TOOL)!.hooks[0]!.command).toContain("'__screenshot-approve' 'ses_s' 'agt_s' 'finish'");
   });
-  test("no browser is a clear, actionable error", () => {
-    expect(() => resolveChromePath({}, { platform: "linux", which: () => null })).toThrow(/No Chrome or Chromium found.*browser\.chromePath/);
-    expect(() => resolveChromePath({}, { platform: "win32" })).toThrow("No Chrome or Chromium found");
+
+  test("never pre-allows Claude in Chrome tools and guards its navigation with the localhost hook", () => {
+    const { args } = spec();
+    const s = settings();
+    expect(JSON.stringify(s.permissions)).not.toContain("claude-in-chrome");
+    expect(args.filter((_, i) => args[i - 1] === "--allowedTools")).toEqual(["mcp__tack"]);
+    const guard = (s.hooks.PreToolUse as Hook[]).find((h) => h.hooks[0]!.command.includes("__screenshot-url-guard"))!;
+    const matcher = new RegExp(`^(?:${guard.matcher})$`);
+    expect(matcher.test("mcp__claude-in-chrome__navigate")).toBe(true);
+    expect(matcher.test("mcp__claude-in-chrome__tabs_create_mcp")).toBe(true);
+    expect(matcher.test("mcp__claude-in-chrome__computer")).toBe(false);
   });
-  test("launch flags keep Chrome off the keychain, updater and background services, with about:blank last", () => {
-    const args = chromeArgs("/tmp/p");
-    for (const flag of [
-      "--use-mock-keychain", "--password-store=basic", "--disable-background-networking", "--disable-component-update",
-      "--disable-default-apps", "--disable-extensions", "--disable-sync", "--disable-breakpad", "--disable-crash-reporter",
-      "--disable-hang-monitor", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
-      "--disable-renderer-backgrounding", "--disable-dev-shm-usage", "--metrics-recording-only", "--no-service-autorun",
-      "--disable-features=Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider",
-    ]) expect(args).toContain(flag);
-    expect(args.at(-1)).toBe("about:blank");
+
+  test("approval prompts name the PR and, on finish, how many screenshots get published", () => {
+    const { session, agent } = fixture();
+    expect(screenshotApprovalWording(session.id, agent.id, "attach")).toBe("Attach this screenshot (published to PR #12 on finish)?");
+    expect(screenshotApprovalWording(session.id, agent.id, "finish")).toBe("Finish without publishing any screenshots to PR #12?");
+    const dir = scratch();
+    for (const name of ["a", "b"]) { writeFileSync(join(dir, `${name}.png`), PNG); attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, `${name}.png`), caption: name }); }
+    expect(screenshotApprovalWording(session.id, agent.id, "finish")).toBe("Publish 2 screenshots to PR #12's description?");
   });
-  test("a crash reason names Chrome's exit and its last log lines", () => {
-    const dir = mkdtempSync(join(tmpdir(), "tack-chrome-log-"));
-    try {
-      const log = join(dir, "chrome.log");
-      writeFileSync(log, "starting\n\nGPU process isn't usable\nFATAL: out of memory\n");
-      expect(readLogTail(log, 2)).toBe("GPU process isn't usable\nFATAL: out of memory");
-      expect(readLogTail(join(dir, "missing.log"))).toBe("");
-      expect(describeChromeExit({ exitInfo: () => ({ code: null, signal: "SIGTRAP" }), logTail: (n) => readLogTail(log, n) }))
-        .toBe("Chrome exited with signal SIGTRAP; last log lines: starting | GPU process isn't usable | FATAL: out of memory");
-      expect(describeChromeExit({ exitInfo: () => ({ code: 21, signal: null }), logTail: () => "" })).toBe("Chrome exited with code 21");
-      expect(describeChromeExit({ exitInfo: () => null, logTail: () => "x" })).toBeNull();
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-  test("launch flags and DevToolsActivePort parsing", () => {
-    expect(chromeArgs("/tmp/p").slice(0, 6)).toEqual(["--headless=new", "--remote-debugging-port=0", "--user-data-dir=/tmp/p", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800"]);
-    expect(parseDevToolsActivePort("9222\n/devtools/browser/abc\n")).toBe("ws://127.0.0.1:9222/devtools/browser/abc");
-    expect(parseDevToolsActivePort("")).toBeNull();
+
+  test("the chrome flag probe reads claude --help", () => {
+    const help = (stdout: string, status = 0) => (() => ({ status, stdout })) as any;
+    expect(supportsChromeFlag("claude", help("  --chrome    Enable Claude in Chrome integration\n  --no-chrome  Disable"))).toBe(true);
+    expect(supportsChromeFlag("claude", help("  --chrome-native-host\n  --no-chrome"))).toBe(false);
+    expect(supportsChromeFlag("claude", help("", 1))).toBeNull();
   });
 });
 
-/** A fake page: answers the handful of CDP methods the tools use and records calls. */
-function fakePage(state: { href: string; title?: string }) {
-  const calls: { method: string; params: any; sessionId?: string }[] = [];
-  const listeners: ((info: CdpCloseInfo) => void)[] = [];
-  const transport: CdpTransport & { closed: boolean } = {
-    closed: false,
-    onClose(cb) { listeners.push(cb); },
-    async send(method, params = {}, sessionId) {
-      if (transport.closed) throw new Error("Chrome DevTools connection is closed");
-      calls.push({ method, params, sessionId });
-      if (method === "Page.navigate") { state.href = params.url; return {}; }
-      if (method === "Page.captureScreenshot") return { data: Buffer.from(PNG).toString("base64") };
-      if (method === "Runtime.evaluate") {
-        const expr = String(params.expression);
-        if (expr === "document.readyState") return { result: { value: "complete" } };
-        if (expr === "location.href") return { result: { value: state.href } };
-        if (expr === "document.title") return { result: { value: state.title ?? "App" } };
-        if (expr.includes("querySelector")) return { result: { value: expr.includes("#missing") ? null : { x: 10, y: 20, width: 100, height: 50 } } };
-        return { result: { value: 42 } };
-      }
-      return {};
-    },
-    close() {},
-  };
-  const drop = (info: CdpCloseInfo = { code: 1006, reason: "" }) => {
-    transport.closed = true;
-    for (const cb of listeners.splice(0)) cb(info);
-  };
-  let closedByTack = 0;
-  const page: PageTarget = { transport, sessionId: "S1", close() { closedByTack++; } };
-  return { calls, page, drop, transport, closedByTack: () => closedByTack };
-}
-
-/** A connect that hands out a fresh fake Chrome per launch, like the real relaunch. */
-function fakeLaunches(describeExit?: () => string | null, policyBlocked?: () => boolean) {
-  const launches: ReturnType<typeof fakePage>[] = [];
-  const viewports: { width: number; height: number }[] = [];
-  const connect = async (viewport: { width: number; height: number }) => {
-    viewports.push(viewport);
-    const launch = fakePage({ href: "about:blank" });
-    if (describeExit) launch.page.describeExit = describeExit;
-    if (policyBlocked) launch.page.policyBlocked = policyBlocked;
-    launches.push(launch);
-    return launch.page;
-  };
-  return { launches, viewports, connect };
-}
-const tick = () => new Promise((r) => setTimeout(r, 0));
-
-describe("BrowserSession over a fake CDP transport", () => {
-  test("refuses non-local URLs without touching the browser", async () => {
-    let connected = false;
-    const browser = new BrowserSession(async () => { connected = true; throw new Error("unreachable"); }, "/unused");
-    await expect(browser.navigate("https://example.com")).rejects.toThrow("only opens http(s) URLs on localhost");
-    expect(connected).toBe(false);
+describe("screenshot model", () => {
+  test("defaults to roles.agent when it is claude, else the first claude model", () => {
+    expect(screenshotModel(config()).key).toBe("m");
+    expect(screenshotModel(config(true, { models: [CODEX, CLAUDE], agent: ["gpt"] })).key).toBe("m");
   });
 
-  test("navigates on the attached page session and resets a redirect off localhost", async () => {
-    const state = { href: "about:blank" };
-    const { calls, page } = fakePage(state);
-    const browser = new BrowserSession(async () => page, "/unused");
-    expect(await browser.navigate("http://localhost:3000/")).toEqual({ url: "http://localhost:3000/", title: "App" });
-    expect(calls.slice(0, 3).map((c) => c.method)).toEqual(["Page.enable", "Runtime.enable", "Emulation.setDeviceMetricsOverride"]);
-    expect(calls.every((c) => c.sessionId === "S1")).toBe(true);
-    state.href = "https://login.example.com";
-    await expect(browser.click("#go")).rejects.toThrow("left the local app");
-    expect(calls.at(-1)).toMatchObject({ method: "Page.navigate", params: { url: "about:blank" } });
-  });
-
-  test("writes screenshots under the agent's dir by slug and clips to an element", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tack-shots-"));
-    try {
-      const { calls, page } = fakePage({ href: "http://localhost:3000/" });
-      const browser = new BrowserSession(async () => page, dir);
-      const shot = await browser.screenshot({ name: "Settings Page", selector: ".card" });
-      expect(shot.path).toBe(join(dir, "settings-page.png"));
-      expect(readFileSync(shot.path)).toEqual(PNG);
-      expect(calls.at(-1)).toMatchObject({ method: "Page.captureScreenshot", params: { format: "png", clip: { x: 10, y: 20, width: 100, height: 50, scale: 1 } } });
-      await expect(browser.screenshot({ name: "x", selector: "#missing" })).rejects.toThrow("No element matches #missing");
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-});
-
-describe("BrowserSession when Chrome stops", () => {
-  test("navigate after the socket drops relaunches Chrome with the current viewport and reports the restart", async () => {
-    const { launches, viewports, connect } = fakeLaunches();
-    const browser = new BrowserSession(connect, "/unused", { logPath: "/arts/chrome.log" });
-    await browser.setViewport(900, 700);
-    expect(await browser.navigate("http://localhost:3000/")).toEqual({ url: "http://localhost:3000/", title: "App" });
-    launches[0]!.drop();
-    await tick();
-    expect(launches[0]!.closedByTack()).toBe(1);
-    expect(await browser.navigate("http://localhost:3000/a")).toEqual({
-      url: "http://localhost:3000/a", title: "App", browserRestarted: true, previousCrash: "DevTools socket closed (code 1006)",
-    });
-    expect(launches).toHaveLength(2);
-    expect(viewports[1]).toEqual({ width: 900, height: 700 });
-    expect(launches[1]!.calls.find((c) => c.method === "Emulation.setDeviceMetricsOverride")?.params).toMatchObject({ width: 900, height: 700 });
-    expect(await browser.navigate("http://localhost:3000/b")).toEqual({ url: "http://localhost:3000/b", title: "App" });
-  });
-
-  test("navigate retries once when its own send finds the connection closed", async () => {
-    const { launches, connect } = fakeLaunches();
-    const browser = new BrowserSession(connect, "/unused");
-    await browser.navigate("http://localhost:3000/");
-    launches[0]!.transport.closed = true;
-    const result = await browser.navigate("http://localhost:3000/again");
-    expect(result).toMatchObject({ url: "http://localhost:3000/again", browserRestarted: true });
-    expect(launches).toHaveLength(2);
-  });
-
-  test("other actions after a crash fail with the restart error, never the bare closed-connection error", async () => {
-    const { launches, connect } = fakeLaunches();
-    const browser = new BrowserSession(connect, "/unused");
-    await browser.navigate("http://localhost:3000/");
-    launches[0]!.drop({ code: 1006, reason: "abnormal" });
-    const restarted = "Tack's headless Chrome stopped (DevTools socket closed (code 1006: abnormal)) and was restarted; page state was lost, so call browser_navigate again.";
-    await expect(browser.snapshot()).rejects.toThrow(restarted);
-    await expect(browser.click("#go")).rejects.toThrow(restarted);
-    await expect(browser.evaluate("1")).rejects.toThrow(restarted);
-    await expect(browser.screenshot({ name: "x" })).rejects.toThrow(restarted);
-    expect(launches).toHaveLength(2);
-    await browser.navigate("http://localhost:3000/");
-    await expect(browser.snapshot()).resolves.toBeTruthy();
-  });
-
-  test("an action whose send hits a closed connection reports the restart instead of the transport error", async () => {
-    const { launches, connect } = fakeLaunches();
-    const browser = new BrowserSession(connect, "/unused");
-    await browser.navigate("http://localhost:3000/");
-    launches[0]!.transport.closed = true;
-    const error = await browser.click("#go").catch((e: Error) => e);
-    expect(String(error)).toContain("and was restarted; page state was lost, so call browser_navigate again.");
-    expect(String(error)).not.toContain("connection is closed");
-  });
-
-  test("the crash reason uses Chrome's exit and log tail when it exited", async () => {
-    const { launches, connect } = fakeLaunches(() => "Chrome exited with signal SIGTRAP; last log lines: FATAL: boom");
-    const browser = new BrowserSession(connect, "/unused");
-    await browser.navigate("http://localhost:3000/");
-    launches[0]!.drop();
-    expect((await browser.navigate("http://localhost:3000/")).previousCrash).toBe("Chrome exited with signal SIGTRAP; last log lines: FATAL: boom");
-  });
-
-  test(`stops relaunching after ${MAX_CHROME_CRASHES} crashes and points at chrome.log`, async () => {
-    const { launches, connect } = fakeLaunches();
-    const browser = new BrowserSession(connect, "/unused", { logPath: "/arts/ses/agt/chrome.log" });
-    for (let i = 0; i < MAX_CHROME_CRASHES; i++) {
-      await browser.navigate("http://localhost:3000/");
-      launches.at(-1)!.drop({ code: 1006, reason: `crash ${i + 1}` });
-      await tick();
-    }
-    const error = await browser.navigate("http://localhost:3000/").catch((e: Error) => e.message);
-    expect(launches).toHaveLength(MAX_CHROME_CRASHES);
-    expect(error).toContain(`stopped ${MAX_CHROME_CRASHES} times`);
-    expect(error).toContain("1) DevTools socket closed (code 1006: crash 1); 2) DevTools socket closed (code 1006: crash 2); 3) DevTools socket closed (code 1006: crash 3)");
-    expect(error).toContain("/arts/ses/agt/chrome.log");
-    expect(error).toContain("report this error verbatim");
-    await expect(browser.snapshot()).rejects.toThrow("will not relaunch it again");
-  });
-
-  test("closing the session on shutdown is not counted as a crash", async () => {
-    const { launches, connect } = fakeLaunches();
-    const browser = new BrowserSession(connect, "/unused");
-    await browser.navigate("http://localhost:3000/");
-    browser.close();
-    await tick();
-    launches[0]!.drop();
-    await tick();
-    expect(await browser.navigate("http://localhost:3000/")).toEqual({ url: "http://localhost:3000/", title: "App" });
-  });
-});
-
-describe("Chrome enterprise policy blocking remote debugging", () => {
-  const policyLog = [
-    "DevTools listening on ws://127.0.0.1:60037/devtools/browser/abc",
-    `[1208/101010.123:ERROR:devtools_http_handler.cc(310)] ${CHROME_POLICY_BLOCK_MARKER}.`,
-    "[1208/101010.456:ERROR:policy_conversions_client.cc(182)] CloudProfileReportingEnabled has an error",
-  ].join("\n");
-
-  test("the marker is found anywhere in chrome.log and nowhere else", () => {
-    expect(chromePolicyBlocked(policyLog)).toBe(true);
-    expect(chromePolicyBlocked("DevTools listening on ws://127.0.0.1:1/devtools/browser/x\nFATAL: boom")).toBe(false);
-    expect(chromePolicyBlocked("")).toBe(false);
-  });
-
-  test("reading the policy block scans the whole log, not just its tail, and tolerates a missing log", () => {
-    const dir = mkdtempSync(join(tmpdir(), "tack-chrome-policy-"));
-    try {
-      const log = join(dir, "chrome.log");
-      writeFileSync(log, `${policyLog}\n${Array.from({ length: 50 }, (_, i) => `noise ${i}`).join("\n")}\n`);
-      expect(readLogTail(log, 10)).not.toContain(CHROME_POLICY_BLOCK_MARKER);
-      expect(readPolicyBlocked(log)).toBe(true);
-      expect(readPolicyBlocked(join(dir, "missing.log"))).toBe(false);
-      expect(readPolicyBlocked(undefined)).toBe(false);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  test("the message names the policy and chrome.log and gives no bypass advice", () => {
-    const message = chromePolicyBlockedMessage("/arts/ses/agt/chrome.log");
-    expect(message).toBe(
-      "Chrome's enterprise policy disallows DevTools remote debugging (RemoteDebuggingAllowed), so Tack can't drive it and won't relaunch it. " +
-        "chrome.log says: \"DevTools remote debugging is disallowed by the system admin.\" " +
-        "Screenshots can't be taken with this Chrome until whoever manages its policy allows remote debugging. Stop and report this error verbatim. " +
-        "Chrome's log is at /arts/ses/agt/chrome.log.",
-    );
-    expect(chromePolicyBlockedMessage()).not.toContain("Chrome's log is at");
-    for (const bypass of [/firefox|safari|chromium|edge|another browser|other browser/i, /--|flag/i, /profile/i, /registry|defaults write|plist/i])
-      expect(message).not.toMatch(bypass);
-  });
-
-  test("a socket drop with the policy marker is terminal: no relaunch, no crash counted, every action fails with the policy error", async () => {
-    let blocked = false;
-    const { launches, connect } = fakeLaunches(() => null, () => blocked);
-    const browser = new BrowserSession(connect, "/unused", { logPath: "/arts/ses/agt/chrome.log", exitGraceMs: 20 });
-    await browser.navigate("http://localhost:3000/");
-    blocked = true;
-    launches[0]!.drop({ code: 1006, reason: "Connection ended" });
-    await tick();
-    const message = chromePolicyBlockedMessage("/arts/ses/agt/chrome.log");
-    await expect(browser.navigate("http://localhost:3000/")).rejects.toThrow(message);
-    await expect(browser.snapshot()).rejects.toThrow(message);
-    await expect(browser.click("#go")).rejects.toThrow(message);
-    await expect(browser.type("#q", "x")).rejects.toThrow(message);
-    await expect(browser.waitFor({ selector: "#q" })).rejects.toThrow(message);
-    await expect(browser.evaluate("1")).rejects.toThrow(message);
-    await expect(browser.setViewport(800, 600)).rejects.toThrow(message);
-    await expect(browser.screenshot({ name: "x" })).rejects.toThrow(message);
-    expect(launches).toHaveLength(1);
-    expect(launches[0]!.closedByTack()).toBe(1);
-    for (let i = 0; i < MAX_CHROME_CRASHES + 1; i++) {
-      const error = await browser.navigate("http://localhost:3000/").catch((e: Error) => e.message);
-      expect(error).toBe(message);
-      expect(error).not.toContain("will not relaunch it again");
-      expect(error).not.toContain("was restarted");
-    }
-    expect(launches).toHaveLength(1);
-  });
-
-  test("navigate whose own send finds the connection closed by the policy does not retry", async () => {
-    let blocked = false;
-    const { launches, connect } = fakeLaunches(undefined, () => blocked);
-    const browser = new BrowserSession(connect, "/unused", { exitGraceMs: 20 });
-    await browser.navigate("http://localhost:3000/");
-    blocked = true;
-    launches[0]!.transport.closed = true;
-    await expect(browser.navigate("http://localhost:3000/again")).rejects.toThrow(chromePolicyBlockedMessage());
-    expect(launches).toHaveLength(1);
-  });
-
-  test("connect failing with ChromePolicyBlockedError makes the session terminal without connecting again", async () => {
-    let connects = 0;
-    const message = chromePolicyBlockedMessage("/arts/chrome.log");
-    const browser = new BrowserSession(async () => { connects++; throw new ChromePolicyBlockedError(message); }, "/unused");
-    await expect(browser.navigate("http://localhost:3000/")).rejects.toThrow(message);
-    await expect(browser.navigate("http://localhost:3000/")).rejects.toThrow(message);
-    await expect(browser.snapshot()).rejects.toThrow(message);
-    await expect(browser.evaluate("1")).rejects.toThrow(message);
-    await expect(browser.screenshot({ name: "x" })).rejects.toThrow(message);
-    expect(connects).toBe(1);
-  });
-
-  test("an ordinary drop with no policy marker still relaunches", async () => {
-    const { launches, connect } = fakeLaunches(() => null, () => false);
-    const browser = new BrowserSession(connect, "/unused", { exitGraceMs: 20 });
-    await browser.navigate("http://localhost:3000/");
-    launches[0]!.drop();
-    await tick();
-    expect(await browser.navigate("http://localhost:3000/a")).toMatchObject({ browserRestarted: true, previousCrash: "DevTools socket closed (code 1006)" });
-    expect(launches).toHaveLength(2);
+  test("refuses codex and grok models, explicit or by default", () => {
+    expect(() => screenshotModel(config(true, { models: [CLAUDE, CODEX] }), "gpt")).toThrow("only Claude Code offers; gpt runs on codex");
+    expect(() => screenshotModel(config(true, { models: [CODEX], agent: ["gpt"] }))).toThrow("no claude model is configured");
+    const { session, agent } = fixture();
+    setAgentStatus(agent.id, "done");
+    expect(() => startScreenshot(config(true, { models: [CLAUDE, CODEX] }), session.id, { pr: 12, prompt: "x", model: "gpt" }, { checkModel: () => ({ ok: true }), launch: () => true }))
+      .toThrow("Pick a claude model");
   });
 });
 
 describe("attach_screenshot", () => {
-  test("accepts only PNGs inside the agent's screenshots dir, at most five", () => {
+  test("copies a PNG or JPEG from outside the agent dir under a caption slug", () => {
     const { session, agent } = fixture();
-    const dir = agentScreenshotsDir(session.id, agent.id);
-    mkdirSync(dir, { recursive: true });
-    const outside = join(mkdtempSync(join(tmpdir(), "tack-outside-")), "evil.png");
-    writeFileSync(outside, PNG);
-    writeFileSync(join(dir, "notes.txt"), "x");
-    expect(() => attachScreenshot({ sessionId: session.id, agentId: agent.id, path: outside, caption: "x" })).toThrow("Only screenshots from browser_screenshot");
-    expect(() => attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "..", "..", agent.id, "prompt.md"), caption: "x" })).toThrow();
-    expect(() => attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "notes.txt"), caption: "x" })).toThrow("Only PNG");
+    const dir = scratch();
+    writeFileSync(join(dir, "capture-1.png"), PNG);
+    writeFileSync(join(dir, "capture-2"), JPEG);
+    const png = attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "capture-1.png"), caption: "Settings page" });
+    const jpg = attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "capture-2"), caption: "Dark mode" });
+    const shots = agentScreenshotsDir(session.id, agent.id);
+    expect(png.file).toBe(join(shots, "settings-page.png"));
+    expect(jpg.file).toBe(join(shots, "dark-mode.jpg"));
+    expect(readFileSync(jpg.file).equals(JPEG)).toBe(true);
+    const docs = listSessionDocuments(session.id);
+    expect(docs.map((d) => d.mime).sort()).toEqual(["image/jpeg", "image/png"]);
+    expect(docs.every((d) => d.added_by === "agent" && d.kind === "file")).toBe(true);
+  });
 
+  test("refuses relative paths, non-images, symlinks and files over 10 MB", () => {
+    const { session, agent } = fixture();
+    const dir = scratch();
+    const attach = (path: string) => attachScreenshot({ sessionId: session.id, agentId: agent.id, path, caption: "x" });
+    writeFileSync(join(dir, "notes.png"), "not an image");
+    writeFileSync(join(dir, "real.png"), PNG);
+    symlinkSync(join(dir, "real.png"), join(dir, "link.png"));
+    writeFileSync(join(dir, "huge.png"), Buffer.concat([PNG, Buffer.alloc(10 * 1024 * 1024)]));
+    expect(() => attach("real.png")).toThrow("absolute path");
+    expect(() => attach(join(dir, "missing.png"))).toThrow("No such file");
+    expect(() => attach(join(dir, "notes.png"))).toThrow("not a PNG or JPEG");
+    expect(() => attach(join(dir, "link.png"))).toThrow("symlink");
+    expect(() => attach(dir)).toThrow("isn't a regular file");
+    expect(() => attach(join(dir, "huge.png"))).toThrow("at most 10 MB");
+    expect(readScreenshotManifest(session.id, agent.id)).toEqual([]);
+  });
+
+  test("re-attaching the same path replaces its entry, and a sixth screenshot is refused", () => {
+    const { session, agent } = fixture();
+    const dir = scratch();
     for (let i = 0; i < MAX_SCREENSHOTS; i++) {
       writeFileSync(join(dir, `s${i}.png`), PNG);
       expect(attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, `s${i}.png`), caption: `Shot ${i}` }).attached).toBe(i + 1);
     }
     writeFileSync(join(dir, "extra.png"), PNG);
     expect(() => attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "extra.png"), caption: "x" })).toThrow(`Already attached ${MAX_SCREENSHOTS}`);
-    // Re-attaching the same file updates its caption instead of counting again.
-    expect(attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "s0.png"), caption: "Renamed" }).attached).toBe(MAX_SCREENSHOTS);
-
+    writeFileSync(join(dir, "s0.png"), JPEG);
+    const replaced = attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "s0.png"), caption: "Renamed" });
+    expect(replaced.attached).toBe(MAX_SCREENSHOTS);
+    const manifest = readScreenshotManifest(session.id, agent.id);
+    expect(manifest[0]).toMatchObject({ path: join(dir, "s0.png"), caption: "Renamed", file: join(agentScreenshotsDir(session.id, agent.id), "renamed.jpg") });
+    expect(existsSync(join(agentScreenshotsDir(session.id, agent.id), "shot-0.png"))).toBe(false);
     const docs = listSessionDocuments(session.id);
     expect(docs).toHaveLength(MAX_SCREENSHOTS);
-    expect(docs.every((d) => d.added_by === "agent" && d.kind === "file")).toBe(true);
-    expect(docs.find((d) => d.id === readScreenshotManifest(session.id, agent.id)[0]!.docId)?.title).toBe("Renamed");
-    expect(screenshotOutput(session.id, agent.id).screenshots[0]).toMatchObject({ caption: "Renamed" });
+    expect(docs.find((d) => d.id === manifest[0]!.docId)?.title).toBe("Renamed");
+    expect(screenshotOutput(session.id, agent.id).screenshots[0]).toEqual({ docId: manifest[0]!.docId, path: join(dir, "s0.png"), caption: "Renamed" });
     expect(screenshotOutput(session.id, agent.id)).not.toHaveProperty("screenshotPublish");
+  });
+
+  test("re-attaching with the same caption refreshes the stored copy that gets uploaded", () => {
+    const { session, agent } = fixture();
+    const dir = scratch();
+    writeFileSync(join(dir, "a.png"), PNG);
+    attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "a.png"), caption: "Home" });
+    writeFileSync(join(dir, "a.png"), Buffer.concat([PNG, Buffer.from("v2")]));
+    const again = attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "a.png"), caption: "Home" });
+    const doc = listSessionDocuments(session.id).find((d) => d.id === again.docId)!;
+    expect(readFileSync(doc.local_ref!).toString()).toEndWith("v2");
+    expect(listSessionDocuments(session.id)).toHaveLength(1);
   });
 });
 
@@ -486,7 +330,7 @@ describe("publishing screenshots to the PR", () => {
     writeFileSync(join(dir, "home.png"), PNG);
     const { docId } = attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "home.png"), caption: "Home page" });
     const branch = screenshotBranch(session.id);
-    const path = `pr-12/${agent.id}-home.png`;
+    const path = `pr-12/${agent.id}-home-page.png`;
     const { gh, calls, inputs } = fakeGh((args) => {
       if (args[1] === "repos/acme/web/pulls/12" && args.length === 2) return JSON.stringify({ body: "Desc", base: { ref: "main" } });
       if (args[1] === `repos/acme/web/git/ref/heads/${branch}`) return new Error("gh: Not Found (HTTP 404)");
@@ -554,29 +398,188 @@ describe("exclusions", () => {
   });
 });
 
-describe("startScreenshot refusals", () => {
-  const ok = () => ({ ok: true as const });
-  test("refuses closed PRs, projects without boot, and a busy PR", () => {
-    const closed = fixture({ state: "closed" });
-    expect(() => startScreenshot(config(), closed.session.id, { pr: 12, prompt: "x" }, { checkModel: ok, spawn: () => 1 })).toThrow("only open session PRs");
-    const open = fixture();
-    expect(() => startScreenshot(config(false), open.session.id, { pr: "#12", prompt: "x" }, { checkModel: ok, spawn: () => 1 })).toThrow("no boot configuration");
-    expect(() => startScreenshot(config(), open.session.id, { pr: 99, prompt: "x" }, { checkModel: ok, spawn: () => 1 })).toThrow("isn't a PR in this session");
-    // The fixture's own screenshot agent is pending.
-    expect(() => startScreenshot(config(), open.session.id, { pr: "https://github.com/acme/web/pull/12", prompt: "x" }, { checkModel: ok, spawn: () => 1 })).toThrow("already pending");
+describe("finish_screenshots", () => {
+  function publishingGh() {
+    return fakeGh((args) => {
+      if (args[1] === "repos/acme/web/pulls/12" && args.length === 2) return JSON.stringify({ body: "Desc", base: { ref: "main" } });
+      if (args[1]?.startsWith("repos/acme/web/contents/")) return new Error("gh: Not Found (HTTP 404)");
+      if (args.includes("PUT")) return JSON.stringify({ commit: { sha: "c0ffee" } });
+      return JSON.stringify({ object: { sha: "base1" } });
+    });
+  }
+
+  test("publishes through gh once; calling it again returns the recorded outcome", async () => {
+    const { session, agent } = fixture();
+    const dir = scratch();
+    writeFileSync(join(dir, "a.jpg"), JPEG);
+    attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "a.jpg"), caption: "Home" });
+    const { gh, calls } = publishingGh();
+    const first = await finishScreenshots(config(), agent.id, { gh });
+    expect(first.status).toBe("published");
+    expect(calls.find((c) => c.includes("PUT"))![3]).toBe(`repos/acme/web/contents/pr-12/${agent.id}-home.jpg`);
+    const count = calls.length;
+    expect(await finishScreenshots(config(), agent.id, { gh })).toEqual(first);
+    expect(calls).toHaveLength(count);
   });
 
-  test("refuses a model that isn't offered, otherwise starts with roles.agent", () => {
+  test("the MCP tool publishes and tells the model to let the human exit", async () => {
+    const { session, agent } = fixture();
+    const dir = scratch();
+    writeFileSync(join(dir, "a.png"), PNG);
+    const { gh } = publishingGh();
+    const { server, cleanup } = createCoordinationServer(session.id, agent.id, { screenshot: { loadConfig: async () => config(), gh } });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const unboot = spyOn(screenshotBoot, "unbootForAgent").mockReturnValue([]);
+    try {
+      await client.callTool({ name: "attach_screenshot", arguments: { path: join(dir, "a.png"), caption: "Home" } });
+      const result = await client.callTool({ name: "finish_screenshots", arguments: {} });
+      const body = JSON.parse((result.content as { text: string }[])[0]!.text);
+      expect(body).toMatchObject({ status: "published" });
+      expect(body.next).toContain("can exit");
+    } finally { await client.close(); cleanup(); unboot.mockRestore(); }
+  });
+});
+
+describe("attended screenshot session wrapper", () => {
+  const noCleanup = { unboot: () => [], restore: () => {} } as any;
+  function ready() {
+    const f = fixture();
+    setAgentWorktree(f.agent.id, scratch(), "tack/shot");
+    return f;
+  }
+
+  test("exiting without finish publishes nothing, records not_published and keeps the attachments", async () => {
+    const { session, agent } = ready();
+    const dir = scratch();
+    writeFileSync(join(dir, "a.png"), PNG);
+    let spawned: { command: string; args: string[] } | null = null;
+    const result = await runScreenshotSession(config(), agent.id, {
+      bin: "claude", prepare: () => {}, chromeSupported: () => true, waitForAttach: async () => {}, cleanup: noCleanup,
+      spawn: async (spec) => {
+        spawned = spec;
+        expect(getAgent(agent.id)!.status).toBe("running");
+        attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "a.png"), caption: "Home" });
+        return { code: 0 };
+      },
+    });
+    expect(spawned!.args).toContain("--chrome");
+    expect(result.status).toBe("done");
+    expect(readScreenshotPublish(session.id, agent.id)?.status).toBe("not_published");
+    expect(screenshotOutput(session.id, agent.id).screenshotPublish).toEqual({ status: "not_published" });
+    expect(listSessionDocuments(session.id)).toHaveLength(1);
+    expect(readArtifact(getAgent(agent.id)!.output_ref)).toContain("Publish: not_published");
+  });
+
+  test("a non-zero exit fails the row with the reason and still tears down boots", async () => {
+    const { session, agent } = ready();
+    const calls: string[] = [];
+    await runScreenshotSession(config(), agent.id, {
+      bin: "claude", prepare: () => {}, chromeSupported: () => true, waitForAttach: async () => {},
+      cleanup: { unboot: (() => { calls.push("unboot"); return []; }) as any, restore: (() => { calls.push("restore"); }) as any },
+      spawn: async () => ({ code: 3 }),
+    });
+    expect(getAgent(agent.id)).toMatchObject({ status: "failed", error: "claude exited with code 3" });
+    expect(calls).toEqual(["unboot", "restore"]);
+    expect(readScreenshotPublish(session.id, agent.id)?.status).toBe("not_published");
+  });
+
+  test("a claude without --chrome fails the row naming the required version, without spawning", async () => {
+    const { agent } = ready();
+    let spawned = false;
+    await runScreenshotSession(config(), agent.id, { bin: "claude", prepare: () => {}, chromeSupported: () => false, cleanup: noCleanup, spawn: async () => { spawned = true; return { code: 0 }; } });
+    expect(spawned).toBe(false);
+    expect(getAgent(agent.id)!.status).toBe("failed");
+    expect(getAgent(agent.id)!.error).toMatch(/no --chrome flag.*Claude Code \d+\.\d+\.\d+ or later/);
+  });
+
+  test("a row whose model is not claude fails instead of launching", async () => {
+    const { agent } = ready();
+    getDb().prepare("UPDATE agents SET model = 'gpt' WHERE id = ?").run(agent.id);
+    let spawned = false;
+    await runScreenshotSession(config(true, { models: [CLAUDE, CODEX] }), agent.id, { bin: "claude", prepare: () => {}, chromeSupported: () => true, cleanup: noCleanup, spawn: async () => { spawned = true; return { code: 0 }; } });
+    expect(spawned).toBe(false);
+    expect(getAgent(agent.id)!.error).toContain("only Claude Code offers");
+  });
+
+  test("a stop recorded while running is kept", async () => {
+    const { agent } = ready();
+    await runScreenshotSession(config(), agent.id, {
+      bin: "claude", prepare: () => {}, chromeSupported: () => true, waitForAttach: async () => {}, cleanup: noCleanup,
+      spawn: async () => { setAgentStatus(agent.id, "stopped"); return { code: 1 }; },
+    });
+    expect(getAgent(agent.id)!.status).toBe("stopped");
+  });
+
+  test("the session context covers the attended steps and what to show", () => {
+    let body = "";
+    const writer = spyOn(store, "writeContextFile").mockImplementation((_s, _n, text) => { body = text; return "/dev/null"; });
+    try {
+      buildScreenshotSessionContext({ sessionId: "ses_ctx", agentId: "agt_ctx", projectName: "web", pr: { number: 12, url: "https://github.com/acme/web/pull/12", headBranch: "feature" }, prompt: "the settings page", carriedOver: ["Home"] });
+    } finally { writer.mockRestore(); }
+    expect(body).toContain("screenshot session for PR #12");
+    expect(body).toContain("the settings page");
+    for (const text of ["`boot_app`", "`tabs_context_mcp`", "`tabs_create_mcp`", "`save_to_disk: true`", "`attach_screenshot`", "`finish_screenshots`", "`/chrome`", "localhost, 127.0.0.1 or [::1]", "Never type credentials or real member data"])
+      expect(body).toContain(text);
+    expect(body).toContain("- Home");
+    expect(body).not.toContain("headless");
+  });
+});
+
+describe("startScreenshot", () => {
+  const ok = () => ({ ok: true as const });
+  const worktree = (() => ({ repo: "/repo/web", path: "/wt/shot", branch: "tack/shot", base: "abc" })) as any;
+  test("refuses closed PRs, projects without boot, and a busy PR", () => {
+    const closed = fixture({ state: "closed" });
+    expect(() => startScreenshot(config(), closed.session.id, { pr: 12, prompt: "x" }, { checkModel: ok, worktree, launch: () => true })).toThrow("only open session PRs");
+    const open = fixture();
+    expect(() => startScreenshot(config(false), open.session.id, { pr: "#12", prompt: "x" }, { checkModel: ok, worktree, launch: () => true })).toThrow("no boot configuration");
+    expect(() => startScreenshot(config(), open.session.id, { pr: 99, prompt: "x" }, { checkModel: ok, worktree, launch: () => true })).toThrow("isn't a PR in this session");
+    expect(() => startScreenshot(config(), open.session.id, { pr: "https://github.com/acme/web/pull/12", prompt: "x" }, { checkModel: ok, worktree, launch: () => true })).toThrow("already pending");
+  });
+
+  test("creates the row and its PR-head worktree, parks it for the human and never spawns the headless runner", () => {
     const { session, agent } = fixture();
     setAgentStatus(agent.id, "done");
-    expect(() => startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: () => ({ ok: false, message: "m is not offered" }), spawn: () => 1 })).toThrow("Refusing to screenshot: m is not offered");
-    const spawned: string[] = [];
-    const result = startScreenshot(config(), session.id, { pr: 12, prompt: "the settings page" }, { checkModel: ok, spawn: (_s, id) => { spawned.push(id); return 1; } });
-    expect(result).toMatchObject({ pr: 12, model: "m" });
-    expect(spawned).toEqual([result.agentId]);
-    const row = getAgent(result.agentId)!;
-    expect(row).toMatchObject({ kind: "screenshot", session_pr_id: agent.session_pr_id });
-    expect(readArtifact(row.prompt_ref)).toContain("the settings page");
+    expect(() => startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: () => ({ ok: false, message: "m is not offered" }), worktree, launch: () => true })).toThrow("Refusing to screenshot: m is not offered");
+    const runner = spyOn(detached, "spawnAgentRunner");
+    const launched: string[] = [];
+    try {
+      const result = startScreenshot(config(), session.id, { pr: 12, prompt: "the settings page" }, { checkModel: ok, worktree, launch: (_s, a) => { launched.push(a.worktree_path!); return true; } });
+      expect(result).toMatchObject({ pr: 12, model: "m", launched: true, attach: `tack session screenshot ${session.id} --attach ${result.agentId}` });
+      expect(result.note).toContain("Chrome open and the Claude in Chrome extension connected");
+      expect(launched).toEqual(["/wt/shot"]);
+      expect(runner).not.toHaveBeenCalled();
+      const row = getAgent(result.agentId)!;
+      expect(row).toMatchObject({ kind: "screenshot", status: "pending", session_pr_id: agent.session_pr_id, worktree_path: "/wt/shot", branch: "tack/shot" });
+      expect(readArtifact(row.prompt_ref)).toContain("the settings page");
+    } finally { runner.mockRestore(); }
+  });
+
+  test("without tmux the note says the attach command runs it in the foreground", () => {
+    const { session, agent } = fixture();
+    setAgentStatus(agent.id, "done");
+    const result = startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: ok, worktree, launch: () => false });
+    expect(result.launched).toBe(false);
+    expect(result.note).toContain("foreground");
+  });
+
+  test("a rerun carries over the attachments of a run that never published", () => {
+    const { session, agent } = fixture();
+    const dir = scratch();
+    writeFileSync(join(dir, "a.png"), PNG);
+    attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "a.png"), caption: "Home" });
+    stopAgent(agent.id);
+    expect(readScreenshotPublish(session.id, agent.id)?.status).toBe("not_published");
+    const result = startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: ok, worktree, launch: () => true });
+    expect(result.carriedOver).toBe(1);
+    expect(readScreenshotManifest(session.id, result.agentId).map((e) => e.caption)).toEqual(["Home"]);
+  });
+
+  test("the headless runner refuses screenshot rows", async () => {
+    const { agent } = fixture();
+    await expect(runAgent(agent.id, config()).next()).rejects.toThrow("attended screenshot session");
   });
 });
 
@@ -590,11 +593,11 @@ async function toolNames(sessionId: string, agentId: string): Promise<string[]> 
 }
 
 describe("coordination server", () => {
-  test("registers screenshot tools only for screenshot agents", async () => {
+  test("screenshot sessions get only the screenshot tools, and no other kind gets them", async () => {
     const shot = fixture();
     const worker = fixture({ kind: null });
     const fix = fixture({ kind: "pr_fix" });
-    expect(await toolNames(shot.session.id, shot.agent.id)).toEqual(expect.arrayContaining([...SCREENSHOT_TOOLS]));
+    expect((await toolNames(shot.session.id, shot.agent.id)).sort()).toEqual([...SCREENSHOT_TOOLS].sort());
     for (const other of [worker, fix]) {
       const names = await toolNames(other.session.id, other.agent.id);
       expect(names).toContain("read_shared_context");
@@ -686,21 +689,32 @@ describe("coordination server", () => {
 
 });
 
-test("screenshot agents get a capture-only context", () => {
-  let body = "";
-  const writer = spyOn(store, "writeContextFile").mockImplementation((_s, _n, text) => { body = text; return "/dev/null"; });
-  try {
-    buildAgentContext({ sessionId: "ses_ctx", agentId: "agt_ctx", projectName: "web", kind: "screenshot", screenshotPr: { number: 12, url: "https://github.com/acme/web/pull/12", headBranch: "feature" } });
-  } finally { writer.mockRestore(); }
-  expect(body).toContain("You are a screenshot agent for PR #12");
-  for (const tool of SCREENSHOT_TOOLS) expect(body).toContain(`\`${tool}\``);
-  expect(body).toContain("Never enter credentials");
-  expect(body).toContain("Never run `gh`");
-  expect(body).not.toContain("commit ALL of your changes");
-  expect(body).toContain("Chrome's enterprise policy disallows DevTools remote debugging, stop immediately");
+test("the dashboard attaches to pending or running screenshot sessions", () => {
+  expect(screenshotAttachable({ kind: "screenshot", status: "running" })).toBe(true);
+  expect(screenshotAttachable({ kind: "screenshot", status: "pending" })).toBe(true);
+  expect(screenshotAttachable({ kind: "screenshot", status: "done" })).toBe(false);
+  expect(screenshotAttachable({ kind: null, status: "running" })).toBe(false);
+  expect(dashboardLaunchCommand({ kind: "screenshot", sessionId: "ses_1", agentId: "agt_1" }).args.slice(-4)).toEqual(["screenshot", "ses_1", "--attach", "agt_1"]);
 });
 
-test("browser.chromePath is accepted by the config schema", () => {
-  const parsed = ConfigSchema.parse({ roles: { supervisor: "x", agent: "x", summary: "x" }, browser: { chromePath: "/opt/chrome" } });
-  expect(parsed.browser?.chromePath).toBe("/opt/chrome");
+describe("browser.chromePath", () => {
+  test("is still accepted by the config schema", () => {
+    const parsed = ConfigSchema.parse({ roles: { supervisor: "x", agent: "x", summary: "x" }, browser: { chromePath: "/opt/chrome" } });
+    expect(parsed.browser?.chromePath).toBe("/opt/chrome");
+  });
+
+  test("loads, is ignored and warns once", async () => {
+    const dir = scratch();
+    const path = join(dir, "config.ts");
+    writeFileSync(path, `export default ${JSON.stringify({
+      models: [CLAUDE], roles: { supervisor: "m", agent: "m", summary: "m" }, browser: { chromePath: "/opt/chrome" },
+    })};\n`);
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const loaded = await loadConfig(path);
+      await loadConfig(path);
+      expect(loaded).not.toHaveProperty("browser");
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes(CHROME_PATH_DEPRECATION))).toHaveLength(1);
+    } finally { warn.mockRestore(); }
+  });
 });

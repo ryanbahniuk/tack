@@ -14,8 +14,8 @@ export type CostSource = "runtime" | "pricing";
  * inspect another worker through a configured persona and only report findings.
  * `manual` is a human's hand-edited workspace: a worker-shaped row (own worktree,
  * PR-able) that has no runtime conversation and must never be executed.
- * `screenshot` agents check out a session PR's head read-only, boot it and capture
- * screenshots through Tack-run MCP tools; Tack uploads them to the PR afterwards. */
+ * `screenshot` rows are attended Claude in Chrome sessions on a session PR's head:
+ * the human attaches, and Tack's MCP tools boot the app and publish to the PR. */
 export type AgentKind = "pr_fix" | "review" | "manual" | "screenshot";
 export type AgentFixOutcome = "pushed" | "awaiting_signature" | "no_changes" | "push_rejected" | "not_pushed" | "stopped" | "failed";
 /** GitHub's mergeability verdict for a PR. UNKNOWN = not computed yet (retry later). */

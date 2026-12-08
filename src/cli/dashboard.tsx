@@ -308,10 +308,18 @@ type Launch =
   | { kind: "create" }
   | { kind: "config" }
   | { kind: "output"; ref: string; title: string }
-  | { kind: "follow"; agentId: string };
+  | { kind: "follow"; agentId: string }
+  /** Join a pending or running attended screenshot session. */
+  | { kind: "screenshot"; sessionId: string; agentId: string };
 
-export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "create" | "resume" }>) {
+/** A screenshot session the human can still join from the agent picker. */
+export function screenshotAttachable(a: Pick<AgentRow, "kind" | "status">): boolean {
+  return a.kind === "screenshot" && (a.status === "pending" || a.status === "running");
+}
+
+export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "create" | "resume" | "screenshot" }>) {
   if (launch.kind === "ops") return selfCommand(["ops"]);
+  if (launch.kind === "screenshot") return selfCommand(["session", "screenshot", launch.sessionId, "--attach", launch.agentId]);
   if (launch.kind === "create") return selfCommand(["session", "create"]);
   return selfCommand(["session", "resume", launch.id, ...(launch.message ? ["--message", launch.message] : [])]);
 }
@@ -1497,6 +1505,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         onLaunch({ kind: "edit", path: target.path, agentId: a.id });
         return exit();
       }
+      if (input === "a" || key.return) {
+        const a = agents[Math.min(agentCursor, agents.length - 1)];
+        if (a && screenshotAttachable(a)) {
+          onLaunch({ kind: "screenshot", sessionId: a.session_id, agentId: a.id });
+          return exit();
+        }
+        if (input === "a") return setRowStatus(pickerView.session.id, "info", a ? `${a.id} is not a pending or running screenshot session` : "no agent selected");
+      }
       if (key.return || input === "o" || input === "v") {
         const a = agents[Math.min(agentCursor, agents.length - 1)];
         if (!a) return;
@@ -2029,7 +2045,7 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
-        <Text dimColor>j/k move · enter/v view output · e edit worktree · n workspace shell · esc/q back</Text>
+        <Text dimColor>j/k move · enter/v view output · a attach screenshot session · e edit worktree · n workspace shell · esc/q back</Text>
       </Box>
     </Box>
   );

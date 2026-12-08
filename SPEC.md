@@ -908,80 +908,102 @@ reason `"permission"` and remove the marker:
 `idle_prompt` doesn't clear it. The PostToolUse hook is an `sh` guard on the marker,
 so an ordinary tool call never starts a Tack process.
 
-### Screenshot agents
+### Screenshot sessions
 
-The supervisor's `screenshot_pr { pr, prompt, model? }` (plan-gated) starts an agent with
-`kind = 'screenshot'` for one open session PR whose project has `boot` configured. It
-refuses closed or merged PRs, projects without `boot`, a PR that already has a pending or
-running screenshot agent, and models the login doesn't offer; the model defaults to
-`roles.agent`. The row carries `session_pr_id`, and its worktree is checked out at the PR
-head (`ensurePrWorktree`), read-only by intent: its diff is never captured.
+Screenshots are taken in an **attended** Claude Code session that uses Claude in Chrome:
+the human's real Chrome, driven through the extension. (An earlier design launched a
+headless Chrome over `--remote-debugging-port`; managed Chrome policies that set
+`RemoteDebuggingAllowed = false` drop that socket seconds after launch, so it was removed.
+Tack never tries to get around that policy.)
 
-Running the app or a browser from the agent's shell fails: boot recipes reach outside the
-OS sandbox (nvm, Docker, ports) and launching Chrome raises a permission prompt nobody can
-answer. So every privileged step is a tool on the agent's own coordination MCP server
-(`tack __mcp`), which the runtime CLI spawns outside the shell sandbox, and is registered only
-for this kind. `agentSandbox` is not widened.
+The supervisor's `screenshot_pr { pr, prompt, model? }` (plan-gated) and the CLI
+`tack session screenshot <session> --pr <n> [--prompt …] [--model k]` both call
+`startScreenshot`. It refuses closed or merged PRs, PRs with no head branch, projects
+without `boot`, a PR that already has a pending or running screenshot row, models the login
+doesn't offer, and any model that isn't claude (Claude in Chrome is a Claude Code feature).
+The model defaults to the first claude candidate of `roles.agent`, then the first configured
+claude model. It creates the `kind = 'screenshot'` row (`session_pr_id` set) and its PR-head
+worktree (`ensurePrWorktree`). With tmux, it parks `tack __screenshot-session <session> <agent>`
+in a detached session on Tack's tmux server (`tack-shot-<agent>`). It never starts a headless
+runner, and `runAgent` refuses screenshot rows. It returns `{ agentId, pr, model, attach,
+launched, note, carriedOver? }`. `attach` is `tack session screenshot <session> --attach
+<agent>`, and the note says the human must attach with Chrome open and the extension connected.
+`--attach` joins the tmux pane. Without tmux, it runs the wrapper in the foreground when the
+row is still pending. The CLI `--pr` form starts the session and attaches right away. The
+dashboard agent picker attaches with `a` (or Enter) on a pending or running screenshot row.
 
-- `boot_app { projects? }` runs `bootSession` for the agent's project pinned to its own
-  worktree, plus any other requested project from its existing session worktree (skipped with
-  the reason when there is none; one already running in the session is left alone). It never
-  steals a lock, then polls each plan's `status` probe for up to 180s and returns
-  `{ project, status, url, error?, logTail? }` per project. Screenshot worktrees never count
-  for automatic boot selection or the servers listing; they boot only by explicit agent id.
-- `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_wait_for`,
-  `browser_eval`, `browser_set_viewport` and `browser_screenshot` drive one lazily launched
-  headless Chrome per agent (`--headless=new`, a throwaway `--user-data-dir`, DevTools over
-  Bun's WebSocket; no automation dependency). Chrome comes from `browser.chromePath` or is
-  autodetected (macOS Google Chrome then Chromium; Linux `google-chrome`, `chromium`,
-  `chromium-browser`). Navigation accepts only http(s) on `localhost`, `127.0.0.1` and
-  `[::1]`, and any action that leaves those hosts resets the page to `about:blank`.
-  Screenshots are written to `<artifacts>/<session>/<agent>/screenshots/<slug>.png` and
-  returned as an MCP image so the model can check them.
-  Chrome runs with the standard automation flags (mock keychain, basic password store, no
-  background networking, component updates, sync, extensions or crash reporter), and its
-  stdout/stderr go to `<artifacts>/<session>/<agent>/chrome.log`, truncated per launch. When
-  the DevTools socket closes, Tack drops the page, kills that Chrome, records a one-line reason
-  (exit code or signal plus the log tail, else the socket close code) and relaunches lazily
-  with the current viewport. `browser_navigate` retries once and returns
-  `browserRestarted: true, previousCrash`; other actions fail with a "restarted; call
-  browser_navigate again" error until it does. After three crashes in one run Tack stops
-  relaunching and fails with the reasons and the `chrome.log` path. `boot_app` never touches
-  the browser.
-  A managed Chrome whose enterprise policy sets `RemoteDebuggingAllowed` to false logs
-  "DevTools remote debugging is disallowed by the system admin" to `chrome.log`, either
-  while `launchChrome` waits for `DevToolsActivePort` (local policy) or seconds later when
-  cloud policy loads and Chrome drops the DevTools socket with code 1006 but keeps running.
-  Tack checks the whole log for that marker at launch and, after a socket drop, within the
-  same exit grace it gives Chrome to exit. A match is terminal: Tack kills Chrome, never
-  relaunches it, does not count it toward the crash cap, and every browser tool (including
-  `browser_navigate`'s retry) fails at once with an error naming the policy and the
-  `chrome.log` path and telling the agent to stop and report it. The error never suggests
-  bypassing the policy; the supervisor tells the human instead of retrying `screenshot_pr`.
-- `attach_screenshot { path, caption }` accepts only a PNG whose realpath is in that
-  directory, links it as a session document (`added_by = 'agent'`, title = caption) and
-  appends it to `screenshots.manifest.json`. At most five per run.
+The wrapper marks the row running (its pid), waits in tmux until a client attaches, then
+spawns `claude` with `ClaudeRuntime.interactiveCommand` in the worktree:
 
-When the run ends, `runAgent` publishes before writing the terminal status, so
-`wait_for_agents` returns with the outcome. After a successful run with at least one
-attachment, Tack uses `gh` (an injectable runner) and the PR URL's repository: it creates
-`tack/screenshots/<session>` from the PR base's head if missing, `PUT`s each image to
-`pr-<n>/<agent>-<slug>.png` on that branch (`Add screenshot for #<n>`), and embeds the
-commit-pinned blob URL with `?raw=true`. The PR head branch and diff are never touched. It
-then re-reads the live PR body, replaces or appends the block between
+- `--chrome`, after a `claude --help` probe; a CLI without it fails the row naming the
+  required Claude Code version.
+- Read-only and shell-less: Edit, Write, MultiEdit, NotebookEdit and Bash are denied, as are
+  the subagent and plan-mode tools.
+- Only the `tack` coordination server (`tack __mcp`), which registers just `boot_app`,
+  `attach_screenshot` and `finish_screenshots` for this kind. The server is auto-allowed.
+  `attach_screenshot` and `finish_screenshots` are `approvalTools` whose ask hook is
+  `tack __screenshot-approve`, printing "Attach this screenshot (published to PR #N on
+  finish)?" and "Publish N screenshots to PR #N's description?" with the live count
+  (`RunOptions.approvalPrompts`).
+- `mcp__claude-in-chrome__*` is never pre-allowed, so Claude Code's and the extension's own
+  prompts stay. A PreToolUse hook on `navigate` and `tabs_create_mcp`
+  (`tack __screenshot-url-guard`, `RunOptions.preToolUseHooks`) denies any url-bearing input
+  that isn't http(s) on `localhost`, `127.0.0.1` or `[::1]` (a scheme-less value is read as
+  https, as `navigate` does; `back`/`forward` pass). It prints nothing otherwise and never
+  allows.
+- An `--append-system-prompt-file` (`buildScreenshotSessionContext`) with the PR, what to
+  show and the steps: `boot_app`; a new tab via `tabs_context_mcp` then `tabs_create_mcp`;
+  localhost only; no credentials or real member data; `computer` `screenshot` with
+  `save_to_disk: true`; look; `attach_screenshot` with the saved path and a caption (at
+  most 5); `finish_screenshots`. If the Chrome tools are missing, it tells the human to run
+  `/chrome` and stops. A short kickoff prompt seeds the first turn.
+
+`prepareInteractive` records workspace trust for the worktree only; no allow rules are
+written into the PR checkout.
+
+- `boot_app { projects? }` runs `bootSession` for the row's project pinned to its own
+  worktree, plus any other requested project from its existing session worktree, takes over
+  locks held elsewhere (restored afterwards) and polls each `status` probe for up to 180s,
+  returning `{ project, status, url, error?, logTail? }`. Screenshot worktrees never count for
+  automatic boot selection or the servers listing.
+- `attach_screenshot { path, caption }` accepts any absolute path, since Claude in Chrome picks
+  the save location. It must be a regular file by `lstat` (symlinks refused) and is read
+  through one `O_NOFOLLOW` descriptor. It may be at most 10 MB and must be a PNG or JPEG by
+  magic bytes. Tack copies it to `<artifacts>/<session>/<agent>/screenshots/<caption-slug>.<png|jpg>`,
+  links the copy as a session document (`added_by = 'agent'`, title = caption) and records
+  `{ docId, path, file, caption }` in `screenshots.manifest.json`. At most five; attaching
+  the same source path again replaces its entry and document.
+- `finish_screenshots` publishes and is idempotent: a recorded `published` or
+  `no_screenshots` is returned as is. It returns the record and tells the model to tell the
+  human they can exit.
+
+Publishing (`publishScreenshots`, `gh` as an injectable runner, the PR URL's repository)
+creates `tack/screenshots/<session>` from the PR base's head if missing and `PUT`s each copy
+to `pr-<n>/<agent>-<file>` (PNG or JPEG) on that branch (`Add screenshot for #<n>`). It embeds
+the commit-pinned blob URL with `?raw=true`. The PR head branch and diff are never touched.
+It then re-reads the live PR body, replaces or appends the block between
 `<!-- tack:screenshots:start -->` and `<!-- tack:screenshots:end -->` (`## Screenshots`, then
 an image and caption line per entry), patches the body and stores it as the session PR's
-`body_ref`. Text outside the markers is never changed. `screenshots.publish.json` records
-`published`, `no_screenshots` or `failed`, and `read_agent_output` shows
-`screenshots: [{ docId, caption, path, url? }]` and `screenshotPublish`. A failure sets the
-agent error and keeps the documents; a later successful run retries it. The servers booted
-from the agent's own checkout are torn down at the end of every run, on `stopAgent`, and
-when its MCP server exits, which also kills Chrome and removes its profile.
+`body_ref`. Text outside the markers is never changed. A failure records `failed`, sets the
+agent error and keeps the documents; calling `finish_screenshots` again retries.
 
-Screenshot agents are excluded from `check_conflicts`, `open_pr`, `continue_agent` (run
-`screenshot_pr` again), `review_agent`, restart revival and PR discovery. The dashboard
-labels them `screenshot #<n>` and shows `published`, `publish failed` or `no screenshots`
-once done.
+When claude exits, the wrapper finalizes: it recovers token usage from the transcript (cost
+from pricing). If nothing was published, it records `screenshotPublish.status = "not_published"`
+and keeps the attachments. It writes a short output summary, unboots the row's servers,
+restores displaced ones, and sets `done` on a normal exit or `failed` with the reason. SIGTERM
+or SIGHUP (stop, or the tmux session closing) finalizes the same way. `stopAgent` also kills
+the tmux session, records `not_published` and unboots, in case the wrapper never started. A
+stop that is already recorded is kept. A later `screenshot_pr` for the same PR carries over
+the manifest of the latest `not_published` or `failed` run so it can publish. `read_agent_output`
+shows `screenshots: [{ docId, caption, path, url? }]` and `screenshotPublish`.
+
+Screenshot rows are excluded from `check_conflicts`, `open_pr`, `continue_agent` (run
+`screenshot_pr` again), `review_agent`, restart revival, archive/unarchive resumption and PR
+discovery. The dashboard labels them `screenshot #<n>` and shows `attach` while pending, then
+`published`, `publish failed`, `no screenshots` or `not published` once done.
+`browser.chromePath` is still accepted by the config schema but ignored, with one warning at
+load. Tests inject the claude spawn, the `--chrome` probe and the `GhRunner`; they never
+launch Chrome or claude, or call GitHub.
 
 ### Worktree editing and manual workspaces
 

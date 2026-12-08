@@ -1,22 +1,25 @@
-import { computePreflight } from "../agent/preflight";
 import { prepareAgent } from "../agent/execute";
-import { spawnAgentRunner } from "../agent/detached";
 import type { TackConfig } from "../config/schema";
-import { modelForRole, resolveModel } from "../config/load";
-import { getSession, listAgents, listSessionPrs } from "../db";
+import { getDb, getSession, listAgents, listSessionPrs, setAgentError, setAgentStatus, setAgentWorktree } from "../db";
 import { checkModelOffered } from "../runtimes/availability";
+import { ensurePrWorktree } from "../worktree/worktree";
+import { carryOverScreenshots, readScreenshotPublish } from "../screenshot/attach";
+import { screenshotAttachCommand, screenshotModel, screenshotSessionNote, startScreenshotTmux } from "../screenshot/session";
 import { resolveSessionPr } from "./pr-ref";
 
 /**
- * Starts a screenshot agent for one open session PR (supervisor `screenshot_pr`).
- * Refuses up front — before any row exists — when the PR can't be booted or is
- * already being captured, so a refusal never leaves a stray agent behind.
+ * Starts an attended screenshot session for one open session PR (supervisor
+ * `screenshot_pr`, CLI `tack session screenshot`). Refuses up front — before any
+ * row exists — when the PR can't be booted, is already being captured, or the
+ * model isn't claude, so a refusal never leaves a stray row behind. Creates the
+ * `screenshot` row and its PR-head worktree, then parks the session in tmux for the
+ * human to attach (`launched: false` without tmux; the attach command then runs it).
  */
 export function startScreenshot(
   config: TackConfig,
   sessionId: string,
   { pr: ref, prompt, model }: { pr: number | string; prompt: string; model?: string },
-  deps: { checkModel?: typeof checkModelOffered; spawn?: typeof spawnAgentRunner } = {},
+  deps: { checkModel?: typeof checkModelOffered; worktree?: typeof ensurePrWorktree; launch?: typeof startScreenshotTmux } = {},
 ) {
   const session = getSession(sessionId);
   if (!session) throw new Error(`Unknown session ${sessionId}`);
@@ -29,17 +32,34 @@ export function startScreenshot(
   if (!project) throw new Error(`${tag} belongs to unknown project "${pr.project_name ?? "?"}".`);
   if (!project.boot)
     throw new Error(`Project ${project.name} has no boot configuration, so Tack can't start its app. Ask the human to add \`boot\` to it with \`tack config edit\`.`);
-  const busy = listAgents(sessionId).find((a) => a.kind === "screenshot" && a.session_pr_id === pr.id && (a.status === "pending" || a.status === "running"));
-  if (busy) throw new Error(`Screenshot agent ${busy.id} is already ${busy.status} for ${tag}; wait for it with wait_for_agents.`);
-  const m = model ? resolveModel(config, model) : modelForRole(config, "agent");
+  const shots = listAgents(sessionId).filter((a) => a.kind === "screenshot" && a.session_pr_id === pr.id);
+  const busy = shots.find((a) => a.status === "pending" || a.status === "running");
+  if (busy) throw new Error(`Screenshot session ${busy.id} is already ${busy.status} for ${tag}; the human attaches with \`${screenshotAttachCommand(sessionId, busy.id)}\`.`);
+  const m = screenshotModel(config, model);
   const offered = (deps.checkModel ?? checkModelOffered)(config, m);
   if (!offered.ok) throw new Error(`Refusing to screenshot: ${offered.message}`);
-  const agent = prepareAgent({
-    session, project, model: m, kind: "screenshot", sessionPrId: pr.id,
-    prompt: `Capture screenshots of PR #${pr.number} (${pr.url}) in the running app.\n\nWhat to show:\n${prompt.trim()}`,
-  });
-  let preflight;
-  try { preflight = computePreflight(config, m); } catch { /* runner reports the failure */ }
-  (deps.spawn ?? spawnAgentRunner)(session.id, agent.id, { preflight });
-  return { agentId: agent.id, pr: pr.number, model: m.key };
+  const agent = prepareAgent({ session, project, model: m, kind: "screenshot", sessionPrId: pr.id, prompt: prompt.trim() });
+  let worktreePath: string;
+  try {
+    const worktree = (deps.worktree ?? ensurePrWorktree)(project.path, session.id, agent.id, pr.head_branch);
+    setAgentWorktree(agent.id, worktree.path, worktree.branch);
+    getDb().prepare("UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
+    worktreePath = worktree.path;
+  } catch (error) {
+    setAgentError(agent.id, `Could not check out ${tag}: ${(error as Error).message}`);
+    setAgentStatus(agent.id, "failed");
+    throw error;
+  }
+  const unpublished = [...shots].reverse().find((a) => ["not_published", "failed"].includes(readScreenshotPublish(sessionId, a.id)?.status ?? ""));
+  const carried = unpublished ? carryOverScreenshots(sessionId, unpublished.id, agent.id).length : 0;
+  const launched = (deps.launch ?? startScreenshotTmux)(sessionId, { id: agent.id, worktree_path: worktreePath });
+  return {
+    agentId: agent.id,
+    pr: pr.number,
+    model: m.key,
+    attach: screenshotAttachCommand(sessionId, agent.id),
+    launched,
+    ...(carried ? { carriedOver: carried } : {}),
+    note: screenshotSessionNote(launched),
+  };
 }

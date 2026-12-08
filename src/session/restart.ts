@@ -27,8 +27,8 @@ export { RESTART_MESSAGE } from "./refresh-message";
  *   be skipped by the `!post_fixed_at` filter and its commits never pushed, and a
  *   revive racing the watcher could be failed mid-run. The watcher already owns
  *   recovery for these.
- * - `screenshot` rows booted servers and a browser that died with them, and Tack
- *   publishes their images when the run ends; run `screenshot_pr` again instead.
+ * - `screenshot` rows are attended sessions the human drives; a lost one is
+ *   finalized by its wrapper, and `screenshot_pr` again starts a new one.
  * - `review` rows ARE revived. They only report through `report_review` and have
  *   no post-step, so a review that finishes late is read like any other result.
  *
