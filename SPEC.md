@@ -948,6 +948,16 @@ for this kind. `agentSandbox` is not widened.
   browser_navigate again" error until it does. After three crashes in one run Tack stops
   relaunching and fails with the reasons and the `chrome.log` path. `boot_app` never touches
   the browser.
+  A managed Chrome whose enterprise policy sets `RemoteDebuggingAllowed` to false logs
+  "DevTools remote debugging is disallowed by the system admin" to `chrome.log`, either
+  while `launchChrome` waits for `DevToolsActivePort` (local policy) or seconds later when
+  cloud policy loads and Chrome drops the DevTools socket with code 1006 but keeps running.
+  Tack checks the whole log for that marker at launch and, after a socket drop, within the
+  same exit grace it gives Chrome to exit. A match is terminal: Tack kills Chrome, never
+  relaunches it, does not count it toward the crash cap, and every browser tool (including
+  `browser_navigate`'s retry) fails at once with an error naming the policy and the
+  `chrome.log` path and telling the agent to stop and report it. The error never suggests
+  bypassing the policy; the supervisor tells the human instead of retrying `screenshot_pr`.
 - `attach_screenshot { path, caption }` accepts only a PNG whose realpath is in that
   directory, links it as a session document (`added_by = 'agent'`, title = caption) and
   appends it to `screenshots.manifest.json`. At most five per run.

@@ -102,6 +102,9 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       "- Tack relaunches its headless Chrome itself if it stops; `boot_app` does not restart the browser. After a",
       "  restart, page state is lost: call `browser_navigate` again. If the browser keeps failing, stop and report",
       "  the error verbatim, including the chrome.log path it names.",
+      "- If a browser tool says Chrome's enterprise policy disallows DevTools remote debugging, stop immediately",
+      "  and report that error verbatim. Don't retry, don't call `boot_app` again, and don't try other browsers or",
+      "  workarounds.",
     ].join("\n"));
   }
 

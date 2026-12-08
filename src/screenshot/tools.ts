@@ -6,7 +6,7 @@ import { agentScreenshotsDir } from "../artifacts/store";
 import { MAX_SCREENSHOTS, attachScreenshot } from "./attach";
 import { bootForAgent, type BootDeps } from "./boot";
 import { BrowserSession, attachToPage, type PageTarget } from "./browser";
-import { DEFAULT_VIEWPORT, connectCdp, describeChromeExit, launchChrome, resolveChromePath } from "./chrome";
+import { ChromePolicyBlockedError, DEFAULT_VIEWPORT, chromePolicyBlockedMessage, connectCdp, describeChromeExit, launchChrome, resolveChromePath } from "./chrome";
 
 export const SCREENSHOT_TOOLS = [
   "boot_app", "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
@@ -31,10 +31,16 @@ async function launchPage(config: TackConfig, opts: { viewport: typeof DEFAULT_V
   try {
     const transport = await connectCdp(chrome.wsUrl);
     const sessionId = await attachToPage(transport);
-    return { transport, sessionId, close: () => { transport.close(); chrome.kill(); }, describeExit: () => describeChromeExit(chrome) };
+    return {
+      transport, sessionId,
+      close: () => { transport.close(); chrome.kill(); },
+      describeExit: () => describeChromeExit(chrome),
+      policyBlocked: () => chrome.policyBlocked(),
+    };
   } catch (error) {
+    const blocked = chrome.policyBlocked();
     chrome.kill();
-    throw error;
+    throw blocked ? new ChromePolicyBlockedError(chromePolicyBlockedMessage(opts.logPath)) : error;
   }
 }
 
