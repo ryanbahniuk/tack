@@ -232,6 +232,58 @@ test("report_pr_feedback accepts dependency source IDs", async () => {
   } finally { register.mockRestore(); connect.mockRestore(); }
 });
 
+test("report_pr_feedback rejects empty dependency replies for every decision without recording", async () => {
+  const { spyOn } = await import("bun:test");
+  const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+  const { runCoordinationServer } = await import("../src/mcp/coordination-server");
+  const f = dependencyFixture(); await watchDependencies(f.session, f.config, () => {}, polling("merged", { tag: "v1.0", version: "1.0" }));
+  const row = listPrFeedback(f.downstream.id)[0]!;
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  assignPrFeedback([row.id], agent.id);
+  const connect = spyOn(McpServer.prototype, "connect").mockResolvedValue();
+  const register = spyOn(McpServer.prototype, "registerTool");
+  try {
+    await runCoordinationServer(f.session.id, agent.id);
+    const call = register.mock.calls.find(([name]) => name === "report_pr_feedback")!;
+    const schema = (call[1] as any).inputSchema.items;
+    const handler = call[2] as unknown as (value: unknown) => Promise<unknown>;
+    for (const decision of ["fixed", "declined", "not_applicable"]) {
+      const items = [{ sourceId: row.source_id, decision: "not_applicable", reply: "" }, { sourceId: row.source_id, decision, reply: "  " }];
+      await expect(handler({ items: schema.parse(items) })).rejects.toThrow("reply");
+      expect(listPrFeedback(f.downstream.id)[0]).toMatchObject({ decision: "pending", reply_ref: null });
+    }
+
+  } finally { register.mockRestore(); connect.mockRestore(); }
+});
+
+test("report_pr_feedback accepts empty declined and not_applicable reviews, but rejects fixed and CI empty replies atomically", async () => {
+  const { spyOn } = await import("bun:test");
+  const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+  const { runCoordinationServer } = await import("../src/mcp/coordination-server");
+  const { insertPrFeedback } = await import("../src/db");
+  const f = dependencyFixture();
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  const review = insertPrFeedback({ sessionPrId: f.downstream.id, sourceId: "review", sourceKind: "review_thread", bodyRef: "body" });
+  const ci = insertPrFeedback({ sessionPrId: f.downstream.id, sourceId: "ci", sourceKind: "ci_check", bodyRef: "body" });
+  assignPrFeedback([review.id, ci.id], agent.id);
+  const connect = spyOn(McpServer.prototype, "connect").mockResolvedValue();
+  const register = spyOn(McpServer.prototype, "registerTool");
+  try {
+    await runCoordinationServer(f.session.id, agent.id);
+    const call = register.mock.calls.find(([name]) => name === "report_pr_feedback")!;
+    const schema = (call[1] as any).inputSchema.items;
+    const handler = call[2] as unknown as (value: unknown) => Promise<unknown>;
+    for (const invalid of [{ sourceId: "review", decision: "fixed", reply: " " }, ...["fixed", "declined", "not_applicable"].map(decision => ({ sourceId: "ci", decision, reply: "" }))]) {
+      await expect(handler({ items: schema.parse([{ sourceId: "review", decision: "declined", reply: "" }, invalid]) })).rejects.toThrow("reply");
+      expect(listPrFeedback(f.downstream.id).every(row => row.decision === "pending" && !row.reply_ref)).toBe(true);
+    }
+    for (const decision of ["declined", "not_applicable"]) {
+      await handler({ items: schema.parse([{ sourceId: "review", decision, reply: "  " }]) });
+      expect(listPrFeedback(f.downstream.id).find(row => row.id === review.id)).toMatchObject({ decision, reply_ref: expect.any(String) });
+    }
+  } finally { register.mockRestore(); connect.mockRestore(); }
+});
+
 test("skips prereleases and non-containing tags, and prefers package tags", async () => {
   const comparisons: string[] = [];
   const runner: GhRunner = async args => {

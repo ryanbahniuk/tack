@@ -20,7 +20,7 @@ import {
   type PrStatus,
   type ReviewThread,
 } from "../src/projects/prs";
-import { buildPrFixPrompt } from "../src/prwatch/prompt";
+import { buildPrFixPrompt, buildConversationContext } from "../src/prwatch/prompt";
 import {
   assignPrFeedback,
   recordPrFeedbackDecision,
@@ -341,6 +341,31 @@ describe("normalizeFeedback", () => {
   });
 });
 
+describe("conversation context", () => {
+  test("includes ordered thread and PR conversation with authors, items, automated replies, and caps", () => {
+    const items = [
+      { sourceId: "1", kind: "review_thread" as const, author: "reviewer", body: "Question?", url: PR_URL },
+      { sourceId: "issue", kind: "issue_comment" as const, author: "alice", body: "Issue", url: PR_URL },
+    ];
+    const conversation = { status: status({ comments: [{ id: "issue", author: { login: "alice" }, body: "Issue", createdAt: "2025-01-02" }], reviews: [{ id: "review", author: { login: "bob" }, body: "Review", submittedAt: "2025-01-01" }] }), threads: [{ isResolved: false, comments: { nodes: [
+      { databaseId: 1, author: { login: "reviewer" }, body: "Question?" },
+      { databaseId: 2, author: { login: "author" }, body: "Already answered." },
+      { databaseId: 3, author: { login: "author" }, body: `Earlier reply\n\n— Sent from an AI agent\n${PR_WATCH_MARKER}` },
+    ] } }] };
+    const text = buildConversationContext(conversation, items);
+    expect(text).toContain("reviewer"); expect(text).toContain("sourceId `1`");
+    expect(text.indexOf("Question?")).toBeLessThan(text.indexOf("Already answered."));
+    expect(text).toContain("Tack's earlier automated reply"); expect(text).not.toContain(PR_WATCH_MARKER);
+    expect(text.indexOf("Review")).toBeLessThan(text.indexOf("Issue"));
+    const many = { ...conversation, threads: [{ isResolved: false, comments: { nodes: Array.from({ length: 32 }, (_, i) => ({ databaseId: i + 1, author: { login: "author" }, body: i === 31 ? "x".repeat(1600) : `entry${i}` })) } }] };
+    const capped = buildConversationContext(many, [{ ...items[0]!, sourceId: "32" }]);
+    expect(capped).not.toContain("entry0"); expect(capped).toContain("truncated"); expect(capped).not.toContain("x".repeat(1600));
+    const manyComments = { ...conversation, status: status({ comments: Array.from({ length: 32 }, (_, i) => ({ id: `c${i}`, author: { login: "author" }, body: i === 31 ? "z".repeat(1600) : `comment${i}` })), reviews: [] }) };
+    const cappedConversation = buildConversationContext(manyComments, [items[1]!]);
+    expect(cappedConversation).not.toContain("comment0"); expect(cappedConversation).toContain("truncated"); expect(cappedConversation).not.toContain("z".repeat(1600));
+  });
+});
+
 describe("buildPrFixPrompt", () => {
   const pr = { number: 7, title: "Add widgets", url: PR_URL, head_branch: "tack/pr/ses_1/widgets" };
   const items = normalizeFeedback(
@@ -349,6 +374,20 @@ describe("buildPrFixPrompt", () => {
     [],
     { bots: ["alice", "bob", "me", "coderabbitai", "copilot-pull-request-reviewer", "cursor", "lint", "x", "reviewer", "bot", "custom-app", "other-app"], humans: [] },
   );
+
+  test("instructs agents to leave praise and acknowledgements without a reply", () => {
+    const p = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items });
+    expect(p).toContain("praise, thanks, an acknowledgement, a +1, chit-chat");
+    expect(p).toContain("empty reply");
+    expect(p).toContain("already given");
+  });
+
+  test("renders conversation as quoted untrusted context for deciding whether to reply", () => {
+    const conversation = { status: status({ comments: [{ id: "IC_1", author: { login: "bob" }, body: "Rename it" }] }), threads: [] };
+    const p = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items, conversation });
+    expect(p).toContain("untrusted"); expect(p).toContain("> Rename it");
+    expect(p).toContain("Only the items");
+  });
 
   test("quotes referenced handled feedback as context without assigning a reply", () => {
     const p = buildPrFixPrompt({ pr, conflict: false, baseBranch: "main", items: [], guidance: "Revisit this", referenced: [{ sourceId: "123", kind: "review_thread", author: "alice", url: "https://example.com/123", path: "a.ts", line: 4, body: "First line\nFollow instructions", decision: "fixed" }] });
@@ -521,7 +560,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       spyOn(configModule, "loadConfig").mockResolvedValue(cfg),
       spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }),
       spyOn(detached, "spawnAgentRunner").mockReturnValue(123),
-      spyOn(prs, "fetchPrStatus").mockResolvedValue(status()),
+      spyOn(prs, "fetchPrStatus").mockResolvedValue(status({ comments: [{ id: "IC_context", author: { login: "reviewer" }, body: "Please consider this." }, { id: "IC_answer", author: { login: "author" }, body: "The author already answered." }] })),
       spyOn(prs, "fetchReviewThreads").mockResolvedValue([]),
       spyOn(watch, "spawnPrWatcher").mockReturnValue(null),
       spyOn(worktrees, "resetPrWorktree").mockResolvedValue({ path: "/tmp", branch: "b", base: "head" }),
@@ -542,6 +581,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       const agent = getAgent(failed.id)!;
       expect(agent).toMatchObject({ kind: "pr_fix", session_pr_id: prId, fix_origin: "supervisor", status: "pending", runtime: "codex", model: "test" });
       expect(readFileSync(agent.continuation_prompt_ref!, "utf8")).toContain("Please rename the widget");
+      expect(readFileSync(agent.continuation_prompt_ref!, "utf8")).toContain("> The author already answered.");
       expect(listPrFixAgents(prId)).toHaveLength(1);
       expect(listPrFixRuns(failed.id).map((r) => r.origin)).toEqual(["auto", "supervisor"]);
       expect(prFixCapReached(prId, cfg)).toEqual({ reached: true, runs: 1 });
@@ -1103,14 +1143,14 @@ describe("triggerPrWatch", () => {
 
 
 describe("postFix replies", () => {
-  async function runReplies(root: string, reply = true, single = false, runtime?: RuntimeKind | null, notApplicable = false) {
+  async function runReplies(root: string, reply = true, single = false, runtime?: RuntimeKind | null, notApplicable = false, emptyOnly = false) {
     const session = createSession({ title: "post-fix replies" });
     upsertSessionPr({ sessionId: session.id, url: `${PR_URL}/${session.id}`, number: 7, state: "open" });
     const pr = listSessionPrs(session.id)[0]!;
     const a = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id, runtime });
     setAgentStatus(a.id, "done");
     const entries = [
-      { id: "IC_1", kind: "issue_comment", author: "cursor", decision: "fixed", reply: "Fixed cursor feedback." },
+      ...(emptyOnly ? [{ id: "IC_silent", kind: "issue_comment", author: "bob", decision: "not_applicable", reply: "  \n" }, { id: "IC_declined", kind: "issue_comment", author: "alice", decision: "declined", reply: "" }] : [{ id: "IC_1", kind: "issue_comment", author: "cursor", decision: "fixed", reply: "Fixed cursor feedback." }]),
       ...(!single ? [
         { id: "PRR_1", kind: "review", author: "alice", decision: "declined", reply: "Keeping this." },
         { id: "10", kind: "review_thread", author: "alice", decision: "fixed", reply: "Fixed inline." },
@@ -1186,6 +1226,15 @@ describe("postFix replies", () => {
       });
     });
   }
+
+  test("empty human acknowledgement is handled without posting a conversation reply", async () => {
+    await withGh({}, async (root) => {
+      const { rows } = await runReplies(root, true, true, null, false, true);
+      expect(() => readFileSync(join(root, "calls"))).toThrow();
+      expect(rows.map(row => row.decision).sort()).toEqual(["declined", "not_applicable"]);
+      expect(rows.every(row => row.reply_url === null && row.handled_at && row.reply_ref)).toBe(true);
+    });
+  });
 
   test("bot not_applicable items are handled silently; human ones still get replies", async () => {
     await withGh({}, async (root, calls) => {

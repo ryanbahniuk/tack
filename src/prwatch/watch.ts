@@ -530,6 +530,7 @@ export async function watchPr(session: SessionRow, pr: SessionPrRow, config: Tac
     baseBranch: status.baseRefName,
     title: status.title,
     fresh: dependencyPending ? [] : fresh,
+    conversation: dependencyPending ? undefined : { status, threads },
   });
   const ciCount = fresh.filter((f) => f.kind === "ci_check").length +
     released.filter((f) => f.source_kind === "ci_check").length;
@@ -752,6 +753,7 @@ export async function spawnPrFixAgent(
     model?: Model;
     guidance?: string;
     forceFresh?: boolean;
+    conversation?: import("./prompt").PrFixConversation;
   },
 ): Promise<{
   agent: AgentRow; items: number; continued: string | null; lineage: PrFixLineage; requeued: boolean;
@@ -794,6 +796,7 @@ export async function spawnPrFixAgent(
       referenced: (opts.referenced ?? []).map(r => ({ ...feedbackItem(r, pr), decision: r.decision })),
       guidance: opts.guidance,
       description: description || undefined,
+      conversation: opts.conversation,
     });
     const latest = listPrFixAgents(pr.id).at(-1);
     let requeued: { snapshot: PrFixReuseSnapshot; prior: AgentRow; runId: string } | null = null;
@@ -1094,8 +1097,7 @@ export async function postFix(
       markPrFeedbackHandled(f.id);
       continue;
     }
-    // Empty declined replies have nothing to publish on the agent's behalf.
-    if (f.decision === "declined" && !readArtifact(f.reply_ref).trim()) {
+    if (!readArtifact(f.reply_ref).trim()) {
       markPrFeedbackHandled(f.id);
       continue;
     }

@@ -47,6 +47,9 @@ describe("readyToPromote", () => {
       });
     }
   }
+  test("handled acknowledgement from an allowed author with an empty reply artifact allows promotion", () => {
+    expect(readyToPromote({ ...ready, feedback: [{ ...addressed, author: "alice", decision: "not_applicable", reply_ref: "/empty-reply" }] })).toBe(true);
+  });
   test("disallowed feedback settled without a reply does not block promotion", () => {
     expect(readyToPromote({ ...ready, feedback: [{ ...addressed, author: "coworker", decision: "not_applicable", reply_ref: null }] })).toBe(true);
     expect(readyToPromote({ ...ready, feedback: [{ ...addressed, author: "alice", decision: "not_applicable", reply_ref: null }] })).toBe(false);
