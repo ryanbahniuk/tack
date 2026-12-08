@@ -914,7 +914,7 @@ Screenshots are taken in an **attended** Claude Code session that uses Claude in
 the human's real Chrome, driven through the extension. (An earlier design launched a
 headless Chrome over `--remote-debugging-port`; managed Chrome policies that set
 `RemoteDebuggingAllowed = false` drop that socket seconds after launch, so it was removed.
-Tack never tries to get around that policy.)
+Tack never tries to get around that policy.) Browser tools are denied in every other Claude session Tack launches.
 
 The supervisor's `screenshot_pr { pr, prompt, model? }` (plan-gated) and the CLI
 `tack session screenshot <session> --pr <n> [--prompt …] [--model k]` both call

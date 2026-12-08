@@ -128,6 +128,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "  and `screenshotPublish`; `not_published` means they exited before publishing, and running",
     "  `screenshot_pr` again for that PR carries the attachments over. Screenshot sessions can't be continued",
     "  or reviewed and never open PRs.",
+    "- Browser tools (Claude in Chrome) are only for screenshot sessions started with `screenshot_pr`. Never use a browser to read GitHub PRs, review comments, CI, or any other site. Use `check_prs` and `fix_pr` for PR state and feedback; if Tack did not collect needed feedback, ask the human to paste it or its links.",
     "- `search_past_sessions` — search earlier sessions' summaries (and their PRs) for similar past work.",
     "- `read_past_session` — a past session's full summary, its PRs, and how their review feedback was addressed.",
     "- `link_jira_ticket` / `unlink_jira_ticket` — track the JIRA ticket(s) this session",

@@ -15,6 +15,9 @@ import { streamJson } from "./proc";
 import { REVIEW_MARKER, PR_FIX_MARKER } from "../supervisor/command-prompt";
 import { APPROVE_PROMPT_MARKER } from "../supervisor/approve-prompt";
 
+const BROWSER_MCP_SERVERS = ["claude-in-chrome", "Claude_Browser"];
+const BROWSER_DENY = BROWSER_MCP_SERVERS.map((server) => `mcp__${server}`);
+
 /**
  * Autonomous, unattended permission posture for agents running in an isolated
  * worktree: a classifier approves actions and anything that would prompt is
@@ -82,6 +85,8 @@ export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]): typeof AG
 export class ClaudeRuntime implements Runtime {
   readonly kind = "claude" as const;
   readonly supportsUserPromptHook = true;
+
+  constructor(private readonly helpSpawn: typeof spawnSync = spawnSync) {}
 
   async *run(opts: RunOptions): AsyncIterable<AgentEvent> {
     const cmd = this.buildCmd(opts);
@@ -177,6 +182,7 @@ export class ClaudeRuntime implements Runtime {
       permissions?: { deny?: string[]; allow?: string[]; ask?: string[] };
       hooks?: Record<string, unknown>;
     } = {};
+    if (!opts.enableChrome) settings.permissions = { deny: [...BROWSER_DENY] };
     if (opts.readOnly) {
       // Pin the default mode explicitly so a user-level `defaultMode` (e.g. plan) can't
       // reintroduce the native ExitPlanMode menu, then block the native edit tools (and
@@ -185,7 +191,7 @@ export class ClaudeRuntime implements Runtime {
       const deny = writableDirs.length
         ? INTERACTIVE_READONLY_DENY.filter((tool) => !["Edit", "Write", "MultiEdit"].includes(tool))
         : [...INTERACTIVE_READONLY_DENY];
-      settings.permissions = { deny: [...new Set([...deny, ...(opts.denyTools ?? [])])] };
+      settings.permissions = { deny: [...new Set([...deny, ...(opts.denyTools ?? []), ...(settings.permissions?.deny ?? [])])] };
       // With `disallowShell`, Bash is forbidden too so the supervisor can't route
       // around its no-write posture by shelling out (e.g. `echo … > plan.md`) — it
       // plans via its `tack-supervisor` tools and the chat, never by writing files.
@@ -200,6 +206,7 @@ export class ClaudeRuntime implements Runtime {
     }
     if (m.effort) args.push("--effort", m.effort);
     if (opts.enableChrome) args.push(CHROME_FLAG);
+    else if (supportsNoChrome(opts.bin, this.helpSpawn)) args.push("--no-chrome");
     if (opts.resume && opts.sessionRef) args.push("--resume", opts.sessionRef);
     if (opts.resume && opts.sessionRef && opts.fork && supportsFork(opts.bin)) args.push("--fork-session");
     else if (!opts.resume && opts.sessionRef) args.push("--session-id", opts.sessionRef);
@@ -401,14 +408,17 @@ export class ClaudeRuntime implements Runtime {
       cmd.push("--permission-mode", opts.allowTools?.length ? "default" : "plan", "--permission-prompts", "none");
       // `disallowShell` also forbids Bash so a delegate-only run can't shell out to
       // write files; plain read-only runs keep Bash for read investigation.
-      cmd.push("--disallowedTools", opts.allowTools?.length ? "Task,Agent,Bash,Edit,Write,MultiEdit,NotebookEdit" : readOnlyDisallowed(opts));
+      cmd.push("--disallowedTools", opts.allowTools?.length ? ["Task", "Agent", "Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", ...browserDeny(opts)].join(",") : readOnlyDisallowed(opts));
       for (const tool of opts.allowTools ?? []) cmd.push("--allowedTools", tool);
     } else {
       cmd.push(...PERMISSION_ARGS);
+      if (!opts.enableChrome) cmd.push("--disallowedTools", BROWSER_DENY.join(","));
       // Sandbox the worktree agent so Bash (and its subprocesses) can't read past
       // the worktree — the classifier only bounds the in-process edit tools.
       cmd.push("--settings", JSON.stringify(agentSandboxSettings(opts.sandbox)));
     }
+    if (opts.enableChrome) cmd.push(CHROME_FLAG);
+    else if (supportsNoChrome(opts.bin, this.helpSpawn)) cmd.push("--no-chrome");
     if (m.effort) cmd.push("--effort", m.effort);
     if (opts.resume && opts.sessionRef) cmd.push("--resume", opts.sessionRef);
     if (opts.resume && opts.sessionRef && opts.fork && supportsFork(opts.bin)) cmd.push("--fork-session");
@@ -514,11 +524,26 @@ export const CHROME_MIN_CLAUDE_VERSION = "2.0.73";
 
 /** Whether this claude binary offers `--chrome`; null when its help can't be read. */
 export function supportsChromeFlag(bin: string, spawn: typeof spawnSync = spawnSync): boolean | null {
+  return supportsHelpFlag(bin, CHROME_FLAG, spawn);
+}
+
+function supportsHelpFlag(bin: string, flag: string, spawn: typeof spawnSync): boolean | null {
   try {
     const help = spawn(bin, ["--help"], { encoding: "utf8", timeout: 10_000 });
     if (help.status !== 0 || typeof help.stdout !== "string") return null;
-    return new RegExp(`(^|\\s)${CHROME_FLAG}(?![\\w-])`, "m").test(help.stdout);
+    return new RegExp(`(^|\\s)${flag}(?![\\w-])`, "m").test(help.stdout);
   } catch { return null; }
+}
+
+const noChromeSupport = new Map<string, boolean>();
+function supportsNoChrome(bin: string, spawn: typeof spawnSync): boolean {
+  if (spawn !== spawnSync) return supportsHelpFlag(bin, "--no-chrome", spawn) === true;
+  if (!noChromeSupport.has(bin)) noChromeSupport.set(bin, supportsHelpFlag(bin, "--no-chrome", spawn) === true);
+  return noChromeSupport.get(bin)!;
+}
+
+function browserDeny(opts: RunOptions): string[] {
+  return opts.enableChrome ? [] : BROWSER_DENY;
 }
 
 /** Claude's native "ask the human a multiple-choice question" tool. */
@@ -548,7 +573,7 @@ const INTERACTIVE_READONLY_DENY = ["Edit", "Write", "NotebookEdit", "ExitPlanMod
 function readOnlyDisallowed(opts: RunOptions): string {
   const base = ["Task", "Agent"];
   if (opts.disallowShell) base.push("Bash");
-  return base.join(",");
+  return [...base, ...browserDeny(opts)].join(",");
 }
 
 /**

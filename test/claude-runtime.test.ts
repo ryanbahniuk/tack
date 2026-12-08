@@ -109,7 +109,7 @@ describe("ClaudeRuntime.interactiveCommand settings permissions", () => {
       onPlanPresented: { command: "tack", args: ["__await-plan", "ses_x"] },
     });
     expect(settings.permissions).toEqual({
-      deny: ["Edit", "Write", "NotebookEdit", "ExitPlanMode", "EnterPlanMode"],
+      deny: ["Edit", "Write", "NotebookEdit", "ExitPlanMode", "EnterPlanMode", "mcp__claude-in-chrome", "mcp__Claude_Browser"],
       allow: ["mcp__tack-supervisor"],
       ask: [OPEN_PR],
     });
@@ -209,7 +209,7 @@ describe("ClaudeRuntime.interactiveCommand writable page directory", () => {
   test("scopes Write/Edit allows and keeps native plan and notebook tools denied", () => {
     const settings = settingsOf({ writableDirs: [dir], writeGuard, approvalTools: [OPEN_PR] });
     expect(settings.permissions).toEqual({
-      deny: ["NotebookEdit", "ExitPlanMode", "EnterPlanMode"],
+      deny: ["NotebookEdit", "ExitPlanMode", "EnterPlanMode", "mcp__claude-in-chrome", "mcp__Claude_Browser"],
       allow: ["mcp__tack-supervisor", `Write(/${dir}/**)`, `Edit(/${dir}/**)`],
       ask: [OPEN_PR],
     });
@@ -350,4 +350,31 @@ describe("ClaudeRuntime.interactiveCommand question hooks", () => {
     expect((settings.hooks.PreToolUse as HookEntry[]).some((e) => e.matcher === "AskUserQuestion")).toBe(false);
     expect(settings.hooks.PostToolUse).toBeUndefined();
   });
+});
+
+const browserRules = ["mcp__claude-in-chrome", "mcp__Claude_Browser"];
+
+test("interactive sessions deny both browser servers", () => {
+  for (const readOnly of [true, false]) {
+    expect(settingsOf({ readOnly }).permissions.deny).toEqual(expect.arrayContaining(browserRules));
+  }
+});
+
+test("headless sessions deny browser servers in every permission posture", () => {
+  const runtime = new ClaudeRuntime();
+  for (const extra of [{}, { readOnly: true }, { readOnly: true, allowTools: ["Read"], inheritUserMcp: true }]) {
+    const cmd = (runtime as any).buildCmd({ bin: "claude", model: MODEL, cwd: "/tmp/x", prompt: "", ...extra });
+    expect(cmd[cmd.indexOf("--disallowedTools") + 1].split(",")).toEqual(expect.arrayContaining(browserRules));
+  }
+});
+
+test("no-chrome is passed only when the help probe offers it", () => {
+  for (const [help, expected] of [["--no-chrome", true], ["--chrome", false], ["", false]] as const) {
+    const spawn = (() => ({ status: 0, stdout: help })) as any;
+    const runtime = new ClaudeRuntime(spawn);
+    const opts = { bin: "claude", model: MODEL, cwd: "/tmp/x", prompt: "" };
+    expect(runtime.interactiveCommand(opts).args.includes("--no-chrome")).toBe(expected);
+    expect((runtime as any).buildCmd(opts).includes("--no-chrome")).toBe(expected);
+    expect(runtime.interactiveCommand({ ...opts, enableChrome: true }).args).not.toContain("--no-chrome");
+  }
 });

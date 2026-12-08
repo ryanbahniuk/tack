@@ -91,6 +91,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     [
       "## Coordination",
       "",
+      "Browser tools (Claude in Chrome) are only for screenshot sessions started with `screenshot_pr`; never browse GitHub PRs, review comments, CI, or any other site. PR state and feedback come from `check_prs` and `fix_pr`; ask the human to paste any feedback Tack did not collect or its links.",
       "A `tack` MCP server is available with these tools:",
       "- `read_shared_context` — the cross-agent contract; conform to it.",
       "- `list_agents` — your sibling agents and their status.",
