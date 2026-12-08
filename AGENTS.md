@@ -192,8 +192,8 @@ session on an open session PR whose project has `boot`: a PR-head worktree plus 
 `tack __screenshot-session` wrapper that runs `claude --chrome` (Claude in Chrome, the human's
 real Chrome) once the human attaches (`tack session screenshot <s> --attach <agent>`). Claude
 only; refuse codex/grok. The spec is read-only and shell-less and mounts only `boot_app`,
-`attach_screenshot` and `finish_screenshots` on the `tack` server. The last two ask per call
-(`__screenshot-approve`), and a PreToolUse hook (`__screenshot-url-guard`) denies Claude in
+`attach_screenshot` and `finish_screenshots` on the `tack` server. The whole `tack` server is
+auto-allowed (no per-call Tack approval), and a PreToolUse hook (`__screenshot-url-guard`) denies Claude in
 Chrome navigation off http(s) localhost/127.0.0.1/[::1]. Never pre-allow
 `mcp__claude-in-chrome__*` or try to get around Chrome policy. `attach_screenshot` copies a
 validated PNG/JPEG (absolute, regular file, no symlink, ≤ 10 MB) into the agent's screenshots

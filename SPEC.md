@@ -979,11 +979,8 @@ spawns `claude` with `ClaudeRuntime.interactiveCommand` in the worktree:
 - Read-only and shell-less: Edit, Write, MultiEdit, NotebookEdit and Bash are denied, as are
   the subagent and plan-mode tools.
 - Only the `tack` coordination server (`tack __mcp`), which registers just `boot_app`,
-  `attach_screenshot` and `finish_screenshots` for this kind. The server is auto-allowed.
-  `attach_screenshot` and `finish_screenshots` are `approvalTools` whose ask hook is
-  `tack __screenshot-approve`, printing "Attach this screenshot (published to PR #N on
-  finish)?" and "Publish N screenshots to PR #N's description?" with the live count
-  (`RunOptions.approvalPrompts`).
+  `attach_screenshot` and `finish_screenshots` for this kind. The whole server is auto-allowed, including
+  `attach_screenshot` and `finish_screenshots`; there is no per-call Tack approval.
 - `mcp__claude-in-chrome__*` is never pre-allowed, so Claude Code's and the extension's own
   prompts stay. A PreToolUse hook on `navigate` and `tabs_create_mcp`
   (`tack __screenshot-url-guard`, `RunOptions.preToolUseHooks`) denies any url-bearing input

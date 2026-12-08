@@ -418,9 +418,7 @@ tab** and captures it. Dependency servers the run started are stopped when it en
 ones that were already running stay up. Navigation is limited to http(s) on `localhost`, `127.0.0.1`
 and `[::1]`: a hook denies any other URL. The session can't edit files or run shell
 commands, and it leaves Claude Code's and the extension's own permission prompts in
-place. You approve each `attach_screenshot` ("Attach this screenshot (published to PR
-#N on finish)?") and the final `finish_screenshots` ("Publish N screenshots to PR #N's
-description?"). Publishing uploads the images to the `tack/screenshots/<session>`
+place. Claude attaches and publishes without a Tack prompt. Publishing uploads the images to the `tack/screenshots/<session>`
 branch and rewrites only the PR description's Screenshots block, never the PR branch.
 If you exit before finishing, nothing is published and the run shows `not published`.
 Running it again for the same PR carries the attachments over. If the Claude in Chrome

@@ -249,17 +249,10 @@ export class ClaudeRuntime implements Runtime {
           permissionDecisionReason: reason,
         },
       });
-      const askCommand = (wording: string) => shellJoin(["printf", "%s", JSON.stringify({
-        hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: wording },
-      })]);
-      for (const tool of opts.approvalTools) {
-        const custom = opts.approvalPrompts?.[tool];
-        // A plain hook command echoes the decision JSON on stdout for Claude to read.
-        const command = custom === undefined ? shellJoin(["printf", "%s", payload])
-          : typeof custom === "string" ? askCommand(custom)
-          : shellJoin([custom.command, ...custom.args]);
+      // A plain hook command echoes the decision JSON on stdout for Claude to read.
+      const command = shellJoin(["printf", "%s", payload]);
+      for (const tool of opts.approvalTools)
         preToolUse.push({ matcher: tool, hooks: [{ type: "command", command }] });
-      }
     }
     for (const hook of opts.preToolUseHooks ?? [])
       preToolUse.push({ matcher: hook.matcher, hooks: [{ type: "command", command: shellJoin([hook.command, ...hook.args]) }] });

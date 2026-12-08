@@ -89,12 +89,6 @@ export interface RunOptions {
    * line. Defaults to a generic message when omitted.
    */
   approvalPrompt?: string;
-  /**
-   * Per-tool wording for `approvalTools`, overriding `approvalPrompt`: a fixed
-   * string, or a command that prints the PreToolUse `ask` decision itself (for
-   * wording that depends on state at call time, e.g. how many screenshots).
-   */
-  approvalPrompts?: Record<string, string | { command: string; args: string[] }>;
   /** Extra tools denied in an attended read-only run, beyond the edit tools. */
   denyTools?: string[];
   /** Extra PreToolUse hook commands (claude only), e.g. a URL guard. The command
