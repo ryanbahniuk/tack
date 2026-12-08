@@ -1,5 +1,6 @@
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { expandHome } from "../paths";
+import { formatConfigSource } from "./format";
 import {
   ConfigSchema,
   type Model,
@@ -257,9 +258,10 @@ export function replaceTopLevelProperty(
 }
 
 /** Rewrites one top-level property of the config file in place (see `replaceTopLevelProperty`). */
-function writeTopLevelProperty(configPath: string, key: string, literal: (indent: string) => string): void {
+async function writeTopLevelProperty(configPath: string, key: string, literal: (indent: string) => string): Promise<void> {
   const src = readFileSync(configPath, "utf8");
-  writeFileSync(configPath, replaceTopLevelProperty(src, key, literal), "utf8");
+  const { output } = await formatConfigSource(replaceTopLevelProperty(src, key, literal));
+  writeFileSync(configPath, output, "utf8");
 }
 
 /** Single-line TS literal for `value`: `{ a: 1, b: ["x"] }`. */
@@ -333,7 +335,10 @@ export async function pinRuntimeInConfig(configPath: string, kind: RuntimeKind, 
 
   const runtimes: Record<string, RuntimeSettings | undefined> = { ...parsed.runtimes };
   runtimes[kind] = { ...runtimes[kind], version };
-  writeFileSync(configPath, replaceTopLevelProperty(src, "runtimes", (indent) => serializeRuntimes(runtimes, indent)), "utf8");
+  const { output } = await formatConfigSource(
+    replaceTopLevelProperty(src, "runtimes", (indent) => serializeRuntimes(runtimes, indent)),
+  );
+  writeFileSync(configPath, output, "utf8");
 }
 
 /**
@@ -357,7 +362,7 @@ export async function setRuntimeVersionsInConfig(
   }
   if (changed.length === 0) return [];
 
-  writeTopLevelProperty(configPath, "runtimes", (indent) => serializeRuntimes(runtimes, indent));
+  await writeTopLevelProperty(configPath, "runtimes", (indent) => serializeRuntimes(runtimes, indent));
   return changed;
 }
 
@@ -390,7 +395,7 @@ export async function setRoleInConfig(
   const parsed = await loadParsedConfig(configPath);
   const previous = parsed.roles[role] ?? parsed.roles.supervisor;
   const next: Roles = { ...parsed.roles, [role]: keyOrKeys };
-  writeTopLevelProperty(configPath, "roles", (indent) => serializeRoles(next, indent));
+  await writeTopLevelProperty(configPath, "roles", (indent) => serializeRoles(next, indent));
   return previous;
 }
 
@@ -452,8 +457,8 @@ async function loadParsedConfig(configPath: string): Promise<ReturnType<typeof C
  * file byte-for-byte (comments, other blocks, indentation). Callers derive `next`
  * from the parsed config so hand-authored ordering of untouched entries is kept.
  */
-function writeProjectsBlock(configPath: string, next: Project[]): void {
-  writeTopLevelProperty(configPath, "projects", (indent) => serializeProjects(next, indent));
+async function writeProjectsBlock(configPath: string, next: Project[]): Promise<void> {
+  await writeTopLevelProperty(configPath, "projects", (indent) => serializeProjects(next, indent));
 }
 
 /** True if `p` is the project identified by `target` (its name or home-expanded path). */
@@ -481,7 +486,7 @@ export async function addProjectsToConfig(configPath: string, entries: Project[]
   }
   if (added.length === 0) return [];
 
-  writeProjectsBlock(configPath, [...parsed.projects, ...added]);
+  await writeProjectsBlock(configPath, [...parsed.projects, ...added]);
   return added;
 }
 
@@ -496,7 +501,7 @@ export async function updateProjectInConfig(configPath: string, updated: Project
   if (idx < 0) return null;
   const previous = parsed.projects[idx]!;
   const next = parsed.projects.map((p, i) => (i === idx ? updated : p));
-  writeProjectsBlock(configPath, next);
+  await writeProjectsBlock(configPath, next);
   return previous;
 }
 
@@ -510,7 +515,7 @@ export async function removeProjectFromConfig(configPath: string, target: string
   const idx = parsed.projects.findIndex((p) => projectMatches(p, target));
   if (idx < 0) return null;
   const removed = parsed.projects[idx]!;
-  writeProjectsBlock(configPath, parsed.projects.filter((_, i) => i !== idx));
+  await writeProjectsBlock(configPath, parsed.projects.filter((_, i) => i !== idx));
   return removed;
 }
 
@@ -555,8 +560,8 @@ export function serializeModels(models: Model[], indent: string): string {
  * file byte-for-byte (comments, other blocks, indentation). Mirrors
  * `writeProjectsBlock`.
  */
-function writeModelsBlock(configPath: string, next: Model[]): void {
-  writeTopLevelProperty(configPath, "models", (indent) => serializeModels(next, indent));
+async function writeModelsBlock(configPath: string, next: Model[]): Promise<void> {
+  await writeTopLevelProperty(configPath, "models", (indent) => serializeModels(next, indent));
 }
 
 /**
@@ -577,7 +582,7 @@ export async function addModelsToConfig(configPath: string, entries: Model[]): P
   }
   if (added.length === 0) return [];
 
-  writeModelsBlock(configPath, [...parsed.models, ...added]);
+  await writeModelsBlock(configPath, [...parsed.models, ...added]);
   return added;
 }
 
@@ -592,7 +597,7 @@ export async function removeModelsFromConfig(configPath: string, keys: Set<strin
   const parsed = await loadParsedConfig(configPath);
   const removed = parsed.models.filter((m) => keys.has(m.key));
   if (removed.length === 0) return [];
-  writeModelsBlock(configPath, parsed.models.filter((m) => !keys.has(m.key)));
+  await writeModelsBlock(configPath, parsed.models.filter((m) => !keys.has(m.key)));
   return removed;
 }
 
@@ -615,6 +620,6 @@ export async function setModelsPricingInConfig(
     return { ...m, pricing };
   });
   if (updated.length === 0) return [];
-  writeModelsBlock(configPath, next);
+  await writeModelsBlock(configPath, next);
   return updated;
 }
