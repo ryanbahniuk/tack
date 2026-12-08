@@ -214,3 +214,24 @@ describe("supervisor context: linked documents", () => {
     expect(body).toContain("auto-links Confluence and Google document URLs");
   });
 });
+
+describe("supervisor context: screenshots", () => {
+  test("calls screenshot_pr right away, never asks the human to run the app and never drives a browser", () => {
+    const body = context(true);
+    expect(body).toContain("call `screenshot_pr`");
+    expect(body).toContain("right away. It boots the PR's app itself from the project's `boot` config");
+    expect(body).toContain("never ask the human to check");
+    expect(body).toContain("out the branch, run or boot the app, or tell you a port");
+    expect(body).toContain("Never drive a browser yourself");
+    expect(body).toContain("never put");
+    expect(body).toContain("screenshots in PR comments");
+    expect(body).toContain("Never ask a worker to run the app or a browser for screenshots");
+  });
+
+  test("without boot config, points the human at the ops agent or tack config edit", () => {
+    const body = context(true);
+    expect(body).toContain("has no `boot` config, say so");
+    expect(body).toContain("(`tack ops`, dashboard `O`)");
+    expect(body).toContain("`tack config edit` to add it");
+  });
+});

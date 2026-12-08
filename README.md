@@ -397,6 +397,8 @@ Chrome through the Claude in Chrome extension, so you need Chrome open, the
 extension installed and signed in, and a Claude Code version with `--chrome`. The
 PR's project needs [`boot`](#projects), and the session only runs on a claude model
 (`roles.agent` when it is one, otherwise your first configured claude model).
+Only these attended sessions connect to Chrome; the supervisor and ops sessions have
+Claude in Chrome denied.
 
 ```bash
 tack session screenshot <session> --pr <n> [--prompt "what to show"] [--model <key>]
