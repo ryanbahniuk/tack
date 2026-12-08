@@ -943,6 +943,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         baseBranch: status.baseRefName,
         title: status.title,
         fresh,
+        conversation: { status, threads: threads ?? [] },
         model: m,
         guidance: prompt,
         forceFresh,

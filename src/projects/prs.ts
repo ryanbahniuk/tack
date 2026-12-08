@@ -320,6 +320,7 @@ export interface GhAuthor {
 /** An issue-level conversation comment from GraphQL (stable node id). */
 export interface GhIssueComment {
   id: string;
+  createdAt?: string | null;
   author?: GhAuthor | null;
   body?: string | null;
   url?: string | null;
@@ -331,6 +332,7 @@ export interface GhIssueComment {
  * comments arrive separately as review threads). */
 export interface GhReview {
   id: string;
+  submittedAt?: string | null;
   author?: GhAuthor | null;
   body?: string | null;
   state?: string | null;
@@ -630,7 +632,7 @@ async function fetchConversationItems<T>(
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
         ${connection}(first: 100, after: $cursor) {
-          nodes { id author { login __typename } body url ${connection === "comments" ? "isMinimized" : "state"} }
+          nodes { id author { login __typename } body url ${connection === "comments" ? "isMinimized createdAt" : "state submittedAt"} }
           pageInfo { hasNextPage endCursor }
         }
       }
