@@ -105,6 +105,32 @@ export const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
 
 export interface ChromeExitInfo { code: number | null; signal: string | null }
 
+export const CHROME_POLICY_BLOCK_MARKER = "DevTools remote debugging is disallowed by the system admin";
+
+export function chromePolicyBlocked(log: string): boolean {
+  return log.includes(CHROME_POLICY_BLOCK_MARKER);
+}
+
+export function chromePolicyBlockedMessage(logPath?: string): string {
+  const message =
+    "Chrome's enterprise policy disallows DevTools remote debugging (RemoteDebuggingAllowed), so Tack can't drive it and won't relaunch it. " +
+    `chrome.log says: "${CHROME_POLICY_BLOCK_MARKER}." ` +
+    "Screenshots can't be taken with this Chrome until whoever manages its policy allows remote debugging. Stop and report this error verbatim.";
+  return logPath ? `${message} Chrome's log is at ${logPath}.` : message;
+}
+
+export class ChromePolicyBlockedError extends Error {
+  constructor(message = chromePolicyBlockedMessage()) {
+    super(message);
+    this.name = "ChromePolicyBlockedError";
+  }
+}
+
+export function readPolicyBlocked(path: string | undefined): boolean {
+  if (!path) return false;
+  try { return chromePolicyBlocked(readFileSync(path, "utf8")); } catch { return false; }
+}
+
 export interface LaunchedChrome {
   wsUrl: string;
   /** Synchronous so it can run from a process `exit` handler. */
@@ -112,6 +138,8 @@ export interface LaunchedChrome {
   /** How Chrome exited on its own; null while running or after Tack killed it. */
   exitInfo(): ChromeExitInfo | null;
   logTail(lines?: number): string;
+  /** Whether chrome.log anywhere says the enterprise policy disallows remote debugging. */
+  policyBlocked(): boolean;
 }
 
 export function readLogTail(path: string | undefined, lines = 10): string {
@@ -182,6 +210,7 @@ export async function launchChrome(
     rmSync(userDataDir, { recursive: true, force: true });
   };
   const logTail = (lines = 10) => readLogTail(opts.logPath, lines);
+  const policyBlocked = () => readPolicyBlocked(opts.logPath);
   try {
     let logFd: number | null = null;
     if (opts.logPath) {
@@ -200,11 +229,15 @@ export async function launchChrome(
     const portFile = join(userDataDir, "DevToolsActivePort");
     const withLog = (message: string) => { const tail = logTail(5); return tail ? `${message} Last log lines:\n${tail}` : message; };
     while (Date.now() < deadline) {
+      if (policyBlocked()) throw new ChromePolicyBlockedError(chromePolicyBlockedMessage(opts.logPath));
       if (spawnError) throw new Error(`Could not start Chrome at ${chromePath}: ${(spawnError as Error).message}`);
       if (child.exitCode !== null || child.signalCode !== null)
         throw new Error(withLog(`Chrome at ${chromePath} exited with ${child.signalCode ? `signal ${child.signalCode}` : `code ${child.exitCode}`} before DevTools started.`));
       const wsUrl = existsSync(portFile) ? parseDevToolsActivePort(readFileSync(portFile, "utf8")) : null;
-      if (wsUrl) return { wsUrl, kill, exitInfo: () => exit, logTail };
+      if (wsUrl) {
+        if (policyBlocked()) throw new ChromePolicyBlockedError(chromePolicyBlockedMessage(opts.logPath));
+        return { wsUrl, kill, exitInfo: () => exit, logTail, policyBlocked };
+      }
       await Bun.sleep(100);
     }
     throw new Error(withLog(`Chrome at ${chromePath} did not open DevTools within ${Math.round((opts.timeoutMs ?? 20_000) / 1000)}s.`));

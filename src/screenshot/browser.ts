@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_VIEWPORT, type CdpCloseInfo, type CdpTransport } from "./chrome";
+import { ChromePolicyBlockedError, DEFAULT_VIEWPORT, chromePolicyBlockedMessage, type CdpCloseInfo, type CdpTransport } from "./chrome";
 
 /** Only the session's own booted apps: http(s) on a loopback host, any port. The
  * browser runs outside the agent's sandbox, so it must not become a way to reach
@@ -22,11 +22,14 @@ export interface PageTarget {
   sessionId: string;
   close(): void;
   describeExit?(): string | null;
+  policyBlocked?(): boolean;
 }
 
 export const MAX_CHROME_CRASHES = 3;
 
 class ChromeStoppedError extends Error {}
+
+const isStopped = (error: unknown) => error instanceof ChromeStoppedError || error instanceof ChromePolicyBlockedError;
 
 export function chromeRestartedMessage(reason: string): string {
   return `Tack's headless Chrome stopped (${reason}) and was restarted; page state was lost, so call browser_navigate again.`;
@@ -86,6 +89,7 @@ export class BrowserSession {
   private retiring: Promise<void> | null = null;
   private readonly crashes: string[] = [];
   private lostState: string | null = null;
+  private blocked: string | null = null;
 
   constructor(
     private readonly connect: (viewport: { width: number; height: number }) => Promise<PageTarget>,
@@ -95,9 +99,14 @@ export class BrowserSession {
 
   private async target(): Promise<PageTarget> {
     while (this.retiring) await this.retiring;
+    if (this.blocked) throw new ChromePolicyBlockedError(this.blocked);
     if (!this.page) {
       if (this.crashes.length >= MAX_CHROME_CRASHES) throw new Error(this.crashCapMessage());
-      const pending = this.connect({ ...this.viewport }).then(async (page) => {
+      const connecting = this.connect({ ...this.viewport }).catch((error) => {
+        if (error instanceof ChromePolicyBlockedError) this.blocked = error.message;
+        throw error;
+      });
+      const pending = connecting.then(async (page) => {
         this.live = page;
         page.transport.onClose?.((info) => { void this.retire(page, info); });
         try {
@@ -107,7 +116,7 @@ export class BrowserSession {
         } catch (error) {
           if (page.transport.closed) {
             await this.retire(page);
-            throw new ChromeStoppedError(chromeRestartedMessage(this.lostState ?? "DevTools connection closed"));
+            throw this.stoppedError();
           }
           this.retired.add(page);
           if (this.live === page) this.live = null;
@@ -128,18 +137,24 @@ export class BrowserSession {
     return `Tack's headless Chrome stopped ${this.crashes.length} times in this run, so Tack will not relaunch it again: ${reasons}.${log} Stop and report this error verbatim.`;
   }
 
-  private async describeCrash(page: PageTarget, info?: CdpCloseInfo): Promise<string> {
-    if (page.describeExit) {
+  private stoppedError(): Error {
+    if (this.blocked) return new ChromePolicyBlockedError(this.blocked);
+    return new ChromeStoppedError(chromeRestartedMessage(this.lostState ?? "DevTools connection closed"));
+  }
+
+  private async describeCrash(page: PageTarget, info?: CdpCloseInfo): Promise<{ blocked: true } | { reason: string }> {
+    if (page.describeExit || page.policyBlocked) {
       const deadline = Date.now() + (this.opts.exitGraceMs ?? 500);
       for (;;) {
-        const exit = page.describeExit();
-        if (exit) return exit;
+        if (page.policyBlocked?.()) return { blocked: true };
+        const exit = page.describeExit?.();
+        if (exit) return { reason: exit };
         if (Date.now() >= deadline) break;
         await sleep(50);
       }
     }
-    if (!info) return "DevTools connection closed";
-    return `DevTools socket closed (code ${info.code}${info.reason ? `: ${info.reason}` : ""})`;
+    if (!info) return { reason: "DevTools connection closed" };
+    return { reason: `DevTools socket closed (code ${info.code}${info.reason ? `: ${info.reason}` : ""})` };
   }
 
   private retire(page: PageTarget, info?: CdpCloseInfo): Promise<void> {
@@ -147,10 +162,14 @@ export class BrowserSession {
     this.retired.add(page);
     if (this.live === page) { this.live = null; this.page = null; }
     const done = (async () => {
-      const reason = await this.describeCrash(page, info);
+      const outcome = await this.describeCrash(page, info);
       try { page.close(); } catch { /* already gone */ }
-      this.crashes.push(reason);
-      this.lostState = reason;
+      if ("blocked" in outcome) {
+        this.blocked = chromePolicyBlockedMessage(this.opts.logPath);
+        return;
+      }
+      this.crashes.push(outcome.reason);
+      this.lostState = outcome.reason;
     })();
     const tracked: Promise<void> = done.finally(() => { if (this.retiring === tracked) this.retiring = null; });
     this.retiring = tracked;
@@ -164,14 +183,16 @@ export class BrowserSession {
     } catch (error) {
       if (!page.transport.closed && !this.retired.has(page)) throw error;
       await this.retire(page);
+      if (this.blocked) throw this.stoppedError();
       await this.target();
-      throw new ChromeStoppedError(chromeRestartedMessage(this.lostState ?? "DevTools connection closed"));
+      throw this.stoppedError();
     }
   }
 
   /** Every action but navigate refuses to run on a page that lost its state to a crash. */
   private async ensureIntact(): Promise<void> {
     while (this.retiring) await this.retiring;
+    if (this.blocked) throw new ChromePolicyBlockedError(this.blocked);
     if (!this.lostState) return;
     await this.target();
     throw new ChromeStoppedError(chromeRestartedMessage(this.lostState));
@@ -195,13 +216,13 @@ export class BrowserSession {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       try { if ((await this.eval<string>("document.readyState")) === "complete") return; }
-      catch (error) { if (error instanceof ChromeStoppedError) throw error; }
+      catch (error) { if (isStopped(error)) throw error; }
       await sleep(200);
     }
   }
 
   private async guardLocation(): Promise<string> {
-    const href = await this.eval<string>("location.href").catch((error) => { if (error instanceof ChromeStoppedError) throw error; return "about:blank"; });
+    const href = await this.eval<string>("location.href").catch((error) => { if (isStopped(error)) throw error; return "about:blank"; });
     if (href === "about:blank" || isAllowedBrowserUrl(href)) return href;
     await this.send("Page.navigate", { url: "about:blank" });
     throw new Error(`The page left the local app for ${href}; only localhost, 127.0.0.1 and [::1] are allowed, so the browser was reset to about:blank.`);
@@ -292,7 +313,7 @@ export class BrowserSession {
     const started = Date.now();
     const timeout = input.timeoutMs ?? 10_000;
     for (;;) {
-      if (await this.eval<boolean>(check).catch((error) => { if (error instanceof ChromeStoppedError) throw error; return false; })) return { found: true, waitedMs: Date.now() - started };
+      if (await this.eval<boolean>(check).catch((error) => { if (isStopped(error)) throw error; return false; })) return { found: true, waitedMs: Date.now() - started };
       if (Date.now() - started >= timeout)
         throw new Error(`Timed out after ${timeout}ms waiting for ${[input.selector && `selector ${input.selector}`, input.text && `text ${JSON.stringify(input.text)}`].filter(Boolean).join(" and ")}.`);
       await sleep(250);
@@ -300,6 +321,8 @@ export class BrowserSession {
   }
 
   async setViewport(width: number, height: number): Promise<{ width: number; height: number }> {
+    while (this.retiring) await this.retiring;
+    if (this.blocked) throw new ChromePolicyBlockedError(this.blocked);
     this.viewport = { width, height };
     if (this.live) {
       try { await this.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }); }

@@ -15,7 +15,10 @@ import { agentScreenshotsDir, readArtifact } from "../src/artifacts/store";
 import { createCoordinationServer } from "../src/mcp/coordination-server";
 import { SCREENSHOT_TOOLS } from "../src/screenshot/tools";
 import { BrowserSession, MAX_CHROME_CRASHES, isAllowedBrowserUrl, screenshotSlug, type PageTarget } from "../src/screenshot/browser";
-import { chromeArgs, describeChromeExit, parseDevToolsActivePort, readLogTail, resolveChromePath, type CdpCloseInfo, type CdpTransport } from "../src/screenshot/chrome";
+import {
+  CHROME_POLICY_BLOCK_MARKER, ChromePolicyBlockedError, chromeArgs, chromePolicyBlocked, chromePolicyBlockedMessage, describeChromeExit,
+  parseDevToolsActivePort, readLogTail, readPolicyBlocked, resolveChromePath, type CdpCloseInfo, type CdpTransport,
+} from "../src/screenshot/chrome";
 import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, screenshotOutput } from "../src/screenshot/attach";
 import { ensureScreenshotBranch, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
 import * as screenshotBoot from "../src/screenshot/boot";
@@ -149,13 +152,14 @@ function fakePage(state: { href: string; title?: string }) {
 }
 
 /** A connect that hands out a fresh fake Chrome per launch, like the real relaunch. */
-function fakeLaunches(describeExit?: () => string | null) {
+function fakeLaunches(describeExit?: () => string | null, policyBlocked?: () => boolean) {
   const launches: ReturnType<typeof fakePage>[] = [];
   const viewports: { width: number; height: number }[] = [];
   const connect = async (viewport: { width: number; height: number }) => {
     viewports.push(viewport);
     const launch = fakePage({ href: "about:blank" });
     if (describeExit) launch.page.describeExit = describeExit;
+    if (policyBlocked) launch.page.policyBlocked = policyBlocked;
     launches.push(launch);
     return launch.page;
   };
@@ -284,6 +288,106 @@ describe("BrowserSession when Chrome stops", () => {
     launches[0]!.drop();
     await tick();
     expect(await browser.navigate("http://localhost:3000/")).toEqual({ url: "http://localhost:3000/", title: "App" });
+  });
+});
+
+describe("Chrome enterprise policy blocking remote debugging", () => {
+  const policyLog = [
+    "DevTools listening on ws://127.0.0.1:60037/devtools/browser/abc",
+    `[1208/101010.123:ERROR:devtools_http_handler.cc(310)] ${CHROME_POLICY_BLOCK_MARKER}.`,
+    "[1208/101010.456:ERROR:policy_conversions_client.cc(182)] CloudProfileReportingEnabled has an error",
+  ].join("\n");
+
+  test("the marker is found anywhere in chrome.log and nowhere else", () => {
+    expect(chromePolicyBlocked(policyLog)).toBe(true);
+    expect(chromePolicyBlocked("DevTools listening on ws://127.0.0.1:1/devtools/browser/x\nFATAL: boom")).toBe(false);
+    expect(chromePolicyBlocked("")).toBe(false);
+  });
+
+  test("reading the policy block scans the whole log, not just its tail, and tolerates a missing log", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tack-chrome-policy-"));
+    try {
+      const log = join(dir, "chrome.log");
+      writeFileSync(log, `${policyLog}\n${Array.from({ length: 50 }, (_, i) => `noise ${i}`).join("\n")}\n`);
+      expect(readLogTail(log, 10)).not.toContain(CHROME_POLICY_BLOCK_MARKER);
+      expect(readPolicyBlocked(log)).toBe(true);
+      expect(readPolicyBlocked(join(dir, "missing.log"))).toBe(false);
+      expect(readPolicyBlocked(undefined)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the message names the policy and chrome.log and gives no bypass advice", () => {
+    const message = chromePolicyBlockedMessage("/arts/ses/agt/chrome.log");
+    expect(message).toBe(
+      "Chrome's enterprise policy disallows DevTools remote debugging (RemoteDebuggingAllowed), so Tack can't drive it and won't relaunch it. " +
+        "chrome.log says: \"DevTools remote debugging is disallowed by the system admin.\" " +
+        "Screenshots can't be taken with this Chrome until whoever manages its policy allows remote debugging. Stop and report this error verbatim. " +
+        "Chrome's log is at /arts/ses/agt/chrome.log.",
+    );
+    expect(chromePolicyBlockedMessage()).not.toContain("Chrome's log is at");
+    for (const bypass of [/firefox|safari|chromium|edge|another browser|other browser/i, /--|flag/i, /profile/i, /registry|defaults write|plist/i])
+      expect(message).not.toMatch(bypass);
+  });
+
+  test("a socket drop with the policy marker is terminal: no relaunch, no crash counted, every action fails with the policy error", async () => {
+    let blocked = false;
+    const { launches, connect } = fakeLaunches(() => null, () => blocked);
+    const browser = new BrowserSession(connect, "/unused", { logPath: "/arts/ses/agt/chrome.log", exitGraceMs: 20 });
+    await browser.navigate("http://localhost:3000/");
+    blocked = true;
+    launches[0]!.drop({ code: 1006, reason: "Connection ended" });
+    await tick();
+    const message = chromePolicyBlockedMessage("/arts/ses/agt/chrome.log");
+    await expect(browser.navigate("http://localhost:3000/")).rejects.toThrow(message);
+    await expect(browser.snapshot()).rejects.toThrow(message);
+    await expect(browser.click("#go")).rejects.toThrow(message);
+    await expect(browser.type("#q", "x")).rejects.toThrow(message);
+    await expect(browser.waitFor({ selector: "#q" })).rejects.toThrow(message);
+    await expect(browser.evaluate("1")).rejects.toThrow(message);
+    await expect(browser.setViewport(800, 600)).rejects.toThrow(message);
+    await expect(browser.screenshot({ name: "x" })).rejects.toThrow(message);
+    expect(launches).toHaveLength(1);
+    expect(launches[0]!.closedByTack()).toBe(1);
+    for (let i = 0; i < MAX_CHROME_CRASHES + 1; i++) {
+      const error = await browser.navigate("http://localhost:3000/").catch((e: Error) => e.message);
+      expect(error).toBe(message);
+      expect(error).not.toContain("will not relaunch it again");
+      expect(error).not.toContain("was restarted");
+    }
+    expect(launches).toHaveLength(1);
+  });
+
+  test("navigate whose own send finds the connection closed by the policy does not retry", async () => {
+    let blocked = false;
+    const { launches, connect } = fakeLaunches(undefined, () => blocked);
+    const browser = new BrowserSession(connect, "/unused", { exitGraceMs: 20 });
+    await browser.navigate("http://localhost:3000/");
+    blocked = true;
+    launches[0]!.transport.closed = true;
+    await expect(browser.navigate("http://localhost:3000/again")).rejects.toThrow(chromePolicyBlockedMessage());
+    expect(launches).toHaveLength(1);
+  });
+
+  test("connect failing with ChromePolicyBlockedError makes the session terminal without connecting again", async () => {
+    let connects = 0;
+    const message = chromePolicyBlockedMessage("/arts/chrome.log");
+    const browser = new BrowserSession(async () => { connects++; throw new ChromePolicyBlockedError(message); }, "/unused");
+    await expect(browser.navigate("http://localhost:3000/")).rejects.toThrow(message);
+    await expect(browser.navigate("http://localhost:3000/")).rejects.toThrow(message);
+    await expect(browser.snapshot()).rejects.toThrow(message);
+    await expect(browser.evaluate("1")).rejects.toThrow(message);
+    await expect(browser.screenshot({ name: "x" })).rejects.toThrow(message);
+    expect(connects).toBe(1);
+  });
+
+  test("an ordinary drop with no policy marker still relaunches", async () => {
+    const { launches, connect } = fakeLaunches(() => null, () => false);
+    const browser = new BrowserSession(connect, "/unused", { exitGraceMs: 20 });
+    await browser.navigate("http://localhost:3000/");
+    launches[0]!.drop();
+    await tick();
+    expect(await browser.navigate("http://localhost:3000/a")).toMatchObject({ browserRestarted: true, previousCrash: "DevTools socket closed (code 1006)" });
+    expect(launches).toHaveLength(2);
   });
 });
 
@@ -593,6 +697,7 @@ test("screenshot agents get a capture-only context", () => {
   expect(body).toContain("Never enter credentials");
   expect(body).toContain("Never run `gh`");
   expect(body).not.toContain("commit ALL of your changes");
+  expect(body).toContain("Chrome's enterprise policy disallows DevTools remote debugging, stop immediately");
 });
 
 test("browser.chromePath is accepted by the config schema", () => {
