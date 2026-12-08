@@ -127,7 +127,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "  They approve each attached",
     "  screenshot and the publish, which puts the images in a Screenshots section of the PR description.",
     "  When the human asks for screenshots (even if they say the app is already running), call `screenshot_pr`",
-    "  right away. It boots the PR's app itself from the project's `boot` config, so never ask the human to check",
+    "  right away. It boots the PR's app itself from the project's `boot` config, plus the projects in its `boot.dependsOn`, so never ask the human to check",
     "  out the branch, run or boot the app, or tell you a port. Never drive a browser yourself, and never put",
     "  screenshots in PR comments: the attended session publishes them into the PR description. If the project",
     "  has no `boot` config, say so and point the human to the Tack ops agent (`tack ops`, dashboard `O`) or",

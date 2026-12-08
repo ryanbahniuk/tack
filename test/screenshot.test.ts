@@ -757,6 +757,133 @@ describe("coordination server", () => {
     expect(calls).toEqual([]);
   });
 
+  describe("boot dependencies", () => {
+    const depConfig = (extra: object[] = []): TackConfig => {
+      const base = config();
+      return { ...base, projects: [
+        { ...base.projects[0]!, boot: { ...base.projects[0]!.boot, dependsOn: ["api"] } },
+        { name: "api", path: "/repo/api", description: "", boot: { run: "rails s", dependsOn: ["db"] } },
+        { name: "db", path: "/repo/db", description: "", boot: { up: ["docker compose up -d"] } },
+        ...extra,
+      ] } as unknown as TackConfig;
+    };
+    function link(sessionId: string, project: string, opts: { lock?: string; agentId?: string | null; worktree?: string | null } = {}) {
+      const dir = scratch();
+      const plan = join(dir, `${project}.json`);
+      writeFileSync(plan, JSON.stringify({ project, lock: opts.lock ?? project, cwd: dir, env: {}, up: [], down: [`touch ${join(dir, "down")}`], status: "true", url: `http://localhost/${project}` }));
+      getDb().query("INSERT OR REPLACE INTO boot_links (lock, session_id, agent_id, project_name, worktree_path, plan_path, status) VALUES (?, ?, ?, ?, ?, ?, 'running')")
+        .run(opts.lock ?? project, sessionId, opts.agentId ?? null, project, opts.worktree ?? dir, plan);
+      return { plan, down: join(dir, "down") };
+    }
+    afterEach(() => { getDb().query("DELETE FROM boot_links").run(); });
+
+    test("boot_app boots declared dependencies with the app and waits on their health", async () => {
+      const { bootForAgent } = await import("../src/screenshot/boot");
+      const { session, agent } = fixture();
+      const seen: any[] = [];
+      const boot = ((_c: TackConfig, s: string, opts: any) => {
+        seen.push(opts);
+        link(s, "db"); link(s, "api"); link(s, "web", { agentId: agent.id });
+        return [{ project: "db", status: "booted", dependencyOf: "web", defaultBranch: "main" }, { project: "api", status: "booted", dependencyOf: "web" }, { project: "web", status: "booted" }];
+      }) as any;
+      const results = await bootForAgent(depConfig(), session.id, agent.id, [], { boot, probe: () => true });
+      expect(seen).toEqual([{ projects: ["web"], agents: { web: agent.id }, steal: true }]);
+      expect(results.map((r) => [r.project, r.status, r.dependencyOf])).toEqual([["web", "ready", undefined], ["api", "ready", "web"], ["db", "ready", "web"]]);
+      expect(results.find((r) => r.project === "db")!.note).toBe("Booted as a dependency of web from the default branch (main).");
+      expect(results.find((r) => r.project === "api")!.url).toBe("http://localhost/api");
+    });
+
+    test("boot_app waits on a dependency already running in the session instead of rebooting it", async () => {
+      const { bootForAgent } = await import("../src/screenshot/boot");
+      const { session, agent } = fixture();
+      link(session.id, "api", { worktree: "/wt/api" }); link(session.id, "db");
+      const boot = ((_c: TackConfig, s: string) => { link(s, "web", { agentId: agent.id }); return [{ project: "web", status: "booted" }]; }) as any;
+      const results = await bootForAgent(depConfig(), session.id, agent.id, [], { boot, probe: () => true });
+      expect(results.find((r) => r.project === "api")).toMatchObject({ status: "ready", dependencyOf: "web" });
+      expect(results.find((r) => r.project === "api")!.note).toContain("Already running in this session as a dependency of web");
+    });
+
+    test("boot_app boots extra projects without a session worktree instead of skipping them", async () => {
+      const { bootForAgent } = await import("../src/screenshot/boot");
+      const { session, agent } = fixture();
+      const seen: any[] = [];
+      const boot = ((_c: TackConfig, _s: string, opts: any) => { seen.push(opts); return [{ project: "docs", status: "booted", defaultBranch: "main" }]; }) as any;
+      const withDocs = { ...config(), projects: [...config().projects, { name: "docs", path: "/repo/docs", description: "", boot: { run: "serve" } }] } as unknown as TackConfig;
+      const shot = await bootForAgent(withDocs, session.id, agent.id, ["docs"], { boot, probe: () => true });
+      expect(seen.at(-1)).toEqual({ projects: ["web", "docs"], agents: { web: agent.id }, steal: true, checkouts: ["docs"] });
+      expect(shot.find((r) => r.project === "docs")!.note).toContain("default branch (main)");
+    });
+
+    test("the run's end tears down only the dependencies it started", async () => {
+      const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
+      const { session, agent } = fixture();
+      const before = link(session.id, "db");
+      let api: { down: string } | undefined;
+      const boot = ((_c: TackConfig, s: string) => { api = link(s, "api"); link(s, "web", { agentId: agent.id }); return [{ project: "api", status: "booted", dependencyOf: "web" }, { project: "web", status: "booted" }]; }) as any;
+      await bootForAgent(depConfig(), session.id, agent.id, [], { boot, probe: () => true });
+      restoreDisplaced(depConfig(), session.id, agent.id, (() => []) as any);
+      expect(existsSync(api!.down)).toBe(true);
+      expect(existsSync(before.down)).toBe(false);
+      const { listBootLinks } = await import("../src/db");
+      expect(listBootLinks(session.id).map((r) => r.project_name).sort()).toEqual(["db", "web"]);
+    });
+
+    test("a dependency rebooted by someone else after the run started it is left up", async () => {
+      const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
+      const { session, agent } = fixture();
+      const boot = ((_c: TackConfig, s: string) => { link(s, "api"); link(s, "db"); link(s, "web", { agentId: agent.id }); return [{ project: "db", status: "booted", dependencyOf: "web" }, { project: "api", status: "booted", dependencyOf: "web" }, { project: "web", status: "booted" }]; }) as any;
+      await bootForAgent(depConfig(), session.id, agent.id, [], { boot, probe: () => true });
+      const rebooted = link(session.id, "api");
+      restoreDisplaced(depConfig(), session.id, agent.id, (() => []) as any);
+      expect(existsSync(rebooted.down)).toBe(false);
+      const { listBootLinks } = await import("../src/db");
+      expect(listBootLinks(session.id).map((r) => r.project_name).sort()).toEqual(["api", "web"]);
+    });
+
+    test("a displaced dependency checkout is restored into its original session without steal", async () => {
+      const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
+      const shot = fixture();
+      const original = fixture({ kind: null });
+      const checkout = scratch();
+      const boot = (() => [{ project: "api", status: "failed", dependencyOf: "web", displaced: { sessionId: original.session.id, agentId: null, worktreePath: checkout } }, { project: "web", status: "failed" }]) as any;
+      const result = await bootForAgent(depConfig(), shot.session.id, shot.agent.id, [], { boot });
+      expect(result.find((r) => r.project === "api")!.note).toContain(original.session.id);
+      const calls: any[] = [];
+      restoreDisplaced(depConfig(), shot.session.id, shot.agent.id, ((_c: TackConfig, session: string, opts: any) => { calls.push({ session, opts }); return []; }) as any);
+      expect(calls).toEqual([{ session: original.session.id, opts: { projects: ["api"] } }]);
+    });
+
+    test("restoration skips a project already running in its original session", async () => {
+      const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
+      const shot = fixture();
+      const original = fixture({ kind: null });
+      setAgentWorktree(original.agent.id, tmpdir(), "original");
+      const boot = (() => [
+        { project: "api", status: "failed", dependencyOf: "web", displaced: { sessionId: original.session.id, agentId: null, worktreePath: scratch() } },
+        { project: "web", status: "failed", displaced: { sessionId: original.session.id, agentId: original.agent.id } },
+      ]) as any;
+      await bootForAgent(depConfig(), shot.session.id, shot.agent.id, [], { boot });
+      const calls: any[] = [];
+      restoreDisplaced(depConfig(), shot.session.id, shot.agent.id, ((_c: TackConfig, session: string, opts: any) => {
+        calls.push(opts.projects[0]);
+        if (opts.projects[0] === "web") link(session, "api", { lock: "api-restored" });
+        return [];
+      }) as any);
+      expect(calls).toEqual(["web"]);
+    });
+
+    test("restoration skips a displaced dependency checkout that no longer exists", async () => {
+      const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
+      const shot = fixture();
+      const original = fixture({ kind: null });
+      const boot = (() => [{ project: "api", status: "failed", displaced: { sessionId: original.session.id, agentId: null, worktreePath: join(tmpdir(), `gone-${original.agent.id}`) } }]) as any;
+      await bootForAgent(depConfig(), shot.session.id, shot.agent.id, [], { boot });
+      const calls: any[] = [];
+      restoreDisplaced(depConfig(), shot.session.id, shot.agent.id, ((...args: any[]) => { calls.push(args); return []; }) as any);
+      expect(calls).toEqual([]);
+    });
+  });
+
 });
 
 test("the dashboard attaches to pending or running screenshot sessions", () => {

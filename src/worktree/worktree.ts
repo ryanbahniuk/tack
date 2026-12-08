@@ -194,6 +194,23 @@ export function resolveStartPoint(repo: string, project?: string, config?: TackC
   return git(["rev-parse", "HEAD"], repo);
 }
 
+export function dependencyCheckoutPath(sessionId: string, project: string): string {
+  return join(sessionWorktreesRoot(sessionId), "deps", project);
+}
+
+export function ensureDependencyCheckout(repo: string, sessionId: string, project: string, config?: TackConfig, onPhase?: (label: string) => void): { path: string; branch: string; created: boolean } {
+  const path = dependencyCheckoutPath(sessionId, project);
+  const remote = remoteDefaultBranch(repo);
+  const branch = remote ? remote.slice("origin/".length) : spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repo, encoding: "utf8" }).stdout?.trim() || "HEAD";
+  if (existsSync(path)) return { path, branch, created: false };
+  assertRepoRoot(repo);
+  const start = resolveStartPoint(repo, project, config, onPhase);
+  mkdirSync(join(sessionWorktreesRoot(sessionId), "deps"), { recursive: true });
+  onPhase?.("creating dependency checkout");
+  git(["worktree", "add", "--detach", path, start], repo);
+  return { path, branch, created: true };
+}
+
 /**
  * Creates a fresh git worktree on a new `tack/<sessionId>/<agentId>` branch, forked
  * from the up-to-date remote default branch (`origin/HEAD`, else `origin/main` /

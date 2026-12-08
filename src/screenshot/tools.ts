@@ -26,10 +26,10 @@ function json(value: unknown) {
 export function registerScreenshotTools(server: McpServer, sessionId: string, agentId: string, deps: ScreenshotToolDeps): void {
   server.registerTool("boot_app", {
     description:
-      "Boot the PR's app (and optionally other session projects it needs) through Tack, then wait up to ~3 minutes " +
-      "for each status probe. Tack takes over servers running in other sessions and restarts them there afterwards. Returns per project { status: ready | started | unhealthy | failed | locked | skipped, url, error?, logTail? }. " +
+      "Boot the PR's app through Tack, together with the projects its config declares as boot dependencies, then wait up to ~3 minutes " +
+      "for each status probe. Tack takes over servers running in other sessions and restarts them there afterwards. Returns per project { status: ready | started | unhealthy | failed | locked | skipped, url, error?, logTail?, dependencyOf?, note? }. " +
       "Open the returned url in a new Claude in Chrome tab. On failure, stop and report the error and logTail verbatim.",
-    inputSchema: { projects: z.array(z.string()).optional().describe("Other session projects to boot from their existing session worktree, e.g. an API the frontend calls") },
+    inputSchema: { projects: z.array(z.string()).optional().describe("Other projects to boot that are not declared boot dependencies, e.g. an API the frontend calls; each boots from its session worktree, else from its default branch") },
   }, async ({ projects }) => json(await bootForAgent(await deps.loadConfig(), sessionId, agentId, projects ?? [], deps.boot)));
 
   server.registerTool("attach_screenshot", {

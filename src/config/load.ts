@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { CONFIG_PATH, expandHome } from "../paths";
 import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, isHttpMcpServer, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
+import { validateBootDependencies } from "../boot/dependencies";
 
 /**
  * Loads and validates the user's config. The config file is a `.ts` module that
@@ -84,6 +85,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     if (project.frontend && !(project.boot?.url ?? (project.boot?.recipe ? parsed.bootRecipes[project.boot.recipe]?.url : undefined)))
       throw new Error(`projects.${project.name}.frontend is true but it has no boot url; set boot.url (or a url on its boot recipe) to the address the app serves`);
   }
+  validateBootDependencies(parsed.projects);
 
   const connectorNames = new Set<string>();
   const supervisorConnectors = parsed.supervisorConnectors.map((connector) => {
