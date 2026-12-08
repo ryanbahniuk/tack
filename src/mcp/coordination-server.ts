@@ -27,7 +27,7 @@ export async function runCoordinationServer(sessionId: string, agentId: string):
   const { server, cleanup } = createCoordinationServer(sessionId, agentId);
   const transport = new StdioServerTransport();
   // The runtime closes our stdin when the run ends or is killed; that is the one
-  // reliable signal to reap a screenshot agent's Chrome and its booted servers.
+  // reliable signal to reap a screenshot session's booted servers.
   let cleaned = false;
   const finish = () => { if (cleaned) return; cleaned = true; cleanup(); };
   process.once("SIGTERM", () => { finish(); process.exit(0); });
@@ -43,6 +43,18 @@ export async function runCoordinationServer(sessionId: string, agentId: string):
 export function createCoordinationServer(sessionId: string, agentId: string, deps: { screenshot?: Partial<ScreenshotToolDeps> } = {}): { server: McpServer; cleanup: () => void } {
   const server = new McpServer({ name: "tack", version: "1.0.0" });
   const cleanups: Array<() => void> = [];
+  const cleanup = () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } };
+
+  // A screenshot session is an attended Claude session, mounted with only its own
+  // tools. Booting and publishing run here, in Tack's process; its servers are torn
+  // down when this exits.
+  if (getAgent(agentId)?.kind === "screenshot") {
+    let config: Promise<TackConfig> | null = null;
+    const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
+    registerScreenshotTools(server, sessionId, agentId, { loadConfig: load, ...deps.screenshot });
+    cleanups.push(() => { unbootForAgent(sessionId, agentId); });
+    return { server, cleanup };
+  }
 
   server.registerTool(
     "read_shared_context",
@@ -202,17 +214,5 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     );
   }
 
-  // Screenshot agents only: booting and the browser run here, in Tack's process,
-  // outside the agent's OS sandbox. Their servers are torn down when this exits.
-  if (getAgent(agentId)?.kind === "screenshot") {
-    let config: Promise<TackConfig> | null = null;
-    const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
-    cleanups.push(registerScreenshotTools(server, sessionId, agentId, { loadConfig: load, ...deps.screenshot }));
-    cleanups.push(() => { unbootForAgent(sessionId, agentId); });
-  }
-
-  return {
-    server,
-    cleanup: () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } },
-  };
+  return { server, cleanup };
 }

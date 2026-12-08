@@ -1,6 +1,8 @@
 import { spawnDisplacedRestore } from "../screenshot/restore-runner";
 import { unbootSession } from "../boot";
 import { unbootForAgent } from "../screenshot/boot";
+import { recordNotPublished } from "../screenshot/publish";
+import { killScreenshotTmux } from "../screenshot/session";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR, sessionDocumentsDir } from "../paths";
@@ -49,9 +51,11 @@ export function stopAgent(agentId: string): void {
   if (!a) return;
   kill(a.pid);
   if (a.status === "running" || a.status === "pending") setAgentStatus(agentId, "stopped");
-  // A killed runner never reaches its post-run step, so release what a screenshot
-  // agent booted here (its MCP server also does when its stdin closes).
+  // The wrapper finalizes on SIGTERM too, but it may never have started (no tmux
+  // and nobody attached), so release what the session booted here as well.
   if (a.kind === "screenshot") {
+    killScreenshotTmux(a.id);
+    try { recordNotPublished(a.session_id, a.id); } catch {}
     unbootForAgent(a.session_id, a.id);
     try { spawnDisplacedRestore(a.session_id, a.id); } catch {}
   }
@@ -106,7 +110,8 @@ export async function unholdSession(sessionId: string, config?: TackConfig): Pro
 /** Stops and hides a session, remembering unfinished work so unarchive can resume it. */
 export function archiveSession(sessionId: string): void {
   try { for (const result of unbootSession(null, sessionId)) if (result.error) console.error(result.error); } catch (error) { console.error(error); }
-  for (const a of listAgents(sessionId)) markAgentInterrupted(a.id);
+  // Attended screenshot sessions are never resumed headless; they just stop.
+  for (const a of listAgents(sessionId)) if (a.kind !== "screenshot") markAgentInterrupted(a.id);
   stopSession(sessionId); // SIGTERMs the PR watcher too; an archived session is never re-watched
   tmuxKillSession(sessionId);
   for (const agent of listAgents(sessionId)) tmuxKillWorkspaceSession(agent.id);

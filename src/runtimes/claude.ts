@@ -182,11 +182,10 @@ export class ClaudeRuntime implements Runtime {
       // reintroduce the native ExitPlanMode menu, then block the native edit tools (and
       // plan mode itself) via deny rules rather than plan mode.
       args.push("--permission-mode", "default");
-      settings.permissions = {
-        deny: writableDirs.length
-          ? INTERACTIVE_READONLY_DENY.filter((tool) => !["Edit", "Write", "MultiEdit"].includes(tool))
-          : [...INTERACTIVE_READONLY_DENY],
-      };
+      const deny = writableDirs.length
+        ? INTERACTIVE_READONLY_DENY.filter((tool) => !["Edit", "Write", "MultiEdit"].includes(tool))
+        : [...INTERACTIVE_READONLY_DENY];
+      settings.permissions = { deny: [...new Set([...deny, ...(opts.denyTools ?? [])])] };
       // With `disallowShell`, Bash is forbidden too so the supervisor can't route
       // around its no-write posture by shelling out (e.g. `echo … > plan.md`) — it
       // plans via its `tack-supervisor` tools and the chat, never by writing files.
@@ -200,6 +199,7 @@ export class ClaudeRuntime implements Runtime {
       for (const rule of supervisorAllowRules(opts)) args.push("--allowedTools", rule);
     }
     if (m.effort) args.push("--effort", m.effort);
+    if (opts.enableChrome) args.push(CHROME_FLAG);
     if (opts.resume && opts.sessionRef) args.push("--resume", opts.sessionRef);
     if (opts.resume && opts.sessionRef && opts.fork && supportsFork(opts.bin)) args.push("--fork-session");
     else if (!opts.resume && opts.sessionRef) args.push("--session-id", opts.sessionRef);
@@ -242,12 +242,20 @@ export class ClaudeRuntime implements Runtime {
           permissionDecisionReason: reason,
         },
       });
-      // The hook command just echoes the decision JSON on stdout for Claude to read.
-      const command = shellJoin(["printf", "%s", payload]);
+      const askCommand = (wording: string) => shellJoin(["printf", "%s", JSON.stringify({
+        hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: wording },
+      })]);
       for (const tool of opts.approvalTools) {
+        const custom = opts.approvalPrompts?.[tool];
+        // A plain hook command echoes the decision JSON on stdout for Claude to read.
+        const command = custom === undefined ? shellJoin(["printf", "%s", payload])
+          : typeof custom === "string" ? askCommand(custom)
+          : shellJoin([custom.command, ...custom.args]);
         preToolUse.push({ matcher: tool, hooks: [{ type: "command", command }] });
       }
     }
+    for (const hook of opts.preToolUseHooks ?? [])
+      preToolUse.push({ matcher: hook.matcher, hooks: [{ type: "command", command: shellJoin([hook.command, ...hook.args]) }] });
     // (3) Hook-level auto-allow for the mounted servers' tools. The server-level
     // `--allowedTools mcp__<server>` rule above was observed NOT to be enough on its
     // own — `check_agents` still raised a prompt — so this hook is layer (b).
@@ -496,6 +504,21 @@ function mergeLocalAllowRules(cwd: string, rules: readonly string[]): void {
   allow.push(...missing);
   mkdirSync(dir, { recursive: true });
   writeFileSync(file, JSON.stringify(settings, null, 2) + "\n");
+}
+
+/** Connects an attended session to Claude in Chrome. Listed in `claude --help`. */
+export const CHROME_FLAG = "--chrome";
+
+/** The Claude Code release that introduced Claude in Chrome (`--chrome`). */
+export const CHROME_MIN_CLAUDE_VERSION = "2.0.73";
+
+/** Whether this claude binary offers `--chrome`; null when its help can't be read. */
+export function supportsChromeFlag(bin: string, spawn: typeof spawnSync = spawnSync): boolean | null {
+  try {
+    const help = spawn(bin, ["--help"], { encoding: "utf8", timeout: 10_000 });
+    if (help.status !== 0 || typeof help.stdout !== "string") return null;
+    return new RegExp(`(^|\\s)${CHROME_FLAG}(?![\\w-])`, "m").test(help.stdout);
+  } catch { return null; }
 }
 
 /** Claude's native "ask the human a multiple-choice question" tool. */

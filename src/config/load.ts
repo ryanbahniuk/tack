@@ -19,6 +19,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   }
 
   const parsed = ConfigSchema.parse(raw);
+  if (parsed.browser?.chromePath) warnChromePathOnce();
 
   // Normalize once so all consumers see ordered, distinct candidate keys.
   const roles = Object.fromEntries(
@@ -141,7 +142,6 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     autoLinkDocuments: parsed.autoLinkDocuments,
     draftPrs: parsed.draftPrs,
     jira: parsed.jira,
-    ...(parsed.browser?.chromePath ? { browser: { chromePath: expandHome(parsed.browser.chromePath) } } : {}),
   };
 }
 
@@ -206,4 +206,13 @@ export function modelForPersona(config: TackConfig, persona: ResolvedPersona,
   const different = candidates.filter((key) => key !== avoidKey);
   const keys = different.length ? different : candidates;
   return resolveModel(config, keys.length === 1 ? keys[0]! : keys[Math.floor(rng() * keys.length)]!);
+}
+
+export const CHROME_PATH_DEPRECATION = "screenshots now use Claude in Chrome in an attended session; browser.chromePath is ignored";
+let warnedChromePath = false;
+/** stderr only, once per process: MCP servers load config and own stdout. */
+function warnChromePathOnce(): void {
+  if (warnedChromePath) return;
+  warnedChromePath = true;
+  console.warn(`! ${CHROME_PATH_DEPRECATION}`);
 }

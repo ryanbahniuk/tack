@@ -154,8 +154,7 @@ export function writeSessionPlan(sessionId: string, body: string): string {
   return write(join(ARTIFACTS_DIR, sessionId, "plan.md"), body);
 }
 
-/** Where a screenshot agent's `browser_screenshot` writes PNGs; `attach_screenshot`
- * only accepts files under it. */
+/** Where `attach_screenshot` keeps its copies of a screenshot session's captures. */
 export function agentScreenshotsDir(sessionId: string, agentId: string): string {
   return join(ARTIFACTS_DIR, sessionId, agentId, "screenshots");
 }

@@ -356,7 +356,8 @@ export const ConfigSchema = z.object({
   draftPrs: z.boolean().default(true),
   /** Optional JIRA ticket tracking via one of `supervisorMcpServers` (see `JiraConfigSchema`). */
   jira: JiraConfigSchema.optional(),
-  /** Headless Chrome for screenshot agents; `chromePath` overrides autodetection. */
+  /** Deprecated and ignored: screenshots now use Claude in Chrome in an attended
+   * session. Still accepted so existing configs keep loading (with a warning). */
   browser: z.object({ chromePath: z.string().min(1).optional() }).optional(),
 });
 
@@ -390,7 +391,6 @@ export interface TackConfig {
   autoLinkDocuments: boolean;
   draftPrs: boolean;
   jira?: JiraConfig;
-  browser?: { chromePath?: string };
 }
 
 /** Identity helper for config authoring: `export default defineConfig({...})`. */

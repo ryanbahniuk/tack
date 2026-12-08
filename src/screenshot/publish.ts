@@ -3,11 +3,10 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { TackConfig } from "../config/schema";
 import { getAgent, getSessionDocument, getSessionPr, setAgentError, setSessionPrBodyRef } from "../db";
-import { writeScreenshotArtifact, writeSessionPrBody } from "../artifacts/store";
+import { writeSessionPrBody } from "../artifacts/store";
 import { parseGithubPrUrl } from "../projects/prs";
 import { runGh, type GhRunner } from "../prwatch/dependency";
-import { readScreenshotManifest, readScreenshotPublish, type ScreenshotPublishRecord } from "./attach";
-import { unbootForAgent, restoreDisplaced } from "./boot";
+import { readScreenshotManifest, readScreenshotPublish, writeScreenshotPublish, type ScreenshotPublishRecord } from "./attach";
 
 export const SCREENSHOTS_START = "<!-- tack:screenshots:start -->";
 export const SCREENSHOTS_END = "<!-- tack:screenshots:end -->";
@@ -72,11 +71,11 @@ export async function ensureScreenshotBranch(gh: GhRunner, cwd: string, repo: st
   return "created";
 }
 
-/** Uploads one PNG with the contents API and returns its commit-pinned embed URL.
+/** Uploads one image with the contents API and returns its commit-pinned embed URL.
  * The request body goes through `--input` because a base64 image can outgrow argv. */
 export async function uploadScreenshot(
   gh: GhRunner, cwd: string, target: { host?: string; owner: string; repo: string; branch: string; number: number },
-  path: string, png: Uint8Array, scratch: string,
+  path: string, image: Uint8Array, scratch: string,
 ): Promise<string> {
   const repo = `repos/${target.owner}/${target.repo}`;
   let sha: string | undefined;
@@ -84,7 +83,7 @@ export async function uploadScreenshot(
     sha = (await gh(["api", `${repo}/contents/${path}?ref=${encodeURIComponent(target.branch)}`, "--jq", ".sha"], cwd)).trim() || undefined;
   } catch (error) { if (!isNotFound(error)) throw error; }
   const input = join(scratch, `${basename(path)}.json`);
-  writeFileSync(input, JSON.stringify({ message: `Add screenshot for #${target.number}`, content: Buffer.from(png).toString("base64"), branch: target.branch, ...(sha ? { sha } : {}) }));
+  writeFileSync(input, JSON.stringify({ message: `Add screenshot for #${target.number}`, content: Buffer.from(image).toString("base64"), branch: target.branch, ...(sha ? { sha } : {}) }));
   const out = await gh(["api", "-X", "PUT", `${repo}/contents/${path}`, "--input", input], cwd);
   const commit = (JSON.parse(out) as { commit?: { sha?: string } }).commit?.sha;
   if (!commit) throw new Error(`GitHub returned no commit for ${path}.`);
@@ -92,10 +91,10 @@ export async function uploadScreenshot(
 }
 
 /**
- * Tack's post-run step for a successful screenshot agent: uploads every attached
- * image to the session's screenshot branch, rewrites the PR body's screenshots
- * block, and records the outcome for `read_agent_output`. The agent never has
- * GitHub access; everything here runs through `gh`, injectable for tests.
+ * `finish_screenshots`: uploads every attached image to the session's screenshot
+ * branch, rewrites the PR body's screenshots block, and records the outcome for
+ * `read_agent_output`. The model never has GitHub access; everything here runs
+ * through `gh`, injectable for tests.
  */
 export async function publishScreenshots(config: TackConfig, agentId: string, deps: { gh?: GhRunner } = {}): Promise<ScreenshotPublishRecord> {
   const gh = deps.gh ?? runGh;
@@ -104,11 +103,7 @@ export async function publishScreenshots(config: TackConfig, agentId: string, de
   const sessionId = agent.session_id;
   const entries = readScreenshotManifest(sessionId, agentId);
   const urls: Record<string, string> = {};
-  const save = (record: Omit<ScreenshotPublishRecord, "at" | "urls">) => {
-    const full = { ...record, urls, at: new Date().toISOString() };
-    writeScreenshotArtifact(sessionId, agentId, "publish", JSON.stringify(full, null, 2));
-    return full;
-  };
+  const save = (record: Omit<ScreenshotPublishRecord, "at" | "urls">) => writeScreenshotPublish(sessionId, agentId, { ...record, urls });
   if (!entries.length) return save({ status: "no_screenshots" });
   const scratch = mkdtempSync(join(tmpdir(), "tack-screenshot-publish-"));
   try {
@@ -125,9 +120,9 @@ export async function publishScreenshots(config: TackConfig, agentId: string, de
     await ensureScreenshotBranch(gh, cwd, repo, branch, base);
     for (const entry of entries) {
       const doc = getSessionDocument(entry.docId);
-      // Upload the attached copy: the agent may have re-captured the path since.
-      const file = doc?.local_ref && existsSync(doc.local_ref) ? doc.local_ref : entry.path;
-      const path = `pr-${ref.number}/${agentId}-${basename(entry.path, ".png")}.png`;
+      const file = doc?.local_ref && existsSync(doc.local_ref) ? doc.local_ref : entry.file;
+      if (!file || !existsSync(file)) throw new Error(`The attached copy of "${entry.caption}" is missing; attach it again.`);
+      const path = `pr-${ref.number}/${agentId}-${basename(file)}`;
       urls[entry.docId] = await uploadScreenshot(gh, cwd, { host: ref.host, owner: ref.owner, repo: ref.repo, branch, number: ref.number }, path, readFileSync(file), scratch);
     }
     // Re-read the body right before writing so edits made during the upload survive.
@@ -146,20 +141,21 @@ export async function publishScreenshots(config: TackConfig, agentId: string, de
 }
 
 /**
- * Runs when a screenshot agent's run ends, before its terminal status is written
- * (so `wait_for_agents` returns with the publish outcome already recorded).
- * Publishes only after a successful run and only once: a recorded publish, even
- * `no_screenshots`, is never redone, but a failed one is retried by a later run.
- * Always tears down the servers it booted.
+ * Idempotent `finish_screenshots`: a recorded `published` or `no_screenshots`
+ * outcome is returned as is; anything else (none yet, `failed`, `not_published`)
+ * publishes now.
  */
-export async function finishScreenshotRun(config: TackConfig, agentId: string, ok: boolean, deps: { gh?: GhRunner } = {}): Promise<void> {
+export async function finishScreenshots(config: TackConfig, agentId: string, deps: { gh?: GhRunner } = {}): Promise<ScreenshotPublishRecord> {
   const agent = getAgent(agentId);
-  if (agent?.kind !== "screenshot") return;
-  try {
-    const prior = readScreenshotPublish(agent.session_id, agentId);
-    if (ok && (!prior || prior.status === "failed")) await publishScreenshots(config, agentId, deps);
-  } finally {
-    unbootForAgent(agent.session_id, agentId);
-    restoreDisplaced(config, agent.session_id, agentId);
-  }
+  if (agent?.kind !== "screenshot") throw new Error("finish_screenshots is only available to screenshot sessions.");
+  const prior = readScreenshotPublish(agent.session_id, agentId);
+  if (prior && (prior.status === "published" || prior.status === "no_screenshots")) return prior;
+  return publishScreenshots(config, agentId, deps);
+}
+
+/** When the session ends without `finish_screenshots`, nothing is published and the
+ * attachments stay for a later run on the same PR. */
+export function recordNotPublished(sessionId: string, agentId: string): ScreenshotPublishRecord | null {
+  if (readScreenshotPublish(sessionId, agentId)) return null;
+  return writeScreenshotPublish(sessionId, agentId, { status: "not_published", urls: {} });
 }

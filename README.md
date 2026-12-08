@@ -390,6 +390,37 @@ chat, use `/review <persona> [focus…]` and `/pr-fix [on|off]`.
 
 </details>
 
+### PR screenshots (Claude in Chrome)
+
+Screenshots are taken in an **attended** Claude Code session that drives your real
+Chrome through the Claude in Chrome extension, so you need Chrome open, the
+extension installed and signed in, and a Claude Code version with `--chrome`. The
+PR's project needs [`boot`](#projects), and the session only runs on a claude model
+(`roles.agent` when it is one, otherwise your first configured claude model).
+
+```bash
+tack session screenshot <session> --pr <n> [--prompt "what to show"] [--model <key>]
+tack session screenshot <session> --attach <agentId>     # join one the supervisor started
+```
+
+Ask the supervisor for screenshots and it calls `screenshot_pr`. That checks out the
+PR head and parks the session in tmux. It replies with the `--attach` command, and
+nothing starts until you attach. In the dashboard's agent picker (`v`), press `a` or
+Enter on a pending or running `screenshot #<n>` row. Without tmux, the attach command
+runs the session in your terminal.
+
+In the session, Claude boots the app through Tack's `boot_app`, opens it in a **new
+tab** and captures it. Navigation is limited to http(s) on `localhost`, `127.0.0.1`
+and `[::1]`: a hook denies any other URL. The session can't edit files or run shell
+commands, and it leaves Claude Code's and the extension's own permission prompts in
+place. You approve each `attach_screenshot` ("Attach this screenshot (published to PR
+#N on finish)?") and the final `finish_screenshots` ("Publish N screenshots to PR #N's
+description?"). Publishing uploads the images to the `tack/screenshots/<session>`
+branch and rewrites only the PR description's Screenshots block, never the PR branch.
+If you exit before finishing, nothing is published and the run shows `not published`.
+Running it again for the same PR carries the attachments over. If the Claude in Chrome
+tools are missing, run `/chrome` in the session to connect the extension.
+
 ---
 
 ## Configuration reference

@@ -6,6 +6,9 @@ import { launchOps } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
 import { bootSession, unbootSession, bootStatus, bootedFrontends, listSessionServers, restartServers } from "../src/boot";
 import { restoreDisplaced } from "../src/screenshot/boot";
+import { screenshotUrlGuardDecision } from "../src/screenshot/url";
+import { attachScreenshotSession, runScreenshotSession, screenshotApprovalPayload, screenshotApprovalWording } from "../src/screenshot/session";
+import { startScreenshot } from "../src/session/screenshot";
 import { bootLogPath } from "../src/boot/exec";
 import { decodePreflight } from "../src/agent/preflight";
 import { followAgent } from "../src/cli/follow";
@@ -1822,6 +1825,25 @@ const sessionReview = defineCommand({
     console.log(JSON.stringify(startRemoteReview(config, id, { persona: String(args.persona), prompt: args.prompt, model: args.model })));
   },
 });
+const sessionScreenshot = defineCommand({
+  meta: { name: "screenshot", description: "Start an attended Claude in Chrome screenshot session for a session PR (--pr), or attach to one (--attach)" },
+  args: {
+    session: { type: "positional" },
+    pr: { type: "string", description: "The session PR: number or URL" },
+    prompt: { type: "string", description: "What to show" },
+    model: { type: "string", description: "A claude model key" },
+    attach: { type: "string", description: "Attach to a screenshot session by agent id" },
+  },
+  async run({ args }) {
+    const id = String(args.session); requireSession(id);
+    const config = await loadConfig();
+    if (args.attach) { process.exitCode = await attachScreenshotSession(config, id, String(args.attach)); return; }
+    if (!args.pr) { console.error("Give --pr <number|url> to start a session, or --attach <agentId> to join one."); process.exitCode = 1; return; }
+    const started = startScreenshot(config, id, { pr: String(args.pr), prompt: args.prompt ?? "The main screens and states this PR changes.", model: args.model });
+    console.log(pc.dim(`Screenshot session ${started.agentId} for PR #${started.pr ?? "?"} (${started.model}). Have Chrome open with the Claude in Chrome extension connected.`));
+    process.exitCode = await attachScreenshotSession(config, id, started.agentId);
+  },
+});
 const sessionPrFix = defineCommand({
   meta: { name: "pr-fix", description: "Show or set session PR auto-fix" },
   args: { session: { type: "positional" }, state: { type: "positional", required: false } },
@@ -1952,9 +1974,9 @@ const session = defineCommand({
   meta: {
     name: "session",
     alias: "sessions",
-    description: "Create sessions and manage them (resume, restart, show, servers, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
+    description: "Create sessions and manage them (resume, restart, show, servers, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, screenshot, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
   },
-  subCommands: { servers: sessionServers, server: sessionServers, boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, docs: sessionDocs, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
+  subCommands: { servers: sessionServers, server: sessionServers, boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, docs: sessionDocs, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, screenshot: sessionScreenshot, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
   default: "list",
 });
 
@@ -2089,6 +2111,22 @@ if (hidden === "__mcp") {
 } else if (hidden === "__restore-screenshot-servers") {
   const [, , , sessionId, agentId] = process.argv;
   try { restoreDisplaced(await loadConfig(), sessionId!, agentId!); } catch {}
+} else if (hidden === "__screenshot-session") {
+  const [, , , , agentId] = process.argv;
+  try { process.exitCode = (await runScreenshotSession(await loadConfig(), agentId!)).code; }
+  catch (error) { console.error((error as Error).message); process.exitCode = 1; }
+} else if (hidden === "__screenshot-url-guard") {
+  let raw = "";
+  try { raw = await Bun.stdin.text(); } catch { /* Empty input denies. */ }
+  const decision = screenshotUrlGuardDecision(raw);
+  if (decision) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...decision } }));
+  process.exit(0);
+} else if (hidden === "__screenshot-approve") {
+  const [, , , sessionId, agentId, tool] = process.argv;
+  let reason = "Approve this screenshot action?";
+  try { reason = screenshotApprovalWording(sessionId!, agentId!, tool!); } catch {}
+  process.stdout.write(screenshotApprovalPayload(reason));
+  process.exit(0);
 } else if (hidden === "__run-agent") {
   const [, , , agentId] = process.argv;
   const config = await loadConfig();

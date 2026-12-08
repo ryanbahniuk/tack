@@ -64,7 +64,9 @@ export function agentDisplayStatus(a: AgentRow): { label: string; color?: string
     if (status === "published") return { label: "published", color: "green" };
     if (status === "failed") return { label: "publish failed", color: "red" };
     if (status === "no_screenshots") return { label: "no screenshots", color: "yellow" };
+    if (status === "not_published") return { label: "not published", color: "yellow" };
   }
+  if (a.kind === "screenshot" && a.status === "pending") return { label: "attach", color: "cyan" };
   if (a.kind === "pr_fix") {
     if (a.status === "done" && !a.post_fixed_at) return { label: a.fix_outcome === "awaiting_signature" ? "awaiting signature" : "pushing", color: "yellow" };
     switch (a.fix_outcome) {

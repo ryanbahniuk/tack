@@ -162,11 +162,6 @@ export default ({
   // \`siteUrl\` builds the browse links. \`cloudId\` is optional: it falls back to
   // that server's CONFLUENCE_CLOUD_ID env, then to asking the server.
   // jira: { mcpServer: "Atlassian", siteUrl: "https://chime.atlassian.net", watch: { mode: "off", intervalSeconds: 300, comment: true } },
-
-  // Screenshot agents (supervisor \`screenshot_pr\`) drive a Tack-launched headless
-  // Chrome. Tack finds Google Chrome or Chromium on its own; set chromePath to use
-  // another binary.
-  // browser: { chromePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
 });
 `;
 

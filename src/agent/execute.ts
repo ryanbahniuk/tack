@@ -37,7 +37,6 @@ import { uuid } from "../util/id";
 import { worktreeGitPaths } from "../worktree/git-paths";
 import { triggerPrWatch } from "../prwatch/watch";
 import { MANUAL_NOT_RUNNABLE } from "../session/manual";
-import { finishScreenshotRun } from "../screenshot/publish";
 
 /** Creates the agent record and persists its prompt — fast, in-process. The heavy
  * execution is `runAgent`, so a supervisor tool can prepare an agent then hand it
@@ -87,13 +86,15 @@ export function prepareAgent(input: {
 export async function* runAgent(
   agentId: string,
   config: TackConfig,
-  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch; finishScreenshot?: typeof finishScreenshotRun } = {},
+  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch } = {},
 ): AsyncGenerator<AgentEvent, { ok: boolean; agent: AgentRow }> {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
   // Backstop: a manual workspace is the human's worktree, not a conversation. Running
   // it would hand their edits to a runtime with no prompt, so refuse before any write.
   if (agent.kind === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
+  // Screenshot sessions are attended Claude in Chrome sessions, never headless runs.
+  if (agent.kind === "screenshot") throw new Error(`Agent ${agentId} is an attended screenshot session; the human attaches with \`tack session screenshot ${agent.session_id} --attach ${agentId}\`.`);
   const session = getSession(agent.session_id);
   if (!session) throw new Error(`Agent ${agentId} has no session`);
   const project = config.projects.find((p) => p.name === agent.project_name);
@@ -162,10 +163,6 @@ export async function* runAgent(
       return pr?.head_branch ? { number: pr.number, url: pr.url, headBranch: pr.head_branch, base: worktree.base } : undefined;
     })() : undefined,
     reviewedAgent: reviewed ? { id: reviewed.id, branch: reviewed.branch!, base: worktree.base } : undefined,
-    screenshotPr: agent.kind === "screenshot" && agent.session_pr_id ? (() => {
-      const pr = getSessionPr(agent.session_pr_id!);
-      return pr ? { number: pr.number, url: pr.url, headBranch: pr.head_branch ?? "" } : undefined;
-    })() : undefined,
   });
 
   const runtime = selectRuntime(model.runtime);
@@ -212,8 +209,7 @@ export async function* runAgent(
     // A fresh pr_fix run carries a continuation prompt but no conversation to fork.
     fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
     contextFile,
-    // boot_app can run install steps and wait minutes for a health probe.
-    mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, ...(agent.kind === "screenshot" ? { toolTimeoutSec: 900 } : {}) }],
+    mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args }],
     logPath,
     sandbox,
   })) {
@@ -266,19 +262,12 @@ export async function* runAgent(
   }
 
   if (phase && options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`);
-  // A screenshot agent's checkout is read-only by intent; anything it changed is
-  // incidental and never reviewed or shipped.
-  const diff = agent.kind === "screenshot" ? "" : worktreeDiff(worktree, agent.diff_base ?? undefined);
+  const diff = worktreeDiff(worktree, agent.diff_base ?? undefined);
   const diffRef = diff.trim() ? writeAgentArtifact(session.id, agent.id, "diff", diff) : null;
   setAgentRefs(agent.id, { outputRef, diffRef });
   // On failure, persist a reason so the dashboard can show it inline; a transcript
   // tail is a reasonable fallback when the runtime emitted no explicit error.
   if (!ok) setAgentError(agent.id, lastError ?? transcript.trim().slice(-500) ?? null);
-  // Before the terminal status, so a waiting supervisor reads the publish outcome.
-  if (agent.kind === "screenshot") {
-    setAgentActivity(agent.id, ok ? "publishing screenshots" : "stopping servers");
-    await (options.finishScreenshot ?? finishScreenshotRun)(config, agent.id, ok);
-  }
   setAgentStatus(agent.id, ok ? "done" : "failed");
   nudgePrWatch(agent, config, options.triggerPrWatch);
 
@@ -289,8 +278,7 @@ export async function* runAgent(
  * The worktree an agent runs in. A normal agent forks off the repo's HEAD; a
  * `pr_fix` agent forks off its PR's current remote head (looked up via
  * `session_pr_id`), so its commits land on top of what reviewers see and can be
- * pushed onto the PR branch as a fast-forward; a `screenshot` agent checks out that
- * same PR head to boot and capture it. Both reuse an existing worktree on
+ * pushed onto the PR branch as a fast-forward. Both reuse an existing worktree on
  * resume/retry, and a continuation (a lineage fork or a requeued row) always runs in
  * its recorded worktree. A requeued `pr_fix` record's worktree is chosen per run by
  * `spawnPrFixAgent`: the conversation's own (reused), the lineage head's (continued)
@@ -325,11 +313,6 @@ function agentWorktree(agent: AgentRow, repoPath: string, project: string, confi
     if (!reviewed?.branch || !reviewed.diff_base)
       throw new Error(`Review agent ${agent.id} has no reviewed branch/baseline`);
     return ensureReviewWorktree(repoPath, agent.session_id, agent.id, reviewed.branch, reviewed.diff_base);
-  }
-  if (agent.kind === "screenshot") {
-    const pr = agent.session_pr_id ? getSessionPr(agent.session_pr_id) : null;
-    if (!pr?.head_branch) throw new Error(`Screenshot agent ${agent.id} has no PR head branch to check out (session_pr_id=${agent.session_pr_id})`);
-    return ensurePrWorktree(repoPath, agent.session_id, agent.id, pr.head_branch);
   }
   if (agent.kind === "pr_fix") {
     const pr = agent.session_pr_id ? getSessionPr(agent.session_pr_id) : null;

@@ -377,15 +377,20 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
   server.registerTool("screenshot_pr", {
     title: "Screenshot pull request",
     description:
-      "Start a screenshot agent for an open session PR whose project has `boot` configured: it checks out the PR head, " +
-      "boots the app through Tack, captures what `prompt` describes in a Tack-managed headless Chrome and attaches 1–5 " +
-      "screenshots as session documents. When it finishes, Tack uploads them to the PR description (never the PR branch). " +
-      "Use this instead of asking a worker to run the app or a browser. Returns immediately; follow it with wait_for_agents " +
-      "and read_agent_output (screenshots + screenshotPublish). Refuses while another screenshot agent runs for that PR.",
+      "Start an attended screenshot session for an open session PR whose project has `boot` configured. Tack checks out " +
+      "the PR head and parks a Claude Code session (claude models only) that uses Claude in Chrome, the human's real " +
+      "Chrome through the extension. Nothing happens until the human attaches with the returned `attach` command, with " +
+      "Chrome open and the Claude in Chrome extension connected: tell them that, with the command. In the session, Claude " +
+      "boots the app through Tack, opens it in a new localhost-only tab, captures what `prompt` describes and attaches up to " +
+      "5 screenshots; the human approves each attachment and the publish, which uploads them to the PR description (never " +
+      "the PR branch). Use this instead of asking a worker to run the app or a browser. Returns immediately; follow it with " +
+      "wait_for_agents and read_agent_output (screenshots + screenshotPublish; `not_published` means the human exited before " +
+      "publishing, and a new screenshot_pr for that PR carries the attachments over). Refuses while another screenshot " +
+      "session is pending or running for that PR.",
     inputSchema: {
       pr: z.union([z.number().int(), z.string()]).describe("The session PR: its number (18 or \"#18\") or its URL"),
       prompt: z.string().trim().min(1).describe("What to show: pages, states and interactions to capture"),
-      model: z.string().optional().describe("Model key; defaults to roles.agent"),
+      model: z.string().optional().describe("A claude model key; defaults to roles.agent when it is claude, else the first claude model"),
     },
   }, async ({ pr, prompt, model }) => {
     const config = await reloader.get();
@@ -654,7 +659,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (!a) throw new Error(`Unknown agent ${agentId}`);
       if (a.session_id !== sessionId) throw new Error(`Agent ${agentId} isn't part of this session`);
       if (a.kind === "review") throw new Error("Review agents report findings and cannot open PRs.");
-      if (a.kind === "screenshot") throw new Error("Screenshot agents only capture an existing PR; Tack adds their images to that PR's description.");
+      if (a.kind === "screenshot") throw new Error("Screenshot sessions only capture an existing PR; Tack adds their images to that PR's description.");
       if (a.kind === "manual" && a.session_pr_id) {
         const pr = listSessionPrs(sessionId).find(p => p.id === a!.session_pr_id);
         throw new Error(`Already linked to PR #${pr?.number ?? "?"}; push from its worktree with git.`);

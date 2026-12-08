@@ -251,6 +251,14 @@ export function tmuxPrefixKey(): string {
   }
 }
 
+/** Whether a client is attached to the named session on Tack's server. */
+export function tmuxSessionAttached(name: string, spawn: typeof spawnSync = spawnSync): boolean {
+  try {
+    const out = spawn("tmux", tmuxArgs("display-message", "-p", "-t", `=${name}:`, "#{session_attached}"), { encoding: "utf8", timeout: 3000 });
+    return out.status === 0 && Number(String(out.stdout).trim()) > 0;
+  } catch { return false; }
+}
+
 /** argv (after `tmux`) to attach to an existing session by exact name, on Tack's
  * dedicated server. */
 export function tmuxAttachArgs(name: string): string[] {
