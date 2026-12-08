@@ -122,6 +122,11 @@ describe("attended screenshot spec", () => {
   test("connects Claude in Chrome, runs in the PR worktree context and seeds a kickoff turn", () => {
     const { args } = spec();
     expect(args).toContain("--chrome");
+    expect(args).not.toContain("--no-chrome");
+    expect(settings().permissions.deny).not.toContain("mcp__claude-in-chrome");
+    expect(settings().permissions.deny).not.toContain("mcp__Claude_Browser");
+    expect(args[args.indexOf("--disallowedTools") + 1]).not.toContain("mcp__claude-in-chrome");
+    expect(args[args.indexOf("--disallowedTools") + 1]).not.toContain("mcp__Claude_Browser");
     expect(args.slice(args.indexOf("--append-system-prompt-file"), args.indexOf("--append-system-prompt-file") + 2)).toEqual(["--append-system-prompt-file", "/ctx.md"]);
     expect(args.at(-1)).toBe(SCREENSHOT_KICKOFF);
     expect(args.slice(args.indexOf("--session-id"), args.indexOf("--session-id") + 2)).toEqual(["--session-id", "uuid-1"]);

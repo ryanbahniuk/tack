@@ -64,6 +64,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
             "conflict. Your commits are pushed onto that PR by Tack once you finish.",
           ]
         : []),
+      "",
+      "Never use a browser (Claude in Chrome) to read GitHub PRs, review comments, CI or any other site. The PR feedback you need is in your prompt; if something is missing, say so in your result instead of fetching it.",
     ].join("\n"),
   );
 

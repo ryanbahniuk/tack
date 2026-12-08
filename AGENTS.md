@@ -185,6 +185,8 @@ Session READMEs can be linked or unlinked with `tack session readme <id> --link 
 
 ## Screenshot sessions
 
+Browser tools are denied in every other Claude session Tack launches.
+
 `screenshot_pr` (and `tack session screenshot --pr`) starts an attended `kind = 'screenshot'`
 session on an open session PR whose project has `boot`: a PR-head worktree plus a tmux-parked
 `tack __screenshot-session` wrapper that runs `claude --chrome` (Claude in Chrome, the human's
