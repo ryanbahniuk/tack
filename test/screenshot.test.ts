@@ -19,7 +19,7 @@ import { isAllowedBrowserUrl, screenshotSlug, screenshotUrlGuardDecision } from 
 import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, readScreenshotPublish, screenshotOutput } from "../src/screenshot/attach";
 import { ensureScreenshotBranch, finishScreenshots, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
 import {
-  ATTACH_TOOL, FINISH_TOOL, SCREENSHOT_KICKOFF, runScreenshotSession, screenshotApprovalWording, screenshotModel, screenshotRunOptions,
+  ATTACH_TOOL, FINISH_TOOL, SCREENSHOT_KICKOFF, bringClientsToScreenshot, returnClientsToSupervisor, runScreenshotSession, screenshotApprovalWording, screenshotModel, screenshotRunOptions,
 } from "../src/screenshot/session";
 import * as screenshotBoot from "../src/screenshot/boot";
 import * as restoreRunner from "../src/screenshot/restore-runner";
@@ -28,6 +28,7 @@ import * as detached from "../src/agent/detached";
 import { stopAgent } from "../src/session/lifecycle";
 import { resolveBootTarget } from "../src/boot/resolve";
 import { startScreenshot } from "../src/session/screenshot";
+import { tmuxSessionClients, tmuxSwitchClient } from "../src/session/tmux";
 import { prepareContinuation } from "../src/agent/continue";
 import { runAgent } from "../src/agent/execute";
 import { selectAgentsToRevive } from "../src/session/restart";
@@ -453,6 +454,35 @@ describe("finish_screenshots", () => {
   });
 });
 
+describe("screenshot client handoff", () => {
+  test("tmux helpers use the private socket and handle failures", () => {
+    const calls: unknown[][] = [];
+    const spawn = ((...args: unknown[]) => { calls.push(args); return { status: 0, stdout: " /dev/ttys1 \n\n/dev/ttys2\n" }; }) as any;
+    expect(tmuxSessionClients("tack-ses", spawn)).toEqual(["/dev/ttys1", "/dev/ttys2"]);
+    expect(tmuxSwitchClient("/dev/ttys1", "tack-shot", spawn)).toBe(true);
+    expect(calls[0]![1]).toEqual(["-L", "tack", "list-clients", "-t", "=tack-ses", "-F", "#{client_name}"]);
+    expect(calls[1]![1]).toEqual(["-L", "tack", "switch-client", "-c", "/dev/ttys1", "-t", "=tack-shot"]);
+    const failed = (() => ({ status: 1 })) as any;
+    const throws = (() => { throw new Error("failed"); }) as any;
+    for (const fn of [failed, throws]) {
+      expect(tmuxSessionClients("x", fn)).toEqual([]);
+      expect(tmuxSwitchClient("c", "x", fn)).toBe(false);
+    }
+  });
+
+  test("switches clients and refreshes the screenshot hint; skips return when supervisor is gone", () => {
+    const calls: string[] = [];
+    const deps = { clients: (name: string) => { calls.push(name); return ["a", "b"]; }, switch: (client: string, target: string) => { calls.push(`${client}:${target}`); return client === "a"; }, statusHint: (id: string, command?: string) => { calls.push(`${id}:${command}`); }, hasSession: () => false };
+    expect(bringClientsToScreenshot("ses", "agt", deps)).toBe(1);
+    expect(calls).toEqual(["tack-ses", "a:tack-shot-agt", "b:tack-shot-agt", "shot-agt:tack session screenshot ses --attach agt"]);
+    calls.length = 0;
+    expect(returnClientsToSupervisor("ses", "agt", deps)).toBe(0);
+    expect(calls).toEqual([]);
+    expect(returnClientsToSupervisor("ses", "agt", { ...deps, hasSession: () => true })).toBe(1);
+    expect(calls).toEqual(["tack-shot-agt", "a:tack-ses", "b:tack-ses"]);
+  });
+});
+
 describe("attended screenshot session wrapper", () => {
   const noCleanup = { unboot: () => [], restore: () => {} } as any;
   function ready() {
@@ -523,6 +553,20 @@ describe("attended screenshot session wrapper", () => {
     expect(getAgent(agent.id)!.status).toBe("stopped");
   });
 
+  test("returns clients after successful, failed, and early exits even if the hook throws", async () => {
+    for (const code of [0, 3, null]) {
+      const { session, agent } = ready();
+      const calls: string[] = [];
+      await runScreenshotSession(config(), agent.id, {
+        bin: "claude", prepare: () => {}, chromeSupported: () => code !== null, waitForAttach: async () => {}, cleanup: noCleanup,
+        spawn: async () => ({ code }),
+        returnClients: (sessionId, agentId) => { calls.push(`${sessionId}:${agentId}`); throw new Error("handoff failed"); },
+      });
+      expect(calls).toEqual([`${session.id}:${agent.id}`]);
+      expect(getAgent(agent.id)!.status).toBe(code === 0 ? "done" : "failed");
+    }
+  });
+
   test("the session context covers the attended steps and what to show", () => {
     let body = "";
     const writer = spyOn(store, "writeContextFile").mockImplementation((_s, _n, text) => { body = text; return "/dev/null"; });
@@ -574,6 +618,21 @@ describe("startScreenshot", () => {
     const result = startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: ok, worktree, launch: () => false });
     expect(result.launched).toBe(false);
     expect(result.note).toContain("foreground");
+  });
+
+  test("switches only when requested and launched, reporting the handoff", () => {
+    for (const [requested, launched, count] of [[false, true, 0], [true, false, 0], [true, true, 2], [true, true, 0]] as const) {
+      const { session, agent } = fixture();
+      setAgentStatus(agent.id, "done");
+      let calls = 0;
+      const result = startScreenshot(config(), session.id, { pr: 12, prompt: "x", switchClients: requested }, {
+        checkModel: ok, worktree, launch: () => launched, bringClients: () => { calls++; return count; },
+      });
+      expect(calls).toBe(requested && launched ? 1 : 0);
+      expect(result.switchedClients).toBe(count);
+      expect(result.note).toContain(count ? "switched the human’s terminal" : "human must attach");
+      if (count) expect(result.note).toContain("return them to this supervisor session");
+    }
   });
 
   test("a rerun carries over the attachments of a run that never published", () => {

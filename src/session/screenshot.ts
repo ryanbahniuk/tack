@@ -4,7 +4,7 @@ import { getDb, getSession, listAgents, listSessionPrs, setAgentError, setAgentS
 import { checkModelOffered } from "../runtimes/availability";
 import { ensurePrWorktree } from "../worktree/worktree";
 import { carryOverScreenshots, readScreenshotPublish } from "../screenshot/attach";
-import { screenshotAttachCommand, screenshotModel, screenshotSessionNote, startScreenshotTmux } from "../screenshot/session";
+import { bringClientsToScreenshot, screenshotAttachCommand, screenshotModel, screenshotSessionNote, startScreenshotTmux } from "../screenshot/session";
 import { resolveSessionPr } from "./pr-ref";
 
 /**
@@ -18,8 +18,8 @@ import { resolveSessionPr } from "./pr-ref";
 export function startScreenshot(
   config: TackConfig,
   sessionId: string,
-  { pr: ref, prompt, model }: { pr: number | string; prompt: string; model?: string },
-  deps: { checkModel?: typeof checkModelOffered; worktree?: typeof ensurePrWorktree; launch?: typeof startScreenshotTmux } = {},
+  { pr: ref, prompt, model, switchClients }: { pr: number | string; prompt: string; model?: string; switchClients?: boolean },
+  deps: { checkModel?: typeof checkModelOffered; worktree?: typeof ensurePrWorktree; launch?: typeof startScreenshotTmux; bringClients?: typeof bringClientsToScreenshot } = {},
 ) {
   const session = getSession(sessionId);
   if (!session) throw new Error(`Unknown session ${sessionId}`);
@@ -53,13 +53,17 @@ export function startScreenshot(
   const unpublished = [...shots].reverse().find((a) => ["not_published", "failed"].includes(readScreenshotPublish(sessionId, a.id)?.status ?? ""));
   const carried = unpublished ? carryOverScreenshots(sessionId, unpublished.id, agent.id).length : 0;
   const launched = (deps.launch ?? startScreenshotTmux)(sessionId, { id: agent.id, worktree_path: worktreePath });
+  const switchedClients = launched && switchClients ? (deps.bringClients ?? bringClientsToScreenshot)(sessionId, agent.id) : 0;
   return {
+    switchedClients,
     agentId: agent.id,
     pr: pr.number,
     model: m.key,
     attach: screenshotAttachCommand(sessionId, agent.id),
     launched,
     ...(carried ? { carriedOver: carried } : {}),
-    note: screenshotSessionNote(launched),
+    note: switchedClients > 0
+      ? "Tack switched the human’s terminal to the screenshot session and will return them to this supervisor session when it ends. They need Chrome open with the Claude in Chrome extension connected."
+      : screenshotSessionNote(launched),
   };
 }

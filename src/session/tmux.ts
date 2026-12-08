@@ -143,6 +143,19 @@ export function tmuxHasSession(name: string, spawn: typeof spawnSync = spawnSync
   }
 }
 
+export function tmuxSessionClients(name: string, spawn: typeof spawnSync = spawnSync): string[] {
+  try {
+    const out = spawn("tmux", tmuxArgs("list-clients", "-t", `=${name}`, "-F", "#{client_name}"), { encoding: "utf8", timeout: 3000 });
+    return out.status === 0 && typeof out.stdout === "string" ? out.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [];
+  } catch { return []; }
+}
+
+export function tmuxSwitchClient(client: string, targetSessionName: string, spawn: typeof spawnSync = spawnSync): boolean {
+  try {
+    return spawn("tmux", tmuxArgs("switch-client", "-c", client, "-t", `=${targetSessionName}`), { stdio: "ignore", timeout: 3000 }).status === 0;
+  } catch { return false; }
+}
+
 /** Names of every session on Tack's tmux server, from one `list-sessions` call. The
  * dashboard probes many sessions per tick; one subprocess beats N `has-session`s.
  * Empty when tmux is absent or no server is running; never throws. */

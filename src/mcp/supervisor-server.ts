@@ -379,8 +379,9 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     description:
       "Start an attended screenshot session for an open session PR whose project has `boot` configured. Tack checks out " +
       "the PR head and parks a Claude Code session (claude models only) that uses Claude in Chrome, the human's real " +
-      "Chrome through the extension. Nothing happens until the human attaches with the returned `attach` command, with " +
-      "Chrome open and the Claude in Chrome extension connected: tell them that, with the command. In the session, Claude " +
+      "Chrome through the extension. Tack switches the human’s terminal into the session when attached to this supervisor " +
+      "and brings them back afterward; otherwise they attach with the returned `attach` command. Chrome must be open " +
+      "with the Claude in Chrome extension connected. In the session, Claude " +
       "boots the app through Tack, opens it in a new localhost-only tab, captures what `prompt` describes and attaches up to " +
       "5 screenshots; the human approves each attachment and the publish, which uploads them to the PR description (never " +
       "the PR branch). Use this instead of asking a worker to run the app or a browser. Returns immediately; follow it with " +
@@ -396,7 +397,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     const config = await reloader.get();
     const session = requireSession();
     if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before screenshot_pr.");
-    return text(startScreenshot(config, sessionId, { pr, prompt, model }));
+    return text(startScreenshot(config, sessionId, { pr, prompt, model, switchClients: true }));
   });
 
   // Not plan-gated: syncing is read-only investigation prep (it never touches the
