@@ -228,6 +228,15 @@ describe("supervisor context: screenshots", () => {
     expect(body).toContain("Never ask a worker to run the app or a browser for screenshots");
   });
 
+  test("stops, restarts and focuses screenshot sessions itself instead of sending the human to the dashboard", () => {
+    const body = context(true);
+    expect(body).toContain("`stop_screenshot`");
+    expect(body).toContain("`replace: true`");
+    expect(body).toContain("Never tell them to stop it from the dashboard");
+    expect(body).toContain("`focus_screenshot`");
+    expect(body).toContain("`attached` and `activity`");
+  });
+
   test("without boot config, points the human at the ops agent or tack config edit", () => {
     const body = context(true);
     expect(body).toContain("has no `boot` config, say so");

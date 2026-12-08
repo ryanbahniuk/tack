@@ -1,10 +1,12 @@
 import { prepareAgent } from "../agent/execute";
 import type { TackConfig } from "../config/schema";
-import { getDb, getSession, listAgents, listSessionPrs, setAgentError, setAgentStatus, setAgentWorktree } from "../db";
+import { getAgent, getDb, getSession, listAgents, listSessionPrs, setAgentError, setAgentStatus, setAgentWorktree } from "../db";
 import { checkModelOffered } from "../runtimes/availability";
 import { ensurePrWorktree } from "../worktree/worktree";
-import { carryOverScreenshots, readScreenshotPublish } from "../screenshot/attach";
-import { bringClientsToScreenshot, screenshotAttachCommand, screenshotModel, screenshotSessionNote, startScreenshotTmux } from "../screenshot/session";
+import { carryOverScreenshots, readScreenshotManifest, readScreenshotPublish } from "../screenshot/attach";
+import { bringClientsToScreenshot, returnClientsToSupervisor, screenshotAttachCommand, screenshotModel, screenshotSessionNote, startScreenshotTmux } from "../screenshot/session";
+import { isTerminalAgentStatus } from "../cli/follow";
+import { stopAgent } from "./lifecycle";
 import { resolveSessionPr } from "./pr-ref";
 
 /**
@@ -18,8 +20,8 @@ import { resolveSessionPr } from "./pr-ref";
 export function startScreenshot(
   config: TackConfig,
   sessionId: string,
-  { pr: ref, prompt, model, switchClients }: { pr: number | string; prompt: string; model?: string; switchClients?: boolean },
-  deps: { checkModel?: typeof checkModelOffered; worktree?: typeof ensurePrWorktree; launch?: typeof startScreenshotTmux; bringClients?: typeof bringClientsToScreenshot } = {},
+  { pr: ref, prompt, model, switchClients, replace }: { pr: number | string; prompt: string; model?: string; switchClients?: boolean; replace?: boolean },
+  deps: { checkModel?: typeof checkModelOffered; worktree?: typeof ensurePrWorktree; launch?: typeof startScreenshotTmux; bringClients?: typeof bringClientsToScreenshot; stop?: typeof stopScreenshot } = {},
 ) {
   const session = getSession(sessionId);
   if (!session) throw new Error(`Unknown session ${sessionId}`);
@@ -34,10 +36,12 @@ export function startScreenshot(
     throw new Error(`Project ${project.name} has no boot configuration, so Tack can't start its app. Ask the human to add \`boot\` to it with \`tack config edit\`.`);
   const shots = listAgents(sessionId).filter((a) => a.kind === "screenshot" && a.session_pr_id === pr.id);
   const busy = shots.find((a) => a.status === "pending" || a.status === "running");
-  if (busy) throw new Error(`Screenshot session ${busy.id} is already ${busy.status} for ${tag}; the human attaches with \`${screenshotAttachCommand(sessionId, busy.id)}\`.`);
+  if (busy && !replace)
+    throw new Error(`Screenshot session ${busy.id} is already ${busy.status} for ${tag}; the human attaches with \`${screenshotAttachCommand(sessionId, busy.id)}\`. To start over, call screenshot_pr again with \`replace: true\`, or end it with \`stop_screenshot\`.`);
   const m = screenshotModel(config, model);
   const offered = (deps.checkModel ?? checkModelOffered)(config, m);
   if (!offered.ok) throw new Error(`Refusing to screenshot: ${offered.message}`);
+  if (busy) (deps.stop ?? stopScreenshot)(sessionId, busy.id);
   const agent = prepareAgent({ session, project, model: m, kind: "screenshot", sessionPrId: pr.id, prompt: prompt.trim() });
   let worktreePath: string;
   try {
@@ -61,9 +65,43 @@ export function startScreenshot(
     model: m.key,
     attach: screenshotAttachCommand(sessionId, agent.id),
     launched,
+    ...(busy ? { replaced: busy.id } : {}),
     ...(carried ? { carriedOver: carried } : {}),
     note: switchedClients > 0
       ? "Tack switched the human’s terminal to the screenshot session and will return them to this supervisor session when it ends. They need Chrome open with the Claude in Chrome extension connected."
       : screenshotSessionNote(launched),
+  };
+}
+
+/**
+ * Supervisor `stop_screenshot`, CLI `--stop` and the dashboard's `x`: ends one
+ * attended screenshot session. Clients are returned to the supervisor before the
+ * tmux session dies so a switched-in terminal isn't dropped. Attachments stay on
+ * disk and carry over to the next screenshot_pr for that PR.
+ */
+export function stopScreenshot(
+  sessionId: string,
+  agentId: string,
+  deps: { returnClients?: typeof returnClientsToSupervisor; stop?: typeof stopAgent } = {},
+) {
+  const agent = getAgent(agentId);
+  if (!agent) throw new Error(`Unknown agent ${agentId}`);
+  if (agent.session_id !== sessionId) throw new Error(`Agent ${agentId} belongs to a different session.`);
+  if (agent.kind !== "screenshot") throw new Error(`Agent ${agentId} is not a screenshot session.`);
+  if (isTerminalAgentStatus(agent.status)) return { agentId, status: agent.status, alreadyStopped: true as const };
+  let returnedClients = 0;
+  try { returnedClients = (deps.returnClients ?? returnClientsToSupervisor)(sessionId, agentId); } catch {}
+  (deps.stop ?? stopAgent)(agentId);
+  const attachedScreenshots = readScreenshotManifest(sessionId, agentId).length;
+  const pr = agent.session_pr_id ? listSessionPrs(sessionId).find((p) => p.id === agent.session_pr_id)?.number ?? null : null;
+  return {
+    agentId,
+    pr,
+    status: "stopped" as const,
+    returnedClients,
+    attachedScreenshots,
+    note: attachedScreenshots
+      ? `Stopped. ${attachedScreenshots} attached screenshot(s) were not published; the next screenshot_pr for this PR carries them over.`
+      : "Stopped. Start a new one with screenshot_pr when the human wants screenshots.",
   };
 }

@@ -79,7 +79,8 @@ import {
   triggerPrWatch,
 } from "../prwatch/watch";
 import { startPersonaReview } from "../session/review";
-import { startScreenshot } from "../session/screenshot";
+import { startScreenshot, stopScreenshot } from "../session/screenshot";
+import { bringClientsToScreenshot, screenshotAttachCommand, screenshotLiveState } from "../screenshot/session";
 import { screenshotOutput } from "../screenshot/attach";
 import { resolveSessionPr } from "../session/pr-ref";
 import { setPrFix } from "../session/pr-fix";
@@ -387,17 +388,55 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       "the PR branch). Use this instead of asking a worker to run the app or a browser. Returns immediately; follow it with " +
       "wait_for_agents and read_agent_output (screenshots + screenshotPublish; `not_published` means the human exited before " +
       "publishing, and a new screenshot_pr for that PR carries the attachments over). Refuses while another screenshot " +
-      "session is pending or running for that PR.",
+      "session is pending or running for that PR, unless `replace: true`, which stops that session first (attachments carry over) " +
+      "and reports `replaced`. Every other refusal runs before anything is stopped.",
     inputSchema: {
       pr: z.union([z.number().int(), z.string()]).describe("The session PR: its number (18 or \"#18\") or its URL"),
       prompt: z.string().trim().min(1).describe("What to show: pages, states and interactions to capture"),
       model: z.string().optional().describe("A claude model key; defaults to roles.agent when it is claude, else the first claude model"),
+      replace: z.boolean().optional().describe("Stop a pending or running screenshot session for this PR and start a new one"),
     },
-  }, async ({ pr, prompt, model }) => {
+  }, async ({ pr, prompt, model, replace }) => {
     const config = await reloader.get();
     const session = requireSession();
     if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before screenshot_pr.");
-    return text(startScreenshot(config, sessionId, { pr, prompt, model, switchClients: true }));
+    return text(startScreenshot(config, sessionId, { pr, prompt, model, replace, switchClients: true }));
+  });
+
+  server.registerTool("stop_screenshot", {
+    title: "Stop screenshot session",
+    description:
+      "Stop a pending or running attended screenshot session (the human asked to stop, kill or cancel it, or it is stuck). " +
+      "Returns the human's terminal to this supervisor session if it was switched in, releases the app it booted and records " +
+      "`not_published`; attachments carry over to the next screenshot_pr for that PR. To restart, call screenshot_pr with " +
+      "`replace: true` instead. An already-ended session reports `alreadyStopped`.",
+    inputSchema: { agentId: z.string().describe("The screenshot agent id") },
+  }, async ({ agentId }) => {
+    if (!requireSession().plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before stop_screenshot.");
+    return text(stopScreenshot(sessionId, agentId));
+  });
+
+  server.registerTool("focus_screenshot", {
+    title: "Focus screenshot session",
+    description:
+      "Switch the human's terminal (when attached to this supervisor) into a pending or running screenshot session, for when " +
+      "they can't find it. Returns `switchedClients` and the `attach` command. Ended sessions are refused; start a new one with screenshot_pr.",
+    inputSchema: { agentId: z.string().describe("The screenshot agent id") },
+  }, async ({ agentId }) => {
+    const session = requireSession();
+    if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before focus_screenshot.");
+    const a = getAgent(agentId);
+    if (!a || a.session_id !== sessionId) throw new Error(`Unknown agent ${agentId}`);
+    if (a.kind !== "screenshot") throw new Error(`Agent ${agentId} is not a screenshot session.`);
+    if (a.status !== "pending" && a.status !== "running") throw new Error(`Screenshot session ${agentId} is ${a.status}; start a new one with screenshot_pr.`);
+    const switchedClients = bringClientsToScreenshot(sessionId, agentId);
+    const attach = screenshotAttachCommand(sessionId, agentId);
+    return text({
+      agentId, switchedClients, attach,
+      note: switchedClients > 0
+        ? "Switched the human’s terminal to the screenshot session; Tack returns them here when it ends."
+        : `No terminal was attached here to switch. Give the human the attach command: ${attach}`,
+    });
   });
 
   // Not plan-gated: syncing is read-only investigation prep (it never touches the
@@ -1416,7 +1455,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           ? (a.session_pr_id ? "(PR workspace — the human's hand edits on a PR branch; they push from its worktree with git.)" : "(scratch workspace — the human's hand edits; no agent output. Open it as a PR with open_pr only if the human asks.)")
           : output || "(no textual output captured)",
         ...(a.kind === "review" ? { review: a.review_ref ? JSON.parse(readArtifact(a.review_ref)) : null } : {}),
-        ...(a.kind === "screenshot" ? { ...screenshotOutput(a.session_id, a.id), ...(a.error ? { error: a.error } : {}) } : {}),
+        ...(a.kind === "screenshot" ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id), ...(a.error ? { error: a.error } : {}) } : {}),
         ...readDiffPage(diff, { path, offset }),
       });
     },
@@ -1512,6 +1551,7 @@ function agentSummary(a: ReturnType<typeof listAgents>[number]) {
     ...fixState(a),
     ...(a.kind ? { kind: a.kind } : {}),
     ...(a.kind === "manual" && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
+    ...(a.kind === "screenshot" ? screenshotLiveState(a.session_id, a) : {}),
     project: a.project_name,
     status: a.status,
     model: a.model,

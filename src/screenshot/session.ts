@@ -134,6 +134,24 @@ export function returnClientsToSupervisor(sessionId: string, agentId: string, de
     .filter((client) => (deps.switch ?? tmuxSwitchClient)(client, target)).length;
 }
 
+/** What the supervisor needs to see about a screenshot row: its PR, whether it
+ * is waiting on the human, and (while live) whether anyone is attached. */
+export function screenshotLiveState(
+  sessionId: string,
+  agent: Pick<AgentRow, "id" | "status" | "activity" | "session_pr_id">,
+  deps: { attached?: typeof tmuxSessionAttached; prNumber?: (prId: string) => number | null | undefined } = {},
+) {
+  const live = agent.status === "pending" || agent.status === "running";
+  return {
+    prNumber: agent.session_pr_id ? (deps.prNumber ?? ((id) => getSessionPr(id)?.number))(agent.session_pr_id) : undefined,
+    ...(agent.activity ? { activity: agent.activity } : {}),
+    ...(live ? {
+      attached: (deps.attached ?? tmuxSessionAttached)(tmuxSessionName(screenshotTmuxId(agent.id))),
+      attach: screenshotAttachCommand(sessionId, agent.id),
+    } : {}),
+  };
+}
+
 export function killScreenshotTmux(agentId: string): void {
   tmuxKillSession(screenshotTmuxId(agentId));
 }

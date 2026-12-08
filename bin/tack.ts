@@ -8,7 +8,7 @@ import { bootSession, unbootSession, bootStatus, bootedFrontends, listSessionSer
 import { restoreDisplaced } from "../src/screenshot/boot";
 import { screenshotUrlGuardDecision } from "../src/screenshot/url";
 import { attachScreenshotSession, runScreenshotSession, screenshotApprovalPayload, screenshotApprovalWording } from "../src/screenshot/session";
-import { startScreenshot } from "../src/session/screenshot";
+import { startScreenshot, stopScreenshot } from "../src/session/screenshot";
 import { bootLogPath } from "../src/boot/exec";
 import { decodePreflight } from "../src/agent/preflight";
 import { followAgent } from "../src/cli/follow";
@@ -1826,17 +1826,23 @@ const sessionReview = defineCommand({
   },
 });
 const sessionScreenshot = defineCommand({
-  meta: { name: "screenshot", description: "Start an attended Claude in Chrome screenshot session for a session PR (--pr), or attach to one (--attach)" },
+  meta: { name: "screenshot", description: "Start an attended Claude in Chrome screenshot session for a session PR (--pr), attach to one (--attach), or stop one (--stop)" },
   args: {
     session: { type: "positional" },
     pr: { type: "string", description: "The session PR: number or URL" },
     prompt: { type: "string", description: "What to show" },
     model: { type: "string", description: "A claude model key" },
     attach: { type: "string", description: "Attach to a screenshot session by agent id" },
+    stop: { type: "string", description: "Stop a screenshot session by agent id" },
   },
   async run({ args }) {
     const id = String(args.session); requireSession(id);
     const config = await loadConfig();
+    if (args.stop) {
+      const stopped = stopScreenshot(id, String(args.stop));
+      console.log("alreadyStopped" in stopped ? pc.dim(`Screenshot session ${stopped.agentId} already ${stopped.status}.`) : pc.green(`${stopped.note}`));
+      return;
+    }
     if (args.attach) { process.exitCode = await attachScreenshotSession(config, id, String(args.attach)); return; }
     if (!args.pr) { console.error("Give --pr <number|url> to start a session, or --attach <agentId> to join one."); process.exitCode = 1; return; }
     const started = startScreenshot(config, id, { pr: String(args.pr), prompt: args.prompt ?? "The main screens and states this PR changes.", model: args.model });
