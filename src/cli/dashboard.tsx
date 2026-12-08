@@ -336,7 +336,7 @@ type Confirm =
   | { action: "readme"; id: string; label: string; local: boolean; publisher?: PublisherKind }
   | { action: "unboot"; id: string; projects: string[] }
   | { action: "document"; sessionId: string; docId: string; label: string }
-  | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[]; operation: "boot" | "restart" };
+  | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[]; checkouts: string[]; operation: "boot" | "restart" };
 
 
 /** Render the same wrapped rows we count, including wide characters in confirm prompts.
@@ -835,7 +835,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     };
   }, [config]);
 
-  const runBootWorker = (session: string, action: "boot" | "unboot" | "restart", agents: Record<string, string> = {}, projects?: string[], steal = false) => {
+  const runBootWorker = (session: string, action: "boot" | "unboot" | "restart", agents: Record<string, string> = {}, projects?: string[], steal = false, checkouts: string[] = []) => {
     if (!config) return;
     if (bootBusy) return setRowStatus(session, "info", "boot operation already running");
     setBootBusy(true);
@@ -849,10 +849,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       const locked = results.filter(r => r.status === "locked");
       const failed = results.some(r => r.error || r.status === "locked" || r.status === "failed");
       setRowStatus(session, results.length ? (failed ? "error" : "ok") : "info", results.map(r => `${r.project}: ${r.status}${r.error ? `: ${r.error}` : ""}`).join(" · ") || "no configured worktrees");
-      if (locked.length) setConfirm({ action: "steal", id: session, projects: locked.map(r => r.project), holders: locked.map(r => r.holder ?? "unknown"), agents, operation: action === "restart" ? "restart" : "boot" });
+      if (locked.length) setConfirm({ action: "steal", id: session, projects: locked.map(r => r.project), holders: locked.map(r => r.holder ?? "unknown"), agents, checkouts: locked.filter(r => r.dependencyOf).map(r => r.project), operation: action === "restart" ? "restart" : "boot" });
     };
     worker.onerror = event => { worker.terminate(); setBootBusy(false); setRowStatus(session, "error", `${action} failed: ${event.message}`); };
-    worker.postMessage({ config, session, action, agents, projects, steal });
+    worker.postMessage({ config, session, action, agents, projects, steal, checkouts });
   };
 
   const refreshServerHealth = (session: string) => {
@@ -1154,7 +1154,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         } else if (confirm.action === "unboot" || confirm.action === "steal") {
           const pending = confirm; setConfirm(null);
           if (pending.action === "unboot") runBootWorker(pending.id, "unboot", {}, pending.projects);
-          else runBootWorker(pending.id, pending.operation, pending.agents, pending.projects, true);
+          else runBootWorker(pending.id, pending.operation, pending.agents, pending.projects, true, pending.checkouts);
           return;
         } else if (confirm.action === "discard") {
           const { sessionId, agentId, label, risk } = confirm;
@@ -1713,7 +1713,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     return <Picker hint="j/k move · b/B boot · r/R restart · x/X stop · o open · c copy · l log · p health · esc/q close">
       <Text bold>Servers · {serverPick.sessionId}</Text>
       {!serverPickView.servers.length ? <Text dimColor>No boot-configured projects in this session · add boot to a project in your Tack config</Text> : null}
-      {serverPickView.servers.map((s, i) => <Text key={s.project} color={i === cursor ? "cyan" : undefined} wrap="truncate">{i === cursor ? "❯ " : "  "}{s.project}  <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.workers.map(w => ` ${w.name} ${w.alive ? "●" : "⚠"}`)}  {serverPick.health[s.project] == null ? "" : serverPick.health[s.project] ? "✓" : "✗"}  {s.url ?? ""}  {s.agentId ?? ""}  {s.startedAt ? `up ${turnElapsed(s.startedAt)}` : ""}</Text>)}
+      {serverPickView.servers.map((s, i) => <Text key={s.project} color={i === cursor ? "cyan" : undefined} wrap="truncate">{i === cursor ? "❯ " : "  "}{s.project}  <Text color={serverColor(s.state)}>{serverGlyph(s.state)} {s.state}</Text>{s.workers.map(w => ` ${w.name} ${w.alive ? "●" : "⚠"}`)}  {serverPick.health[s.project] == null ? "" : serverPick.health[s.project] ? "✓" : "✗"}  {s.url ?? ""}  {s.agentId ?? (s.dependencyCheckout ? "default branch" : "")}  {s.startedAt ? `up ${turnElapsed(s.startedAt)}` : ""}</Text>)}
       {status ? <StatusLine status={status} frame={frame} /> : null}
       {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
     </Picker>;

@@ -598,6 +598,8 @@ export default ({
     { name, path, description, boot: { recipe: "compose" }, prWatch: { allowAuthors: { bots: ["project-review-bot"], humans: ["alice"] } } },
     { name: "backend", path, description, boot: { run: "bin/rails server -p 5000", workers: { temporal: "bin/temporal_worker" } } },
     { name: "web", path, description, frontend: true, boot: { run: "bun run dev", url: "http://localhost:3001", env: { PORT: "3001" } } },
+    { name: "workflow-engine-client", path, description, frontend: true, boot: { dependsOn: ["workflow-engine-service"], run: "bun run dev", url: "http://localhost:3000" } },
+    { name: "workflow-engine-service", path, description, boot: { run: "bin/rails server -p 5000" } },
   ],
   models: [
     { name: "opus", runtime: "claude", id: "opus", effort: "high" },
@@ -694,7 +696,25 @@ holder before taking its lock. A booting claim older than 15 minutes can be
 recovered without `--steal`. The resolved plan is stored so `unboot` uses the
 original teardown even after config changes. Archive and delete unboot; stop does
 not. `tack session servers list <session> [--probe] [--json]` shows server states and optional health probes. The `stop`, `restart`, `logs`, and `open` subcommands manage servers. In the session list, `S` → `b` opens the Servers panel, with worktree choices, lock-steal confirmation, and confirmed teardown. The booted project badge updates on the normal dashboard
-refresh tick. Projects marked `frontend: true` must specify `boot.url` or a URL on their referenced recipe. Use `S` → `w` or `w` to open booted frontend apps; a picker offers individual apps or all when several are running. `tack session servers open <session> [project]` opens them from the CLI.
+refresh tick.
+
+`boot.dependsOn` (project `boot` only, not `bootRecipes`) names projects that boot before
+it. Config load rejects unknown projects, projects without `boot`, self-references and
+cycles (reporting the path). `bootSession` boots the transitive closure (`bootDependencies`,
+dependencies first) of every project it boots, once per call, through the same claim path
+and `steal`, and reports them with `dependencyOf`. A dependency already `running` in the
+session is left alone. Otherwise it boots from a pinned agent, the single eligible session
+worktree, or else (none or several) a dependency checkout: a detached worktree of the
+remote default branch (`resolveStartPoint`) at `<worktrees>/<session>/deps/<project>`,
+created once per session, with no branch or agent row. Its boot link has `agent_id = null`,
+and `{agent}` / `{branch}` expand to "" and the default branch name. An explicitly requested
+project with no session worktree reuses an existing dependency checkout, so restart and
+restore work; otherwise `none`/`ambiguous` fail as before. A failed or locked dependency
+does not stop its dependent; a locked one goes through the steal confirmation. Unbooting
+one project leaves its dependencies up. Session delete removes dependency checkouts. The
+Servers panel labels them "default branch".
+
+Projects marked `frontend: true` must specify `boot.url` or a URL on their referenced recipe. Use `S` → `w` or `w` to open booted frontend apps; a picker offers individual apps or all when several are running. `tack session servers open <session> [project]` opens them from the CLI.
 
 
 - **`tack dashboard`** — an Ink dashboard: live Session → Agent → PR tree, pid-based
@@ -964,9 +984,14 @@ spawns `claude` with `ClaudeRuntime.interactiveCommand` in the worktree:
 written into the PR checkout.
 
 - `boot_app { projects? }` runs `bootSession` for the row's project pinned to its own
-  worktree, plus any other requested project from its existing session worktree, takes over
-  locks held elsewhere (restored afterwards) and polls each `status` probe for up to 180s,
-  returning `{ project, status, url, error?, logTail? }`. Screenshot worktrees never count for
+  worktree, its declared `boot.dependsOn` closure and any other requested project (each from
+  its session worktree, else a dependency checkout of the default branch), all with `steal`,
+  and polls each `status` probe for up to 180s, returning
+  `{ project, status, url, error?, logTail?, dependencyOf?, note? }` with the own project first.
+  A dependency already running in the session is waited on, not rebooted. The dependency and
+  extra boot links the run starts are recorded (lock + plan path) in
+  `screenshots.started.json`; servers it takes over from other sessions, including dependency
+  checkouts (`agentId: null` plus their worktree path), in `screenshots.displaced.json`. Screenshot worktrees never count for
   automatic boot selection or the servers listing.
 - `attach_screenshot { path, caption }` accepts any absolute path, since Claude in Chrome picks
   the save location. It must be a regular file by `lstat` (symlinks refused) and is read
@@ -992,7 +1017,10 @@ agent error and keeps the documents; calling `finish_screenshots` again retries.
 When claude exits, the wrapper finalizes: it recovers token usage from the transcript (cost
 from pricing). If nothing was published, it records `screenshotPublish.status = "not_published"`
 and keeps the attachments. It writes a short output summary, unboots the row's servers,
-restores displaced ones, and sets `done` on a normal exit or `failed` with the reason. SIGTERM
+tears down the recorded dependency/extra links this session still owns with the same plan
+path, then restores displaced ones in their original session (skipped when that session is
+gone or archived, the worktree is missing, or the project is already running there; a
+dependency checkout reboots via `bootSession` without steal), and sets `done` on a normal exit or `failed` with the reason. SIGTERM
 or SIGHUP (stop, or the tmux session closing) finalizes the same way. `stopAgent` also kills
 the tmux session, records `not_published` and unboots, in case the wrapper never started. A
 stop that is already recorded is kept. A later `screenshot_pr` for the same PR carries over

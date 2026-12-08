@@ -8,7 +8,7 @@ export interface BootPlan {
 }
 export function resolveRecipe(config: TackConfig, project: Project): BootRecipe {
   if (!project.boot) throw new BootRecipeError(`Project ${project.name} has no boot configuration; add boot to the project and optionally define bootRecipes.`);
-  const { recipe, ...inline } = project.boot;
+  const { recipe, dependsOn: _dependsOn, ...inline } = project.boot;
   const base = recipe ? config.bootRecipes[recipe] : undefined;
   if (recipe && !base) throw new BootRecipeError(`Unknown boot recipe ${recipe} for ${project.name}.`);
   const result = { ...base, ...inline, vars: { ...base?.vars, ...inline.vars }, env: { ...base?.env, ...inline.env }, workers: { ...base?.workers, ...inline.workers } };

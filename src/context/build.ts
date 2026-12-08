@@ -271,7 +271,7 @@ export function buildScreenshotSessionContext(parts: ScreenshotSessionContextPar
       "",
       "1. If the `mcp__claude-in-chrome__*` tools are missing, tell the human to connect Claude in Chrome (run `/chrome`,",
       "   with Chrome open and the extension installed and signed in) and stop until they say it is connected.",
-      "2. Call `boot_app` (pass `projects` for other session projects it needs, e.g. an API). Use the returned `url`.",
+      "2. Call `boot_app`. The project's declared boot dependencies boot with it; pass `projects` only for other projects it needs. Use the returned `url`.",
       "   If a project is not `ready`/`started`, stop and report its `error` and `logTail` verbatim.",
       "3. Call `tabs_context_mcp`, then `tabs_create_mcp` to open a new tab, and navigate that tab to the url.",
       "   Never use or navigate the human's existing tabs.",

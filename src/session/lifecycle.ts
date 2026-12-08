@@ -34,7 +34,7 @@ import type { TackConfig } from "../config/schema";
 import { selectRuntime } from "../runtimes";
 import { supervisorPromptPath } from "../supervisor/prompt";
 import { buildSessionCloseComment, closePr, ghViewerLogin } from "../projects/prs";
-import { pruneWorktrees, purgeSessionWorktrees, removeDetachedWorktree, removeWorktree, sessionSnapshotsRoot } from "../worktree/worktree";
+import { dependencyCheckoutPath, pruneWorktrees, purgeSessionWorktrees, removeDetachedWorktree, removeWorktree, sessionSnapshotsRoot } from "../worktree/worktree";
 
 function kill(pid: number | null | undefined): void {
   if (pid === process.pid || !isAlive(pid)) return;
@@ -205,10 +205,11 @@ function removeSessionGitState(sessionId: string, config: TackConfig): void {
     catch (error) { console.error(error); }
   }
   for (const project of config.projects) {
-    const snapshot = join(sessionSnapshotsRoot(sessionId), project.name);
-    if (!existsSync(snapshot)) continue;
-    try { removeDetachedWorktree(project.path, snapshot); repos.add(project.path); }
-    catch (error) { console.error(error); }
+    for (const detached of [join(sessionSnapshotsRoot(sessionId), project.name), dependencyCheckoutPath(sessionId, project.name)]) {
+      if (!existsSync(detached)) continue;
+      try { removeDetachedWorktree(project.path, detached); repos.add(project.path); }
+      catch (error) { console.error(error); }
+    }
   }
   for (const repo of repos) {
     try { pruneWorktrees(repo); } catch (error) { console.error(error); }

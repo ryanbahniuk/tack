@@ -412,8 +412,10 @@ session ends. Otherwise, use the returned `--attach` command. In the dashboard's
 Enter on a pending or running `screenshot #<n>` row. Without tmux, the attach command
 runs the session in your terminal.
 
-In the session, Claude boots the app through Tack's `boot_app`, opens it in a **new
-tab** and captures it. Navigation is limited to http(s) on `localhost`, `127.0.0.1`
+In the session, Claude boots the app through Tack's `boot_app`, along with the projects
+its `boot.dependsOn` declares (e.g. the API a frontend calls), opens it in a **new
+tab** and captures it. Dependency servers the run started are stopped when it ends;
+ones that were already running stay up. Navigation is limited to http(s) on `localhost`, `127.0.0.1`
 and `[::1]`: a hook denies any other URL. The session can't edit files or run shell
 commands, and it leaves Claude Code's and the extension's own permission prompts in
 place. You approve each `attach_screenshot` ("Attach this screenshot (published to PR
@@ -834,7 +836,15 @@ design and [AGENTS.md](./AGENTS.md) for conventions and extension points (adding
 model, runtime, persona or supervisor tool).
 
 Named `workers` run alongside the main server; use `servers logs --worker <name>` to view a worker log. Manage configured applications with `tack session servers list <session>`, `boot`, `stop`, `restart`, `logs`, and `open`. Use `--probe` on list to check health, or `--json` for structured output. The dashboard Servers panel (`S` → `b`) offers the same actions and health checks. Define reusable `bootRecipes` and reference them from
-project `boot` settings; see SPEC.md §11 for details. Mark projects `frontend: true` with a boot URL to open their booted apps using `w` in the dashboard or `tack session servers open <session>`.
+project `boot` settings; see SPEC.md §11 for details. A project's `boot.dependsOn` lists projects that boot before it whenever it boots:
+
+```ts
+{ name: "workflow-engine-client", path, description, frontend: true,
+  boot: { dependsOn: ["workflow-engine-service"], run: "bun run dev", url: "http://localhost:3000" } },
+{ name: "workflow-engine-service", path, description, boot: { run: "bin/rails server -p 5000" } },
+```
+
+A dependency boots from the session's single worktree of it. If the session has none, or several, Tack boots it from a dependency checkout: a detached worktree of its default branch under `<worktrees>/<session>/deps/<project>`, reused for the rest of the session. A dependency already running in the session is left alone; one held by another session goes through the usual steal confirmation. Stopping a project leaves its dependencies running. Mark projects `frontend: true` with a boot URL to open their booted apps using `w` in the dashboard or `tack session servers open <session>`.
 
 
 Session READMEs are generated only when requested with `tack session readme` or the dashboard `S` → `D` menu's refresh / publish-to actions (after confirmation). `roles.readme` accepts a model key or non-empty list and defaults to `roles.supervisor`. `readme.publisher` sets the default destination: `"claude-artifact"` (a private claude.ai artifact; the default when Claude is configured or available), `"confluence"` (a private page in your personal Confluence space), `"google-doc"` (an unshared Google Doc in your My Drive) or `"local"`. Override it for one run with `--to <publisher>` or the dashboard `S` → `D` → `p` picker. A refresh with no override republishes to whichever destination owns the session's current README URL, falling back to the default; publishing somewhere else replaces the session's single README URL and leaves the old page in place. Artifacts and local pages are authored as HTML (`readme.html`); Confluence and Google Docs as Markdown (`readme.md`).
