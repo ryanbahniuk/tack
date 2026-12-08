@@ -66,13 +66,10 @@ import {
   normalizeCiFailures,
   fetchReviewThreads,
   normalizeFeedback,
-  allowedAuthorsFor,
-  anyAllowedAuthor,
   openSessionPr,
 } from "../projects/prs";
 import {
   isWatchablePr,
-  markDisallowedPendingFeedback,
   pollPrStatus,
   prFixBusy,
   prFixLineageLabel,
@@ -856,7 +853,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "automatically gets a merge step if GitHub reports a conflict and any pending review feedback or failing CI checks. " +
         "Runs one fix at a time per PR: refuses while another fix is running or awaiting its push. " +
         "Supervisor fix_pr runs are not subject to the watcher's daily cap and do not count toward it. " +
-        "Existing comments are included automatically; name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. Returns immediately with the agent id.",
+        "Existing comments are included automatically; review threads, reviews and conversation comments from any author are included, " +
+        "whether or not they are on prWatch.allowAuthors (which only limits which comments the PR watcher acts on automatically). Name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. Returns immediately with the agent id.",
       inputSchema: {
         skipExisting: z.boolean().optional().describe("Leave comments from before the link out of this run; use for a change unrelated to them"),
         fresh: z.boolean().optional().describe("Force a new conversation on the PR's fix agent instead of reusing or continuing the PR lineage"),
@@ -906,8 +904,6 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const { status, state, mergeable, checks } = await pollPrStatus(pr.id, project.path, pr.number);
       if (state === "merged" || state === "closed") throw new Error(`${tag} is ${state}; there's nothing to fix.`);
       const conflict = mergeable === "CONFLICTING";
-      const allowedAuthors = allowedAuthorsFor(config, project);
-      markDisallowedPendingFeedback(pr.id, allowedAuthors);
       // Fold in feedback the watcher hasn't ingested yet so this run addresses it
       // too, rather than a second run right after. Best-effort: the fix still runs
       // on the conflict / guidance / already-pending items if gh can't list threads.
@@ -916,7 +912,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       let ciIds = new Set<string>();
       try {
         threads = await fetchReviewThreads(project.path, pr.number);
-        fresh = normalizeFeedback(status, threads, prFeedbackSourceIds(pr.id), allowedAuthors);
+        fresh = normalizeFeedback(status, threads, prFeedbackSourceIds(pr.id), null);
       } catch {
         /* the watcher's next tick picks them up */
       }
@@ -932,7 +928,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       }
 
       const baselines = listPrFeedback(pr.id);
-      const live = liveBaselineSourceIds(baselines.filter(row => row.source_kind === "ci_check" || row.source_kind === "dependency_release" || anyAllowedAuthor(row.author, allowedAuthors)), threads, ciIds, config.prWatch.fixCi);
+      const live = liveBaselineSourceIds(baselines, threads, ciIds, config.prWatch.fixCi);
       const { reopen, context } = selectReferencedPrFeedback(baselines, prompt ?? "", live, skipExisting);
       const spawned = await spawnPrFixAgent(session, pr, project, config, {
         origin: "supervisor",
@@ -1222,8 +1218,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       description:
         "Adopt an existing GitHub PR (e.g. a PR URL in the problem) in one of your projects into this session, so " +
         "check_prs, the PR watcher and fix_pr cover it. Read-only on GitHub. Refuses merged/closed and fork PRs. " +
-        "Feedback and failing CI that predate the link are recorded as already handled; the watcher acts only on newer feedback. " +
-        "Existing comments are included automatically by fix_pr; name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. The watcher never auto-promotes a linked draft. Idempotent. To change the PR afterwards " +
+        "Feedback and failing CI that predate the link, from any author, are recorded as already handled; the watcher acts only on newer feedback " +
+        "from prWatch.allowAuthors. Existing comments from any author are included automatically by fix_pr; name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. The watcher never auto-promotes a linked draft. Idempotent. To change the PR afterwards " +
         "use fix_pr (never spawn_agent + open_pr, which creates a second PR).",
       inputSchema: {
         url: z.string().describe("The PR URL, e.g. https://github.com/<owner>/<repo>/pull/<n>"),

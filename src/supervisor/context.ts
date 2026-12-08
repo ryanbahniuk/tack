@@ -106,7 +106,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "- Config changes go through the Tack ops agent: when the human asks to change a Tack setting, tell them to ask ops (`tack ops`, dashboard `O`) or run `tack config edit`. This session can't change config.",
     "- `fix_pr` — update an open session PR (including one adopted with `link_pr`) whenever the human asks for changes, or to",
     "  address a persistent conflict, failing CI or failed fix run (optionally with `model`",
-    "  and guidance in `prompt`). Existing comments are included automatically; name a sourceId or URL in `prompt` to focus on or revisit a comment, or use `skipExisting: true` for an unrelated change. Never tell fix agents to fetch comments with `gh` or the GitHub API.",
+    "  and guidance in `prompt`). Existing comments from any author are included automatically (`prWatch.allowAuthors` only limits what the watcher acts on by itself); name a sourceId or URL in `prompt` to focus on or revisit a comment, or use `skipExisting: true` for an unrelated change. Never tell fix agents to fetch comments with `gh` or the GitHub API.",
     "  Each PR has one `pr_fix` agent, requeued (same id) for every run however the last",
     "  run ended. The run resumes that agent's own conversation when its last run succeeded",
     "  and is still resumable, else forks the PR lineage, else starts a fresh conversation;",

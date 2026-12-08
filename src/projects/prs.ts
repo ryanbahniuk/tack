@@ -822,7 +822,9 @@ export function isBotPrSummary(item: Pick<PrFeedbackItem, "kind" | "body" | "isB
  *  - reviews with a non-empty summary body (`review`; an empty body is just the
  *    envelope for inline comments, which arrive as threads),
  *  - conversation comments (`issue_comment`) that aren't minimized.
- * Only allowed authors are included; informational bot PR summaries are excluded (`isBotPrSummary`).
+ * With `allowAuthors`, only allowed authors are included (`isAllowedFeedback`, the PR
+ * watcher's automatic gate); `null` includes any author (an explicit supervisor `fix_pr`
+ * or `link_pr` baseline). Informational bot PR summaries are excluded (`isBotPrSummary`).
  * Anything containing `PR_WATCH_MARKER` (Tack's own replies) is dropped, as is any
  * sourceId already in `alreadyHandledIds` (ingested earlier).
  */
@@ -830,14 +832,14 @@ export function normalizeFeedback(
   status: Pick<PrStatus, "comments" | "reviews" | "url">,
   threads: ReviewThread[],
   alreadyHandledIds: Iterable<string>,
-  allowAuthors: AllowAuthors,
+  allowAuthors: AllowAuthors | null,
 ): PrFeedbackItem[] {
   const seen = new Set(alreadyHandledIds);
   const out: PrFeedbackItem[] = [];
   const take = (item: PrFeedbackItem) => {
     if (!item.body.trim()) return;
     if (item.body.includes(PR_WATCH_MARKER)) return;
-    if (isBotPrSummary(item) || !isAllowedFeedback(item, allowAuthors)) return;
+    if (isBotPrSummary(item) || (allowAuthors && !isAllowedFeedback(item, allowAuthors))) return;
     if (seen.has(item.sourceId)) return;
     seen.add(item.sourceId); // de-dupe within one pass too
     out.push(item);

@@ -108,7 +108,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 - **This spends real money.** Every supervisor and agent run is billed to your runtime logins. You can see per-session cost in `tack dashboard` and `tack session list`.
 - **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch, and each agent works in its own worktree.
 - **PRs open without asking, by default.** With `autoOpenPrs: true`, the supervisor commits, pushes and opens draft PRs on its own. Set `autoOpenPrs: false` and it asks first, then confirms each PR before opening it.
-- **PR watch acts on its own.** For every open PR it fixes review comments from allowed authors, failing CI and merge conflicts, pushes, refreshes an out-of-date PR description and replies on GitHub. Once a draft is addressed and green, it marks the PR ready to review. To turn this off, use these settings:
+- **PR watch acts on its own.** For every open PR it fixes review comments from allowed authors (`prWatch.allowAuthors`; an explicit `fix_pr` reads comments from anyone), failing CI and merge conflicts, pushes, refreshes an out-of-date PR description and replies on GitHub. Once a draft is addressed and green, it marks the PR ready to review. To turn this off, use these settings:
   - `prWatch.enabled: false`: no watcher at all.
   - `prWatch.fixCi: false`, `prWatch.reply: false`, `prWatch.autoPush: false` or
     `prWatch.autoReady: false`: turn off individual behaviours.
@@ -479,7 +479,7 @@ tack projects remove <name|path>
 | `repo` | no | Set when added from a GitHub URL; the canonical repo URL. |
 | `description` | yes | **This field is load-bearing.** The supervisor uses it to choose which repos to snapshot *before* reading any code. |
 | `metadata` | no | `{ language, frameworks[] }`, used to route on tech stack. |
-| `projects[].prWatch.allowAuthors` | no | GitHub authors added to the global `bots` and `humans` allow-lists for this project. |
+| `projects[].prWatch.allowAuthors` | no | GitHub authors added to the global `bots` and `humans` allow-lists for this project. These only control which comments PR watch picks up and replies to automatically; an explicit `fix_pr` reads comments from anyone. |
 | `projects[].agentSandbox` | no | Unioned with the top-level `agentSandbox` for this project's agents. |
 
 For example, set `prWatch: { allowAuthors: { bots: ["project-review-bot"], humans: ["alice"] } }` on a project.
@@ -721,7 +721,7 @@ different from the author's when one is available.
 | `prWatch.autoReady` | `true` | Promote drafts once feedback is addressed and CI is green. |
 | `prWatch.autoPush` | `true` | Push fix commits (never force). |
 | `prWatch.reply` | `true` | Reply on GitHub to each handled comment. |
-| `prWatch.allowAuthors` | `{ bots: ["cursor", "coderabbitai", "copilot-pull-request-reviewer", "copilot"], humans: [] }` | Comments from listed bots are eligible; listed humans must include an AI signature line: `Sent from … AI agent|bot`, or one starting (after an optional `—`/`–`/`-`/`🤖`) with `<agent>, on behalf of <name>`, `Sent from|Written by|Generated with|Posted via|… <agent>` / `via <agent>` (only a link, `for <name>` or punctuation may follow), or `Co-Authored-By: <agent>`. Agents: Claude (Code), Codex, Copilot, Cursor, ChatGPT, Gemini. Lines in code fences and `>` blockquotes are ignored. Matching is case-insensitive and ignores a trailing `[bot]`; project entries add to each section. Legacy arrays are read as bots. |
+| `prWatch.allowAuthors` | `{ bots: ["cursor", "coderabbitai", "copilot-pull-request-reviewer", "copilot"], humans: [] }` | Only controls which comments PR watch picks up and replies to automatically; an explicit `fix_pr` (and `link_pr`'s baseline of existing comments) reads review comments from anyone, signed or not. For the watcher, comments from listed bots are eligible; listed humans must include an AI signature line: `Sent from … AI agent|bot`, or one starting (after an optional `—`/`–`/`-`/`🤖`) with `<agent>, on behalf of <name>`, `Sent from|Written by|Generated with|Posted via|… <agent>` / `via <agent>` (only a link, `for <name>` or punctuation may follow), or `Co-Authored-By: <agent>`. Agents: Claude (Code), Codex, Copilot, Cursor, ChatGPT, Gemini. Lines in code fences and `>` blockquotes are ignored. Matching is case-insensitive and ignores a trailing `[bot]`; project entries add to each section. Legacy arrays are read as bots. |
 | `prWatch.fixCi` | `true` | Also fix failing CI. Draft readiness still checks CI when this is `false`. |
 | `prWatch.maxFixRunsPerDay` | `5` | Cap on automatic fix runs per PR per rolling 24h. |
 | `agentReuse.enabled` / `maxIdleHours` | `true` / `24` | Reuse the PR's last agent conversation for fixes. |

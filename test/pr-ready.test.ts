@@ -223,6 +223,27 @@ describe("watcher promotion", () => {
       expect(promote).toHaveBeenCalledTimes(1);
     });
   });
+  test("watcher still ignores hand-written comments from unlisted humans and untagged listed humans", async () => {
+    await fixture(async ({ session, pr, config, promote }) => {
+      const db = await import("../src/db");
+      const prs = await import("../src/projects/prs");
+      config.projects[0]!.prWatch = { allowAuthors: { bots: [], humans: ["alice"] } };
+      const status = spyOn(prs, "fetchPrStatus").mockResolvedValue({ state: "OPEN", isDraft: true, mergeable: "MERGEABLE",
+        baseRefName: "main", headRefOid: "current", headRefName: "pr", title: "Draft", url: pr.url, reviews: [],
+        comments: [
+          { id: "IC_stranger", author: { login: "stranger" }, body: "Please rename the widget", url: pr.url },
+          { id: "IC_alice", author: { login: "alice" }, body: "Also cover the empty case", url: pr.url },
+        ] });
+      try {
+        await watchPr(session, pr, config, () => {});
+        expect(db.listPrFeedback(pr.id)).toHaveLength(0);
+        expect(db.listPrFixAgents(pr.id)).toHaveLength(0);
+        expect(promote).toHaveBeenCalledTimes(1);
+      } finally {
+        status.mockRestore();
+      }
+    });
+  });
   test("cleanup leaves listed humans, CI and dependency feedback pending", async () => {
     await fixture(async ({ pr }) => {
       const db = await import("../src/db");
