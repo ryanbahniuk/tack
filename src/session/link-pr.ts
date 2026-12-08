@@ -1,5 +1,4 @@
-import { PrWatchSchema } from "../config/schema";
-import type { AllowAuthors, Project, TackConfig } from "../config/schema";
+import type { Project, TackConfig } from "../config/schema";
 import {
   deleteLinkedSessionPr,
   getSessionPr,
@@ -111,7 +110,7 @@ export async function resolveLinkProject(
 }
 
 /**
- * Records a PR's pre-existing feedback as handled (`not_applicable`, no reply) so
+ * Records a PR's pre-existing feedback, from any author, as handled (`not_applicable`, no reply) so
  * only feedback arriving after the link is acted on. Review threads are baselined
  * resolved or not, so un-resolving an old thread later doesn't resurrect it.
  * Skips ids already recorded (a re-link never re-baselines). Returns the count added.
@@ -122,12 +121,11 @@ export async function baselinePrFeedback(
   project: Project,
   number: number,
   headSha: string | null,
-  allowAuthors: AllowAuthors,
 ): Promise<number> {
   const status = await prs.fetchPrStatus(project.path, number);
   const threads = (await prs.fetchReviewThreads(project.path, number)).map((t) => ({ ...t, isResolved: false }));
   const known = prFeedbackSourceIds(pr.id);
-  const items = prs.normalizeFeedback(status, threads, known, allowAuthors);
+  const items = prs.normalizeFeedback(status, threads, known, null);
   const checks = await prs.fetchPrChecks(project.path, number);
   items.push(...prs.normalizeCiFailures(checks, status.headRefOid ?? headSha, known));
   let added = 0;
@@ -205,7 +203,7 @@ export async function linkSessionPr(input: {
   let baselined = 0;
   let baselineWarning: string | undefined;
   try {
-    baselined = await baselinePrFeedback(input.sessionId, row, project, gh.number, gh.headRefOid, prs.allowedAuthorsFor({ prWatch: input.config.prWatch ?? PrWatchSchema.parse(undefined) }, project));
+    baselined = await baselinePrFeedback(input.sessionId, row, project, gh.number, gh.headRefOid);
   } catch (err) {
     baselineWarning =
       `Linked, but recording the PR's existing feedback as already handled failed (${(err as Error).message}); ` +
