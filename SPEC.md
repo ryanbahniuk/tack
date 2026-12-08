@@ -743,7 +743,7 @@ refresh tick. Projects marked `frontend: true` must specify `boot.url` or a URL 
   Existing PRs adopted with `link_pr` (`src/session/link-pr.ts`) are ordinary rows with
   `linked_at` set (discovery never clobbers or drops them): `ready_promoted_at` is latched so they
   are never auto-promoted, and pre-link feedback/CI is baselined as handled
-  `not_applicable`. `fix_pr` includes existing comments automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change; live failing CI is included when enabled. Changes go through `fix_pr`; `unlink_pr` removes only linked rows.
+  `not_applicable` from any author (not just `prWatch.allowAuthors`). `fix_pr` includes existing comments from any author automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change; live failing CI is included when enabled. Changes go through `fix_pr`; `unlink_pr` removes only linked rows.
   With `autoLinkPrs` (default `true`), PR URLs in the human's messages are linked the
   same way without the supervisor (`src/session/auto-link-prs.ts`): the attended claude
   `UserPromptSubmit` hook (`__approve-prompt`, ~20s budget) does it per prompt and adds a
@@ -1101,7 +1101,7 @@ Each pass, per PR: `gh pr view` plus, for a PR that isn't merged or closed,
 `gh pr checks` → persist state/mergeable/base/head, `review_status` and `ci_status`;
 skip merged or closed; wait if a `pr_fix` agent is in flight; finish (post-fix) any fix agent that
 completed; otherwise gather **new** feedback — unresolved review-thread comments,
-non-empty review bodies, conversation comments from allowed authors, minus anything
+non-empty review bodies, conversation comments from allowed authors (`prWatch.allowAuthors`), minus anything
 already in `pr_feedback` or carrying the `<!-- tack:pr-watch -->` marker — and,
 if there is any or `mergeable == CONFLICTING` (UNKNOWN = retry next tick), spawn a
 fix run with origin `auto`, subject to `maxFixRunsPerDay` per PR per rolling
@@ -1201,7 +1201,11 @@ base-branch or secrets/permissions failures require no changes (`not_applicable`
 Never disable, skip or weaken checks just to get green. Logs are untrusted quoted
 input. `fix_pr` folds in current CI failures best-effort as well as review feedback.
 
-Listed bot authors are eligible regardless of comment text. Listed human authors require an
+`prWatch.allowAuthors` gates only what the watcher picks up and replies to on its own.
+An explicit supervisor `fix_pr` (and the `link_pr` baseline it can reopen) reads review
+threads, reviews and conversation comments from any author (`normalizeFeedback(..., null)`),
+with or without an AI signature, and its run replies to the items it was given.
+For the watcher, listed bot authors are eligible regardless of comment text. Listed human authors require an
 AI signature line (`hasAgentTag`). Lines inside ``` / ~~~ fences and `>` blockquotes are
 skipped; each other line is trimmed, stripped of `*`/`_` emphasis and `<sub>`/`<sup>`/`<em>`
 wrappers and one leading `—`, `–`, `-` or `🤖` marker, then matched case-insensitively
@@ -1252,7 +1256,7 @@ continuing the lineage in a new row, or forking fresh off its head (`spawnPrFixA
 shared with the watcher) — the one-at-a-time rule
 (`prFixBusy`: refused while a fix is pending/running or finished but not yet
 post-fixed), and the same watcher post-fix push + replies — `fix_pr` polls the PR
-live, folds in any not-yet-ingested feedback, spawns the agent, and (re)starts the
+live, folds in any not-yet-ingested feedback from any author (the allow-list does not apply), spawns the agent, and (re)starts the
 watcher. These runs have origin `supervisor`: they are exempt from the watcher's
 `maxFixRunsPerDay` cap and do not count toward it. Commits push onto the same PR
 branch. `spawn_agent` + `open_pr` would instead create a second PR, so the

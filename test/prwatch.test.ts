@@ -170,6 +170,29 @@ describe("allowed feedback authors", () => {
     ];
     expect(normalizeFeedback(status({ comments }), [], [], { bots: ["bot", "both"], humans: ["human", "both"] }).map(i => i.sourceId)).toEqual(["bot", "tagged", "both"]);
   });
+  test("null allowAuthors (an explicit fix_pr) includes hand-written comments from authors on neither list", () => {
+    const t = thread(false, [1, 2]);
+    t.comments!.nodes![1]!.author = { login: "eve" };
+    const items = normalizeFeedback(status({
+      comments: [
+        { id: "handwritten", author: { login: "coworker" }, body: "I'd rename this" },
+        { id: "unlisted-bot", author: { login: "other[bot]" }, body: "fix" },
+        { id: "empty", author: { login: "coworker" }, body: "  " },
+      ],
+      reviews: [{ id: "review", author: { login: "reviewer" }, body: "Needs tests" }],
+    }), [t, thread(true, [3])], ["1"], null);
+    expect(items.map(i => i.sourceId)).toEqual(["2", "review", "handwritten", "unlisted-bot"]);
+  });
+  test("null allowAuthors still drops Tack's own replies and bot PR summaries", () => {
+    const items = normalizeFeedback(status({
+      comments: [
+        { id: "tack-reply", author: { login: "me" }, body: `Fixed.\n\n${PR_WATCH_MARKER}` },
+        { id: "summary", author: { login: "coderabbitai[bot]" }, body: "## Summary by CodeRabbit\n\nAdds widgets." },
+        { id: "ask", author: { login: "coworker" }, body: "Please split this file" },
+      ],
+    }), [], [], null);
+    expect(items.map(i => i.sourceId)).toEqual(["ask"]);
+  });
   test("filters every feedback kind while keeping another author's thread reply", () => {
     const t = thread(false, [1, 2]);
     t.comments!.nodes![0]!.author = { login: "noise[bot]" };
@@ -523,6 +546,57 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       expect(listPrFixRuns(failed.id).map((r) => r.origin)).toEqual(["auto", "supervisor"]);
       expect(prFixCapReached(prId, cfg)).toEqual({ reached: true, runs: 1 });
       await expect(fix({ pr: 7 })).rejects.toThrow("already running or awaiting its push/replies");
+    } finally {
+      register.mockRestore();
+      for (const spy of spies.reverse()) spy.mockRestore();
+    }
+  });
+
+  test("fix_pr includes hand-written comments from authors outside prWatch.allowAuthors and reopens their baselines", async () => {
+    const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+    const configModule = await import("../src/config/load");
+    const availability = await import("../src/runtimes/availability");
+    const detached = await import("../src/agent/detached");
+    const prs = await import("../src/projects/prs");
+    const watch = await import("../src/prwatch/watch");
+    const worktrees = await import("../src/worktree/worktree");
+    const { approveSessionPlan, insertBaselinePrFeedback, listPrFeedback } = await import("../src/db");
+    const { runSupervisorServer } = await import("../src/mcp/supervisor-server");
+    const prId = freshPr();
+    const pr = getDb().query("SELECT session_id FROM session_prs WHERE id = ?").get(prId) as { session_id: string };
+    approveSessionPlan(pr.session_id);
+    const failed = fixAgent(prId, "failed", { postFixed: true, origin: "auto" });
+    insertBaselinePrFeedback({
+      sessionPrId: prId, sourceId: "IC_before_link", sourceKind: "issue_comment", author: "outsider", authorIsBot: false,
+      url: `${PR_URL}#before`, bodyRef: writePrFeedbackArtifact(pr.session_id, prId, "IC_before_link", "body", "old hand-written ask"),
+    });
+    const model = { key: "test", name: "Test", runtime: "codex", id: "test" };
+    const cfg = {
+      projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] },
+      prWatch: { enabled: true, autoPush: true, maxFixRunsPerDay: 5, allowAuthors: { bots: ["cursor"], humans: ["alice"] } },
+    } as unknown as TackConfig;
+    const spies = [
+      spyOn(configModule, "loadConfig").mockResolvedValue(cfg),
+      spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }),
+      spyOn(detached, "spawnAgentRunner").mockReturnValue(123),
+      spyOn(prs, "fetchPrStatus").mockResolvedValue(status({ comments: [
+        { id: "IC_stranger", author: { login: "stranger" }, body: "Please rename the widget", url: `${PR_URL}#c1` },
+        { id: "IC_alice_untagged", author: { login: "alice" }, body: "Also cover the empty case", url: `${PR_URL}#c2` },
+      ] })),
+      spyOn(prs, "fetchReviewThreads").mockResolvedValue([]),
+      spyOn(watch, "spawnPrWatcher").mockReturnValue(null),
+      spyOn(worktrees, "resetPrWorktree").mockResolvedValue({ path: "/tmp", branch: "b", base: "head" }),
+      spyOn(McpServer.prototype, "connect").mockResolvedValue(),
+    ];
+    const register = spyOn(McpServer.prototype, "registerTool");
+    try {
+      await runSupervisorServer(pr.session_id);
+      const call = register.mock.calls.find(([name]) => name === "fix_pr")!;
+      const fix = call[2] as unknown as (args: { pr: number; fresh?: boolean }) => Promise<{ content: Array<{ text: string }> }>;
+      const result = JSON.parse((await fix({ pr: 7, fresh: true })).content[0]!.text);
+      expect(result).toMatchObject({ agentId: failed.id, feedbackItems: 3, reopenedExisting: 1 });
+      expect(listAgentPrFeedback(failed.id).map((f) => f.source_id).sort()).toEqual(["IC_alice_untagged", "IC_before_link", "IC_stranger"]);
+      expect(listPrFeedback(prId).every((f) => f.decision === "pending" && !f.handled_at)).toBe(true);
     } finally {
       register.mockRestore();
       for (const spy of spies.reverse()) spy.mockRestore();

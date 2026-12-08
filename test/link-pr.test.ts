@@ -181,6 +181,25 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     expect(normalizeFeedback(status, threads, known, { bots: ["human", "alice", "bob", "cursor", "rev"], humans: [] }).map((f) => f.sourceId)).toEqual(["IC_2"]);
   });
 
+  test("baselines hand-written comments from authors outside prWatch.allowAuthors so fix_pr can reopen them", async () => {
+    const session = createSession({ title: "link outsiders" });
+    status.comments.push({ id: "IC_outsider", author: { login: "outsider" }, body: "please rename this by hand", url: `${url}#c9` });
+    threads = [{ isResolved: false, comments: { nodes: [
+      { databaseId: 201, author: { login: "stranger" }, body: "nit: typo", path: "c.ts", line: 2, url: `${url}#discussion_r201` },
+    ] } }];
+    const result = await linkSessionPr({ sessionId: session.id, config, url });
+    expect(result.baselined).toBe(5);
+    const row = listSessionPrs(session.id)[0]!;
+    const feedback = listPrFeedback(row.id);
+    expect(feedback.map((f) => f.source_id).sort()).toEqual(["201", "IC_1", "IC_outsider", "R_1", "ci:sha1:CI/test"]);
+    expect(feedback.every((f) => f.decision === "not_applicable" && f.baselined_at && !f.reply_ref)).toBe(true);
+    expect(liveBaselineSourceIds(feedback, threads, new Set(), true).sort()).toEqual(["201", "IC_1", "IC_outsider", "R_1"]);
+    expect(readyToPromote({ allowedAuthors: { bots: ["human", "rev"], humans: [] },
+      enabled: true, autoReady: true, isDraft: true, readyPromotedAt: null, mergeable: "MERGEABLE",
+      prFixBusy: false, freshCount: 0, releasedCount: 0, feedback: feedback.filter((f) => f.author === "outsider" || f.author === "stranger"), checks: [],
+    })).toBe(true);
+  });
+
   test("re-linking refreshes metadata without duplicating or re-baselining", async () => {
     const session = createSession({ title: "relink" });
     await linkSessionPr({ sessionId: session.id, config, url });
