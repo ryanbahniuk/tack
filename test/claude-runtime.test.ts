@@ -109,7 +109,7 @@ describe("ClaudeRuntime.interactiveCommand settings permissions", () => {
       onPlanPresented: { command: "tack", args: ["__await-plan", "ses_x"] },
     });
     expect(settings.permissions).toEqual({
-      deny: ["Edit", "Write", "NotebookEdit", "ExitPlanMode", "EnterPlanMode"],
+      deny: ["Edit", "Write", "NotebookEdit", "ExitPlanMode", "EnterPlanMode", "mcp__claude-in-chrome"],
       allow: ["mcp__tack-supervisor"],
       ask: [OPEN_PR],
     });
@@ -120,6 +120,14 @@ describe("ClaudeRuntime.interactiveCommand settings permissions", () => {
     expect(allow.test("mcp__tack-supervisor__sync_projects")).toBe(true);
     expect(entries.find((e) => e.matcher === PLAN_APPROVAL)?.hooks[0]?.command)
       .toContain("__await-plan");
+  });
+
+  test("denies Claude in Chrome server-wide in read-only sessions without enableChrome", () => {
+    expect(settingsOf().permissions.deny).toContain("mcp__claude-in-chrome");
+  });
+
+  test("does not deny Claude in Chrome when enableChrome is set", () => {
+    expect(settingsOf({ enableChrome: true }).permissions.deny).not.toContain("mcp__claude-in-chrome");
   });
 
   test("keeps the --allowedTools flag alongside the settings rule", () => {
@@ -209,7 +217,7 @@ describe("ClaudeRuntime.interactiveCommand writable page directory", () => {
   test("scopes Write/Edit allows and keeps native plan and notebook tools denied", () => {
     const settings = settingsOf({ writableDirs: [dir], writeGuard, approvalTools: [OPEN_PR] });
     expect(settings.permissions).toEqual({
-      deny: ["NotebookEdit", "ExitPlanMode", "EnterPlanMode"],
+      deny: ["NotebookEdit", "ExitPlanMode", "EnterPlanMode", "mcp__claude-in-chrome"],
       allow: ["mcp__tack-supervisor", `Write(/${dir}/**)`, `Edit(/${dir}/**)`],
       ask: [OPEN_PR],
     });

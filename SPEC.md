@@ -915,6 +915,8 @@ the human's real Chrome, driven through the extension. (An earlier design launch
 headless Chrome over `--remote-debugging-port`; managed Chrome policies that set
 `RemoteDebuggingAllowed = false` drop that socket seconds after launch, so it was removed.
 Tack never tries to get around that policy.)
+Only attended screenshot sessions connect to Chrome: the supervisor and ops sessions deny
+the `mcp__claude-in-chrome` server in their `--settings` `permissions.deny` (`CHROME_MCP_DENY`).
 
 The supervisor's `screenshot_pr { pr, prompt, model? }` (plan-gated) and the CLI
 `tack session screenshot <session> --pr <n> [--prompt …] [--model k]` both call

@@ -185,6 +185,7 @@ export class ClaudeRuntime implements Runtime {
       const deny = writableDirs.length
         ? INTERACTIVE_READONLY_DENY.filter((tool) => !["Edit", "Write", "MultiEdit"].includes(tool))
         : [...INTERACTIVE_READONLY_DENY];
+      if (!opts.enableChrome) deny.push(CHROME_MCP_DENY);
       settings.permissions = { deny: [...new Set([...deny, ...(opts.denyTools ?? [])])] };
       // With `disallowShell`, Bash is forbidden too so the supervisor can't route
       // around its no-write posture by shelling out (e.g. `echo … > plan.md`) — it
@@ -508,6 +509,9 @@ function mergeLocalAllowRules(cwd: string, rules: readonly string[]): void {
 
 /** Connects an attended session to Claude in Chrome. Listed in `claude --help`. */
 export const CHROME_FLAG = "--chrome";
+
+/** Server-wide deny for Claude in Chrome in read-only sessions that aren't attended screenshot sessions. */
+export const CHROME_MCP_DENY = "mcp__claude-in-chrome";
 
 /** The Claude Code release that introduced Claude in Chrome (`--chrome`). */
 export const CHROME_MIN_CLAUDE_VERSION = "2.0.73";
