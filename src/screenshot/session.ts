@@ -1,3 +1,4 @@
+import { SCREENSHOT_WAITING_FOR_ATTACH } from "./activity";
 import { join } from "node:path";
 import type { Model, TackConfig } from "../config/schema";
 import { resolveModel, roleModelKeys } from "../config/load";
@@ -299,7 +300,7 @@ export async function runScreenshotSession(config: TackConfig, agentId: string, 
     for (const signal of signals) process.once(signal, onSignal);
     let exit;
     try {
-      setAgentActivity(agentId, "waiting for the human to attach");
+      setAgentActivity(agentId, SCREENSHOT_WAITING_FOR_ATTACH);
       await (deps.waitForAttach ?? waitForTmuxClient)();
       setAgentActivity(agentId, "attended Claude in Chrome session");
       exit = await (deps.spawn ?? spawnInteractive)(spec, cwd);

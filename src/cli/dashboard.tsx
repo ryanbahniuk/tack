@@ -1,5 +1,5 @@
 import { boardFocusMove, boardTileHeights, orderBoardPrs, type BoardFocus } from "./board";
-import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxItems, inboxDetail, nextLayout, pruneInboxAnswered, type InboxAnswered, type Layout } from "./inbox";
+import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxItems, inboxDetail, waitingScreenshot, nextLayout, pruneInboxAnswered, type InboxAnswered, type Layout } from "./inbox";
 import { answerSession, type SessionAnswer } from "../session/answer";
 import { tmuxCapturePane, tmuxPaneNavKeys, installDashboardPaneNav, setDashboardPaneMarker, uninstallDashboardPaneNav } from "../session/tmux";
 import { dashboardFooterHint, boardFooterHint, PR_ACTIONS, paneNavInput, prefixToInk } from "./dashboard-focus";
@@ -1588,10 +1588,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         if (next) { setInboxId(next.session.id); setCursorId(next.session.id); setInboxScroll(0); setInboxExpandedId(null); } return;
       }
       if (!session?.awaiting_input_at) return;
+      const detail = inboxDetail(session);
+      const screenshot = detail?.kind === "screenshot" ? detail : waitingScreenshot(inboxSelected!);
+      if (screenshot && (input === "a" || detail?.kind === "screenshot" && (input === "o" || key.return))) { onLaunch({ kind: "screenshot", sessionId: session.id, agentId: screenshot.agentId }); exit(); return; }
       if (input === "o" || key.return) { onLaunch({ kind: "resume", id: session.id }); exit(); return; }
       if (input === " ") { setInboxExpandedId(v => v === session.id ? null : session.id); setInboxScroll(0); return; }
       if (key.ctrl && (input === "d" || input === "u")) { if (inboxExpandedId === session.id) setInboxScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
-      const detail = inboxDetail(session);
+      if (detail?.kind === "screenshot") return;
       if (input === "n" && session.awaiting_reason === "plan") { setInboxTyping("feedback"); return; }
       if (input === "r" && (session.awaiting_reason === "error" || detail?.kind === "error")) { restartFromDashboard(session.id, true); return; }
       if (input === "r" && detail?.kind === "text") { setInboxTyping("reply"); return; }
@@ -1949,7 +1952,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           <Pane focused={boardFocus === "prs"} height={heights[1]}><Text bold>Open PRs</Text>{boardPrs.length === 0 && <Text dimColor>No open PRs.</Text>}{prWindow.above > 0 && <Text dimColor>↑ {prWindow.above} more</Text>}{prLines}{prWindow.below > 0 && <Text dimColor>↓ {prWindow.below} more</Text>}</Pane>
           <Pane focused={boardFocus === "hold"} height={heights[2]}><Text bold>On hold</Text>{hold.length ? renderSessions(hold, "hold", heights[2] - 3) : <Text dimColor>No sessions on hold.</Text>}</Pane>
         </Box>
-        {boardWide && <Pane focused={boardFocus === "inbox"} width={insightWidth} height={height}><Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={height - 2} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} answeredIds={inboxAnsweredIdSet} /></Pane>}
+        {boardWide && <Pane focused={boardFocus === "inbox"} width={insightWidth} height={height}><Inbox screenshot={inboxSelected && inboxDetail(inboxSelected.session)?.kind !== "screenshot" ? waitingScreenshot(inboxSelected) : undefined} expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={height - 2} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} answeredIds={inboxAnsweredIdSet} /></Pane>}
       </Box>
       <Box marginTop={1} flexDirection="column" flexShrink={0}>{footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirmText ? "yellow" : undefined} dimColor={!confirmText}>{line}</Text>)}</Box>
     </Box>;
@@ -1969,7 +1972,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           </Pane>
         )}
         {effectiveLayout === "inbox" && <Pane focused={!inboxSplit || inboxFocus} width={insightWidth} height={paneHeight}>
-          <Inbox expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={Math.max(0, paneHeight - 2)} capture={inboxCapture} scroll={inboxScroll} status={inboxSelectedAnsweredAt !== null && Date.now() - inboxSelectedAnsweredAt >= 3000 ? "still waiting · o to open" : inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} answeredIds={inboxAnsweredIdSet} />
+          <Inbox screenshot={inboxSelected && inboxDetail(inboxSelected.session)?.kind !== "screenshot" ? waitingScreenshot(inboxSelected) : undefined} expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={Math.max(0, paneHeight - 2)} capture={inboxCapture} scroll={inboxScroll} status={inboxSelectedAnsweredAt !== null && Date.now() - inboxSelectedAnsweredAt >= 3000 ? "still waiting · o to open" : inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} answeredIds={inboxAnsweredIdSet} />
         </Pane>}
         {(effectiveLayout === "split" || effectiveLayout === "insights") && (
           <Pane focused={effectiveLayout === "insights"} width={insightWidth} height={paneHeight}>

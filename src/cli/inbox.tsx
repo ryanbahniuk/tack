@@ -1,17 +1,34 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { selectAgentsToRevive } from "../session/restart";
-import type { AgentRow, AwaitingDetail, SessionRow } from "../db/repositories";
+import { SCREENSHOT_WAITING_FOR_ATTACH } from "../screenshot/activity";
+import type { AgentRow, AwaitingDetail, SessionPrRow, SessionRow } from "../db/repositories";
 
 export type Layout = "board" | "split" | "inbox" | "list" | "insights";
 export function nextLayout(layout: Layout): Layout {
   return ({ inbox: "board", board: "split", split: "list", list: "insights", insights: "inbox" } as const)[layout];
 }
-export function inboxItems<T extends { session: SessionRow; agents?: AgentRow[] }>(rows: T[], now = Date.now()): T[] {
+export function screenshotAwaitingAttach(agent: AgentRow): boolean {
+  return agent.kind === "screenshot" && (agent.status === "pending" || agent.status === "running") && agent.activity === SCREENSHOT_WAITING_FOR_ATTACH;
+}
+export function waitingScreenshot(row: { agents?: AgentRow[]; prs?: SessionPrRow[] }): { agentId: string; prNumber: number | null } | undefined {
+  const agent = (row.agents ?? []).filter(screenshotAwaitingAttach).sort((a, b) => a.created_at.localeCompare(b.created_at))[0];
+  return agent ? { agentId: agent.id, prNumber: row.prs?.find(pr => pr.id === agent.session_pr_id)?.number ?? null } : undefined;
+}
+export function inboxItems<T extends { session: SessionRow; agents?: AgentRow[]; prs?: SessionPrRow[] }>(rows: T[], now = Date.now()): T[] {
   return rows.flatMap(row => {
     const session = row.session;
     if (session.status === "archived" || session.status === "on_hold") return [];
     if (session.awaiting_input_at) return [row];
+    const screenshots = (row.agents ?? []).filter(screenshotAwaitingAttach).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    if (screenshots.length) {
+      const target = waitingScreenshot(row)!;
+      const message = screenshots.map(agent => {
+        const number = row.prs?.find(pr => pr.id === agent.session_pr_id)?.number;
+        return `Screenshot session for PR #${number ?? "?"} is waiting for you to attach (${agent.id}).`;
+      }).join("\n");
+      return [{ ...row, session: { ...session, awaiting_input_at: screenshots[0]!.created_at, awaiting_reason: "screenshot", awaiting_detail: JSON.stringify({ kind: "screenshot", ...target, message }), awaiting_summary: null } }];
+    }
     const agents = selectAgentsToRevive(row.agents ?? []).filter(agent => agent.status === "failed" || now - Date.parse(agent.updated_at) >= 60000);
     if (!agents.length) return [];
     const time = agents.map(agent => agent.finished_at ?? agent.updated_at).sort()[0]!;
@@ -23,13 +40,18 @@ export function inboxDetail(session: SessionRow): AwaitingDetail | null {
   try { return session.awaiting_detail ? JSON.parse(session.awaiting_detail) : null; } catch { return null; }
 }
 
-const REASON_LABELS: Record<string, string> = { plan: "plan approval", question: "question", permission: "permission", error: "error" };
+const REASON_LABELS: Record<string, string> = { plan: "plan approval", question: "question", permission: "permission", error: "error", screenshot: "screenshot" };
 export function inboxReasonLabel(reason: string | null): string {
   return reason ? REASON_LABELS[reason] ?? reason : "input";
 }
 
-export function inboxHint(reason: string | null, detail: AwaitingDetail | null, expanded = false): string {
+export function inboxHint(reason: string | null, detail: AwaitingDetail | null, expanded = false, screenshot?: { prNumber: number | null }): string {
   const toggle = `space ${expanded ? "collapse" : "expand"}`;
+  if (reason === "screenshot" || detail?.kind === "screenshot") return `enter/a attach · ${toggle}`;
+  const suffix = screenshot ? ` · a screenshot #${screenshot.prNumber ?? "?"}` : "";
+  return inboxPromptHint(reason, detail, expanded, toggle) + suffix;
+}
+function inboxPromptHint(reason: string | null, detail: AwaitingDetail | null, expanded: boolean, toggle: string): string {
   if (reason === "error" || detail?.kind === "error") return `r restart · ${toggle} · o open`;
   if (reason === "plan" || detail?.kind === "plan") return `y approve · n feedback · ${expanded ? "ctrl-d/u scroll · " : ""}${toggle} · o open`;
   if (detail?.kind === "text") return `r reply · ${toggle} · o open`;
@@ -65,7 +87,7 @@ const BODY_INDENT = "  ";
 
 function bodyText(detail: AwaitingDetail | null): string {
   if (detail?.kind === "plan") return detail.summary;
-  if (detail?.kind === "text" || detail?.kind === "permission" || detail?.kind === "error") return detail.message;
+  if (detail?.kind === "text" || detail?.kind === "permission" || detail?.kind === "error" || detail?.kind === "screenshot") return detail.message;
   if (detail?.kind === "ask") return detail.questions.map(q => `${q.question}\n${q.options.map((o, i) => `${i + 1}. ${o.label}${o.description ? ` — ${o.description}` : ""}`).join("\n")}`).join("\n");
   return "";
 }
@@ -125,7 +147,7 @@ export function pruneInboxAnswered(answered: InboxAnswered, sessions: AwaitingSe
 
 const NO_ANSWERED: ReadonlySet<string> = new Set();
 
-export function Inbox({ items, selectedId, width, height, capture, scroll, status, typing, expanded = false, answeredIds = NO_ANSWERED }: { items: SessionRow[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null; expanded?: boolean; answeredIds?: ReadonlySet<string> }) {
+export function Inbox({ items, selectedId, width, height, capture, scroll, status, typing, expanded = false, answeredIds = NO_ANSWERED, screenshot }: { items: SessionRow[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null; expanded?: boolean; answeredIds?: ReadonlySet<string>; screenshot?: { prNumber: number | null } }) {
   const inner = Math.max(1, width - 2);
   const selectedIndex = items.findIndex(session => session.id === selectedId);
   const details = items.map(inboxDetail);
@@ -158,10 +180,10 @@ export function Inbox({ items, selectedId, width, height, capture, scroll, statu
         : previews[i]!;
       const borderColor = inboxBorderColor(selected, answeredIds.has(session.id));
       return <Box key={session.id} flexDirection="column" flexShrink={0} borderStyle="round" borderColor={borderColor} borderDimColor={borderColor === "gray"}>
-        <Text color={selected ? "cyan" : undefined} wrap="truncate">{selected ? "›" : " "} <Text color={session.awaiting_reason === "error" ? "red" : undefined}>{inboxReasonLabel(session.awaiting_reason)}</Text>{header}</Text>
+        <Text color={selected ? "cyan" : undefined} wrap="truncate">{selected ? "›" : " "} <Text color={session.awaiting_reason === "error" ? "red" : session.awaiting_reason === "screenshot" ? "cyan" : undefined}>{inboxReasonLabel(session.awaiting_reason)}</Text>{header}</Text>
         {lines.map((line, j) => <Text key={j} wrap="truncate">{BODY_INDENT}{line}</Text>)}
         {selected && <>
-          <Text dimColor wrap="truncate">{BODY_INDENT}{inboxHint(session.awaiting_reason, detail, expanded)}</Text>
+          <Text dimColor wrap="truncate">{BODY_INDENT}{inboxHint(session.awaiting_reason, detail, expanded, screenshot)}</Text>
           {status && <Text color="yellow" wrap="truncate">{status}</Text>}
           {typing !== null && <Text wrap="truncate-start">{typing}▏</Text>}
         </>}

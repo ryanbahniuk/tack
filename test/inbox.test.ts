@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
-import { inboxItems, inboxHint, inboxDetail, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
+import { inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
 import { createAgent, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan, setSessionAwaitingSummary } from "../src/db";
 
 test("hook details reject malformed input and preserve valid prompt shapes", () => {
@@ -118,5 +118,35 @@ test("inbox derives recoverable agent errors after the orphan grace period and p
     expect(inboxItems([{ session: stored, agents: [failed] }], now)[0]!.session).toEqual(stored);
     expect(inboxItems([{ session: { ...session, status: "archived" }, agents: [failed] }, { session: { ...session, status: "on_hold" }, agents: [failed] }], now)).toEqual([]);
     expect(inboxHint("error", null)).toBe("r restart · space expand · o open");
+  } finally { deleteSession(session.id); }
+});
+
+
+test("waiting screenshots take precedence over lost connections and retain real prompts", () => {
+  const session = createSession({});
+  try {
+    const base = createAgent({ sessionId: session.id, projectName: "p" });
+    const older = { ...base, id: "agt_old", kind: "screenshot" as const, status: "pending" as const, activity: "waiting for the human to attach", created_at: "2026-01-01", session_pr_id: "pr1" };
+    const newer = { ...older, id: "agt_new", created_at: "2026-01-02", session_pr_id: "missing" };
+    expect(screenshotAwaitingAttach(older)).toBe(true);
+    expect(screenshotAwaitingAttach({ ...older, activity: "attended" })).toBe(false);
+    expect(screenshotAwaitingAttach({ ...older, status: "completed" })).toBe(false);
+    expect(screenshotAwaitingAttach({ ...older, kind: "task" })).toBe(false);
+    const failed = { ...base, status: "failed" as const };
+    const prs = [{ id: "pr1", number: 12 }] as import("../src/db/repositories").SessionPrRow[];
+    const row = { session, agents: [newer, failed, older], prs };
+    const item = inboxItems([row])[0]!.session;
+    expect(item.awaiting_input_at).toBe(older.created_at);
+    expect(item.awaiting_summary).toBeNull();
+    expect(inboxDetail(item)).toEqual({ kind: "screenshot", agentId: older.id, prNumber: 12, message: "Screenshot session for PR #12 is waiting for you to attach (agt_old).\nScreenshot session for PR #? is waiting for you to attach (agt_new)." });
+    expect(waitingScreenshot({ agents: [newer] })).toEqual({ agentId: newer.id, prNumber: null });
+    const prompt = { ...session, awaiting_input_at: "2026-02-01", awaiting_reason: "plan" };
+    expect(inboxItems([{ ...row, session: prompt }])[0]!.session).toEqual(prompt);
+    expect(waitingScreenshot(row)).toEqual({ agentId: older.id, prNumber: 12 });
+    expect(inboxItems([{ ...row, session: { ...session, status: "archived" } }, { ...row, session: { ...session, status: "on_hold" } }])).toEqual([]);
+    expect(inboxHint("screenshot", inboxDetail(item))).toBe("enter/a attach · space expand");
+    expect(inboxHint("screenshot", inboxDetail(item), true)).toBe("enter/a attach · space collapse");
+    expect(inboxHint("plan", null, false, { prNumber: 12 })).toBe("y approve · n feedback · space expand · o open · a screenshot #12");
+    expect(inboxHint("question", null, false, { prNumber: null })).toBe("space expand · o open · a screenshot #?");
   } finally { deleteSession(session.id); }
 });
