@@ -6,7 +6,7 @@ import { buildPlan, resolveRecipe, type BootPlan } from "./recipe";
 import { bootLogPath, processAlive, probe, runSteps, startRun, stopRun } from "./exec";
 import { resolveBootTarget } from "./resolve";
 
-export type BootOutcome = { project: string; status: "booted" | "failed" | "skipped" | "locked"; error?: string; holder?: string };
+export type BootOutcome = { project: string; status: "booted" | "failed" | "skipped" | "locked"; error?: string; holder?: string; displaced?: { sessionId: string; agentId: string | null } };
 function workerPids(row: BootLink): Record<string, number> {
   try { return JSON.parse(row.worker_pids ?? "{}") as Record<string, number>; } catch { return {}; }
 }
@@ -34,6 +34,7 @@ export function bootSession(config: TackConfig, sessionId: string, opts: { proje
     opts.onProgress?.(`Booting ${project.name}...`);
     let row: BootLink | undefined;
     let claimed = false;
+    let displaced: BootOutcome["displaced"];
     try {
       const recipe = resolveRecipe(config, project);
       const target = resolveBootTarget(agents, project.name, opts.agents?.[project.name], existsSync);
@@ -46,6 +47,8 @@ export function bootSession(config: TackConfig, sessionId: string, opts: { proje
       const claim = claimBootLink(row, !!opts.steal);
       if (!claim.claimed) { outcomes.push({ project: project.name, status: "locked", holder: claim.holder }); continue; }
       claimed = true;
+      if (claim.previous && claim.previous.session_id !== sessionId && (claim.previous.status === "running" || claim.previous.status === "booting"))
+        displaced = { sessionId: claim.previous.session_id, agentId: claim.previous.agent_id };
       // The claim is committed before any shell command. Teardown remains best
       // effort because a stale or stolen process may already have disappeared.
       if (claim.previous) try { teardown(claim.previous); } catch (error) { opts.onProgress?.(`${project.name}: teardown: ${message(error)}`); }
@@ -73,18 +76,18 @@ export function bootSession(config: TackConfig, sessionId: string, opts: { proje
       if (!finalizeBootLink(row)) {
         const holder = getBootLink(row.lock)?.session_id;
         try { teardown(row); } catch (error) { opts.onProgress?.(`${project.name}: teardown: ${message(error)}`); }
-        outcomes.push({ project: project.name, status: "locked", holder });
-      } else outcomes.push({ project: project.name, status: "booted" });
+        outcomes.push({ project: project.name, status: "locked", holder, ...(displaced ? { displaced } : {}) });
+      } else outcomes.push({ project: project.name, status: "booted", ...(displaced ? { displaced } : {}) });
     } catch (error) {
       if (row && claimed) {
         row.status = "failed"; row.error = message(error); row.updated_at = new Date().toISOString();
         if (!finalizeBootLink(row)) {
           const holder = getBootLink(row.lock)?.session_id;
           try { teardown(row); } catch (cleanupError) { opts.onProgress?.(`${project.name}: teardown: ${message(cleanupError)}`); }
-          outcomes.push({ project: project.name, status: "locked", holder }); continue;
+          outcomes.push({ project: project.name, status: "locked", holder, ...(displaced ? { displaced } : {}) }); continue;
         }
       }
-      outcomes.push({ project: project.name, status: "failed", error: message(error) });
+      outcomes.push({ project: project.name, status: "failed", error: message(error), ...(displaced ? { displaced } : {}) });
     }
   }
   return outcomes;

@@ -7,7 +7,7 @@ import { writeScreenshotArtifact, writeSessionPrBody } from "../artifacts/store"
 import { parseGithubPrUrl } from "../projects/prs";
 import { runGh, type GhRunner } from "../prwatch/dependency";
 import { readScreenshotManifest, readScreenshotPublish, type ScreenshotPublishRecord } from "./attach";
-import { unbootForAgent } from "./boot";
+import { unbootForAgent, restoreDisplaced } from "./boot";
 
 export const SCREENSHOTS_START = "<!-- tack:screenshots:start -->";
 export const SCREENSHOTS_END = "<!-- tack:screenshots:end -->";
@@ -160,5 +160,6 @@ export async function finishScreenshotRun(config: TackConfig, agentId: string, o
     if (ok && (!prior || prior.status === "failed")) await publishScreenshots(config, agentId, deps);
   } finally {
     unbootForAgent(agent.session_id, agentId);
+    restoreDisplaced(config, agent.session_id, agentId);
   }
 }
