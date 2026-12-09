@@ -169,7 +169,7 @@ test("supervisor never suggests nested sandbox paths and attributes Claude Code 
     "grants its whole subtree", "never suggest a path", "redundant",
     "`effective.agentSandbox.claudeReadDenies`", "outside Tack", "org-managed", "can't override",
     "which rule blocked which path", "Claude Code / org security policy", "Never suggest ways around such a rule",
-    "Installers run outside the sandbox by default", "tlsTrustBlocked", "Never suggest copying or renaming the cert", "switching runtime",
+    "Installers run outside the sandbox through `run_installer`", "tlsTrustBlocked", "Never suggest copying or renaming the cert", "switching runtime",
   ]) {
     expect(reporting).toContain(phrase);
   }
@@ -247,5 +247,5 @@ describe("supervisor context: screenshots", () => {
 
 test("supervisor distinguishes installer, Bun and PATH sandbox failures", () => {
   const body = context(true);
-  for (const phrase of ["exact bare command", "aren't network-confined", "CouldntReadCurrentDirectory", "`~/.bun`", "codex-runtime agent", "`effective.agentSandbox.pathUnreadable`"]) expect(body).toContain(phrase);
+  for (const phrase of ["`run_installer`", "Don't ask the human to run installs themselves", "Never suggest `permissions.additionalDirectories`, `/add-dir` or disabling `blockReadsOutsideWorkingDirectories`", "aren't network-confined", "CouldntReadCurrentDirectory", "`~/.bun`", "codex-runtime agent", "`effective.agentSandbox.pathUnreadable`"]) expect(body).toContain(phrase);
 });

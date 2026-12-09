@@ -533,11 +533,11 @@ repo if it isn't configured yet.
 
 ### Agent sandbox
 
-Worktree agents run sandboxed, except for Claude installer commands described below: their shell commands can't reach the network or
+Worktree agents run sandboxed, except for installer commands described below: their shell commands can't reach the network or
 read and write outside their worktree. Other commands that need additional hosts or paths can use an opt-in allowlist:
 
-Without an allowlist, `bundle install`, `npm install`, or `uv sync` in an agent
-can fail with an unreachable host. Agents report the entries they need.
+Agents use the `tack` coordination tool `run_installer` for dependency installs
+and resolution. Other sandboxed commands report any additional entries they need.
 
 ```ts
 agentSandbox: {
@@ -564,26 +564,36 @@ agentSandbox: {
   `readPaths` entry at or under a `writePaths` entry, since writable paths are
   readable too. `read_config` lists these under `effective.agentSandbox.redundant`
   next to the resolved `readable`, `writable` and `allowedDomains`.
-- **Claude installer commands.** By default these subcommands run outside the sandbox:
+- **Installer commands (all runtimes).** Use `run_installer` with a plain command.
+  By default these subcommands are allowed:
   `bundle install`, `bundle update`, `bundle lock`, `bundle add`, `gem install`,
   `npm install`, `npm ci`, `yarn install`, `yarn add`, `pnpm install`, `pnpm add`,
   `bun install`, `bun add`, `pip install`, `uv sync`, `uv add`, `uv pip install`,
   `poetry install`, `poetry lock`, `go mod download`, and `cargo fetch`.
   Set `agentSandbox.unsandboxedCommands` to replace the defaults, or `[]` to opt out;
-  a project's list adds to the top-level list. Use plain subcommands: Tack expands
-  each into exact and argument-bearing Claude permission patterns. Entries containing
-  wildcards are passed through. Run each listed installer as a bare command in its own
-  Bash call from the worktree root; chaining, redirects, environment prefixes,
-  subshells, wrappers and absolute paths keep the call sandboxed. These commands have full disk and network access like
-  a normal Claude session, and installers execute project code including Gemfiles,
-  install scripts and native extensions. Codex and Grok ignore this setting.
+  a project's list adds to the top-level list. Plain entries match whole-word
+  command prefixes; glob entries match the full command. Shell syntax, quoted
+  arguments and executable paths are rejected. Tack spawns argv without a shell
+  in the agent's DB-recorded worktree, with its inherited environment. One call
+  per agent runs at a time, with a 20-minute timeout that kills the process tree.
+  Results include exit status, duration and a 30k-character combined output tail;
+  the full output is saved in the agent log. Screenshot agents do not expose it.
+  Installers and their install scripts, Gemfiles and native extensions run outside
+  the sandbox with full disk and network access, the same trade-off accepted for
+  excluded installers in #166. Claude's `sandbox.excludedCommands` stays unchanged;
+  agents must use `run_installer` for reliable execution.
 - **Claude Bun commands.** Sandbox restrictions on reading worktree parent directories
   prevent `bun run`, `bun test` and `bunx` from starting (`CouldntReadCurrentDirectory`);
   `readPaths` cannot fix this. A per-project `unsandboxedCommands` entry for each
   needed command is an option, but runs project code outside the sandbox.
 - **PATH tools.** `read_config` reports home-directory PATH entries inaccessible to
   Claude agents as `effective.agentSandbox.pathUnreadable`, including per project.
-  Add a needed directory or its toolchain root to `readPaths`.
+  Add a needed directory or its toolchain root to `readPaths` for sandbox access.
+  Claude's working-directory permission layer can still deny commands naming
+  these paths. Tack does not add them as working directories: Claude Code merges
+  the `Edit` denies needed to protect them into Bash's write denies too, which
+  would break writes to configured `writePaths`. This permission-layer limitation
+  remains unresolved; don't weaken the working-directory gate to work around it.
 - **Claude Code deny rules win.** `Read(...)` entries in `permissions.deny` and
   `sandbox.filesystem.denyRead` in Claude Code's own settings (managed
   `managed-settings.json` and `managed-settings.d/*.json`, often org-managed, and

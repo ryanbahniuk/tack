@@ -1,0 +1,194 @@
+import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { runAgentInstaller, stopInstaller, validateInstallerCommand, type InstallerDeps, type InstallerExit, type InstallerSpawner } from "../src/agent/installer";
+import { ConfigSchema, type RuntimeKind } from "../src/config/schema";
+import { createAgent, createSession, deleteSession, setAgentWorktree, type AgentRow } from "../src/db";
+import { createCoordinationServer } from "../src/mcp/coordination-server";
+import { LOGS_DIR } from "../src/paths";
+
+const sessions: string[] = [];
+afterEach(() => { for (const id of sessions.splice(0)) deleteSession(id); });
+const config = ConfigSchema.parse({
+  models: [{ key: "m", provider: "p", name: "M", version: "1", runtime: "claude", id: "m" }],
+  roles: { supervisor: "m", agent: "m", summary: "m" },
+  agentSandbox: { unsandboxedCommands: ["bundle update"] },
+  projects: [
+    { name: "p", path: "/p", description: "P", agentSandbox: { unsandboxedCommands: ["npm ci"] } },
+    { name: "q", path: "/q", description: "Q" },
+  ],
+});
+function fixture(projectName = "p", kind: AgentRow["kind"] = null, runtime: RuntimeKind = "claude") {
+  const session = createSession({ title: "installer" });
+  sessions.push(session.id);
+  const agent = createAgent({ sessionId: session.id, projectName, kind, runtime, model: "m" });
+  setAgentWorktree(agent.id, "/agent/worktree", "feature");
+  return { sessionId: session.id, agentId: agent.id };
+}
+const success: InstallerSpawner = () => ({ exited: Promise.resolve({ exitCode: 0 }), kill() {} });
+const deps: InstallerDeps = { loadConfig: async () => config, spawn: success };
+function run(f: ReturnType<typeof fixture>, command: string, overrides: Partial<InstallerDeps> = {}) {
+  return runAgentInstaller(f.sessionId, f.agentId, command, { ...deps, ...overrides });
+}
+
+test("installer prefixes match whole argv words and allow package arguments", () => {
+  expect(validateInstallerCommand("  bundle   update chime-schemas --conservative  ", ["bundle update"]))
+    .toEqual(["bundle", "update", "chime-schemas", "--conservative"]);
+  expect(validateInstallerCommand("bundle update", ["bundle update"])).toEqual(["bundle", "update"]);
+  for (const command of ["bundle exec rake", "bundler update", "bundle updates", "bundle", ""]) {
+    expect(() => validateInstallerCommand(command, ["bundle update"])).toThrow("Allowed entries: bundle update");
+  }
+  expect(() => validateInstallerCommand("npm ci", [])).toThrow("Allowed entries: (none)");
+});
+
+test("installer validation rejects metacharacters, every ASCII control and executable paths", () => {
+  const forbidden = [...";&|<>$`(){}\\'\"*?~", ...Array.from({ length: 32 }, (_, i) => String.fromCharCode(i)), "\x7f", "\x85"];
+  for (const char of forbidden) expect(() => validateInstallerCommand(`bundle update a${char}b`, ["bundle update"])).toThrow("Allowed entries");
+  for (const command of ["/usr/bin/bundle update", "./bundle update", "bin/bundle update"]) {
+    expect(() => validateInstallerCommand(command, [command])).toThrow("Allowed entries");
+  }
+});
+
+test("installer glob entries match the full command and stars include slashes in arguments", () => {
+  for (const command of ["npm install foo", "npm install @scope/pkg", "npm install ./vendor/foo --save"]) {
+    expect(validateInstallerCommand(command, ["npm install *"])).toEqual(command.split(" "));
+  }
+  expect(validateInstallerCommand("uv add foo", ["uv {add,sync} *"])).toEqual(["uv", "add", "foo"]);
+  expect(validateInstallerCommand("npm ci", ["npm c?"])).toEqual(["npm", "ci"]);
+  expect(validateInstallerCommand("npm ci", ["npm c[iu]"])).toEqual(["npm", "ci"]);
+  expect(() => validateInstallerCommand("x npm install foo", ["npm install *"])).toThrow();
+  expect(() => validateInstallerCommand("npm ci", ["npm install *"])).toThrow();
+});
+
+test("installer loads per-project lists lazily and passes argv, DB cwd and inherited env to its spawner", async () => {
+  const f = fixture();
+  let loads = 0;
+  const result = await run(f, "npm ci --ignore-scripts", {
+    loadConfig: async () => { loads++; return config; },
+    spawn: (argv, options) => {
+      expect(argv).toEqual(["npm", "ci", "--ignore-scripts"]);
+      expect(options.cwd).toBe("/agent/worktree");
+      expect(options.env).toBe(process.env);
+      options.onOutput("stdout\n");
+      options.onOutput("stderr\n");
+      return { exited: Promise.resolve({ exitCode: 7 }), kill() { throw new Error("should not kill"); } };
+    },
+  });
+  expect(loads).toBe(1);
+  expect(result).toMatchObject({ exitCode: 7, timedOut: false, output: "stdout\nstderr\n" });
+  expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  expect(readFileSync(join(LOGS_DIR, f.sessionId, `${f.agentId}.log`), "utf8")).toContain(result.output);
+  await expect(run(f, "bundle update foo")).resolves.toMatchObject({ exitCode: 0 });
+  await expect(run(fixture("q"), "npm ci")).rejects.toThrow("Allowed entries: bundle update");
+});
+
+test("installer timeout kills the process tree and returns its signal", async () => {
+  let killed = 0;
+  const result = await run(fixture(), "bundle update", {
+    timeoutMs: 5,
+    spawn: () => {
+      let finish!: (exit: InstallerExit) => void;
+      return { exited: new Promise((resolve) => { finish = resolve; }), kill() { killed++; finish({ exitCode: null, signal: "SIGKILL" }); } };
+    },
+  });
+  expect(killed).toBe(1);
+  expect(result).toMatchObject({ exitCode: null, signal: "SIGKILL", timedOut: true });
+});
+
+test("installer returns a bounded marked output tail while saving all output to the agent log", async () => {
+  const f = fixture();
+  const full = "start\n" + "x".repeat(40_000) + "\nlast stderr\n";
+  const result = await run(f, "bundle update", { spawn: (_argv, { onOutput }) => {
+    onOutput(full.slice(0, 20_000)); onOutput(full.slice(20_000));
+    return { exited: Promise.resolve({ exitCode: 0 }), kill() {} };
+  } });
+  expect(result.output.length).toBeLessThanOrEqual(30_000);
+  expect(result.output).toStartWith("[output truncated;");
+  expect(result.output).toEndWith("\nlast stderr\n");
+  expect(readFileSync(join(LOGS_DIR, f.sessionId, `${f.agentId}.log`), "utf8")).toContain(full);
+});
+
+test("only one installer runs per agent, and failures release its slot", async () => {
+  const f = fixture();
+  let finish!: (exit: InstallerExit) => void;
+  const pending = run(f, "bundle update", { spawn: () => ({ exited: new Promise((resolve) => { finish = resolve; }), kill() {} }) });
+  await expect(run(f, "bundle update")).rejects.toThrow("already running");
+  await Bun.sleep(0);
+  finish({ exitCode: 0 });
+  await pending;
+  await expect(run(f, "bundle update", { spawn: () => { throw new Error("spawn failed"); } })).rejects.toThrow("spawn failed");
+  await expect(run(f, "bundle update")).resolves.toMatchObject({ exitCode: 0 });
+});
+
+test("installer refuses agents without a DB worktree or outside its session", async () => {
+  const f = fixture();
+  const other = fixture();
+  await expect(runAgentInstaller(other.sessionId, f.agentId, "bundle update", deps)).rejects.toThrow("in this session");
+  const agent = createAgent({ sessionId: f.sessionId, projectName: "p", model: "m" });
+  await expect(runAgentInstaller(f.sessionId, agent.id, "bundle update", deps)).rejects.toThrow("worktree_path");
+});
+
+test("coordination exposes run_installer to normal, pr_fix and review agents on every runtime, never screenshots", async () => {
+  for (const runtime of ["claude", "codex", "grok"] as const) {
+    for (const kind of [null, "pr_fix", "review", "screenshot"] as const) {
+      const f = fixture("p", kind, runtime);
+      let loads = 0;
+      const { server, cleanup } = createCoordinationServer(f.sessionId, f.agentId, {
+        installer: { ...deps, loadConfig: async () => { loads++; return config; } },
+      });
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "test", version: "1" });
+      try {
+        await Promise.all([server.connect(st), client.connect(ct)]);
+        const names = (await client.listTools()).tools.map((tool) => tool.name);
+        expect(names.includes("run_installer")).toBe(kind !== "screenshot");
+        expect(loads).toBe(0);
+        if (kind !== "screenshot") {
+          const result = await client.callTool({ name: "run_installer", arguments: { command: "npm ci" } });
+          expect(result.isError).not.toBe(true);
+          expect(result.content).toEqual([{ type: "text", text: expect.stringContaining('"exitCode":0') }]);
+          expect(loads).toBe(1);
+          const refused = await client.callTool({ name: "run_installer", arguments: { command: "bundle exec rake" } });
+          expect(refused.isError).toBe(true);
+          expect(refused.content).toEqual([{ type: "text", text: expect.stringContaining("Allowed entries: bundle update, npm ci") }]);
+        }
+      } finally { cleanup(); await client.close(); }
+    }
+  }
+});
+
+
+test("shutdown kills an active installer and releases its slot", async () => {
+  const f = fixture();
+  let started!: () => void;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  let killed = false;
+  const pending = run(f, "bundle update", { spawn: () => {
+    let finish!: (exit: InstallerExit) => void;
+    const exited = new Promise<InstallerExit>((resolve) => { finish = resolve; });
+    started();
+    return { exited, kill() { killed = true; finish({ exitCode: null, signal: "SIGKILL" }); } };
+  } });
+  await ready;
+  stopInstaller(f.agentId);
+  expect(await pending).toMatchObject({ signal: "SIGKILL", timedOut: false });
+  expect(killed).toBe(true);
+  await expect(run(f, "bundle update")).resolves.toMatchObject({ exitCode: 0 });
+});
+
+test("shutdown during lazy config loading prevents the installer from starting", async () => {
+  const f = fixture();
+  let loaded!: (value: typeof config) => void;
+  let spawned = false;
+  const pending = run(f, "bundle update", {
+    loadConfig: () => new Promise((resolve) => { loaded = resolve; }),
+    spawn: () => { spawned = true; throw new Error("should not spawn"); },
+  });
+  stopInstaller(f.agentId);
+  loaded(config);
+  await expect(pending).rejects.toThrow("cancelled during shutdown");
+  expect(spawned).toBe(false);
+  await expect(run(f, "bundle update")).resolves.toMatchObject({ exitCode: 0 });
+});
