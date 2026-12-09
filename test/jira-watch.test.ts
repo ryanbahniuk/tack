@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { completionMarker, parseCompletionVerdict, sessionPrsSettled } from "../src/jirawatch/completion";
-import { selectDoneTransition } from "../src/projects/jira";
+import { selectDoneTransition, selectInProgressTransition } from "../src/projects/jira";
 
 describe("Jira completion", () => {
   test("requires a merged PR and no open PRs", () => {
@@ -329,7 +329,6 @@ test("check_prs ticket entries carry status and the latest check verdict", async
   });
 });
 
-import { selectInProgressTransition } from "../src/projects/jira";
 
 test("start transition prefers the In Progress target and falls back to any in-progress category", () => {
   const item = (id: string, name: string, category: string) => ({ id, to: { name, statusCategory: { key: category } } });
