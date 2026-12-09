@@ -903,6 +903,9 @@ from. Redacted placeholders cannot be written back. Rewriting computed `supervis
 keeps its `boot` and `agentSandbox` when omitted. A write changes the config hash, so every live session is
 marked stale; this is not restamped. Launch-time settings (`autoOpenPrs`,
 `autoLinkPrs`, `autoLinkDocuments`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.
+
+Ops can query the state database through a separate read-only SQLite connection with `query_only` enabled. A single-statement allow-list restricts queries to SELECT, WITH, EXPLAIN and selected read-only PRAGMAs; results have a row cap and indicate truncation. No approval gate is needed because the connection cannot write. There is no statement timeout, so a pathological query can block the ops MCP server until `tack ops --restart`.
+
 Dashboard `C` opens config in `$VISUAL` / `$EDITOR` (fallback `vim`, else `vi`) in every layout,
 even with no sessions. Unchanged config shows a notice; invalid edits retain the
 previous config without refreshing sessions. Valid changes reload dashboard config
