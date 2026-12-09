@@ -5,6 +5,7 @@ export interface RunOptions {
   prompt: string;
   /** The worktree the agent runs in (its cwd + write scope). */
   cwd: string;
+  env?: Record<string, string>;
   model: Model;
   /** Resolved runtime binary (path or PATH name), honoring any config pin. */
   bin: string;

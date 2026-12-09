@@ -1372,17 +1372,29 @@ supervisor never uses them to change an existing one.
   that collapse stops scanning and grants nothing (`tooBroad`), so one broad pattern
   can't overflow the runtime argv (`E2BIG`). Unmatched and too-broad globs are
   dropped and named in the agent context.
+  Worktree agents resolve installed nvm Node using filesystem reads only, never
+  running nvm or installing anything. `NVM_DIR` overrides `~/.nvm`. The first line
+  of `.nvmrc` takes precedence over `.node-version` (trimmed, ignoring `#` comments);
+  when neither exists, use `alias/default`. Follow alias files up to five hops,
+  including `lts/*` and `lts/<name>`; missing LTS aliases do not resolve. Numeric
+  specs (with optional `v`) select the highest installed matching `vX.Y.Z` directory
+  under `versions/node`; `node` and `stable` select the highest installed version.
+  Only an existing bin directory resolves. `runAgent` prepends it to PATH through
+  `RunOptions.env`, records the version and bin in the Sandbox context, and includes
+  it in Claude's unreadable-PATH diagnostic. No resolution leaves PATH unchanged.
+  Interactive and read-only runtime paths do not gain toolchain resolution.
   All worktree agent runtimes expose `run_installer` on the coordination MCP
   server, except screenshot agents. It lazily loads config and resolves the same
   effective per-project sandbox as agent execution. The command must match an
   `unsandboxedCommands` whole-word prefix or full-command glob; shell metacharacters,
   control characters and executable paths are rejected. It spawns argv without a
-  shell from the agent's DB worktree, inheriting Tack's environment, with one call
+  shell from the agent's DB worktree, inheriting Tack's environment with that
+  worktree's resolved nvm Node bin first on PATH when available, with one call
   per agent and a 20-minute process-tree timeout. Results contain exitCode, optional
   signal, timedOut, durationMs and a combined 30k-character output tail; full output
   goes to the agent log. Install scripts run with full disk and network access
   outside the sandbox, preserving the excluded-installer trade-off accepted in
-  #166. No CA files, TLS settings or environment variables are modified. Claude's
+  #166. No CA files or TLS settings are modified. Claude's
   `sandbox.excludedCommands` remains unchanged, but guidance directs all runtimes
   to `run_installer` rather than Bash for dependable installer execution.
   Grok writes these into the `tack-agent` profile (`extends = "workspace"`). It

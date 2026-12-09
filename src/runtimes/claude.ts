@@ -91,6 +91,7 @@ export class ClaudeRuntime implements Runtime {
     try {
       for await (const raw of streamJson(cmd, {
         cwd: opts.cwd,
+        env: opts.env,
         logPath: opts.logPath,
         signal: opts.signal,
         // Pass the prompt on stdin: with `-p` and a non-TTY stdin (always, when

@@ -574,8 +574,9 @@ agentSandbox: {
   a project's list adds to the top-level list. Plain entries match whole-word
   command prefixes; glob entries match the full command. Shell syntax, quoted
   arguments and executable paths are rejected. Tack spawns argv without a shell
-  in the agent's DB-recorded worktree, with its inherited environment. One call
-  per agent runs at a time, with a 20-minute timeout that kills the process tree.
+  in the agent's DB-recorded worktree, with its inherited environment and the
+  project's installed nvm Node first on PATH when resolved (see PATH tools below).
+  One call per agent runs at a time, with a 20-minute timeout that kills the process tree.
   Results include exit status, duration and a 30k-character combined output tail;
   the full output is saved in the agent log. Screenshot agents do not expose it.
   Installers and their install scripts, Gemfiles and native extensions run outside
@@ -586,8 +587,15 @@ agentSandbox: {
   prevent `bun run`, `bun test` and `bunx` from starting (`CouldntReadCurrentDirectory`);
   `readPaths` cannot fix this. A per-project `unsandboxedCommands` entry for each
   needed command is an option, but runs project code outside the sandbox.
-- **PATH tools.** `read_config` reports home-directory PATH entries inaccessible to
-  Claude agents as `effective.agentSandbox.pathUnreadable`, including per project.
+- **PATH tools.** Worktree agents resolve an installed nvm Node from the first line
+  of `.nvmrc`, then `.node-version`, or the nvm default alias when neither exists.
+  Tack follows aliases (up to five hops), including `lts/*`, and chooses the highest
+  installed matching version; `node` and `stable` choose the highest installed version.
+  It uses `NVM_DIR` or `~/.nvm`, never runs nvm or installs Node, and prepends the
+  resolved bin directory to PATH for agent shells and `run_installer`. Unresolved
+  versions leave PATH unchanged. The agent context names the selected version and
+  reports its bin directory if unreadable. `read_config` reports home-directory PATH
+  entries inaccessible to Claude agents as `effective.agentSandbox.pathUnreadable`, including per project.
   `agentSandbox.readPaths` is enough for toolchains like `~/.nvm`. For Claude
   worktree agents, resolved human `readPaths` and `writePaths` become working
   directories through `--add-dir`, so Read/Grep/Glob can see them and Bash can
@@ -614,9 +622,9 @@ agentSandbox: {
 - Only worktree agents get it. The supervisor, summaries and read-only runs never do.
 - **Claude** adds the domains to `sandbox.network.allowedDomains`, `readPaths` (and
   `writePaths`) to `sandbox.filesystem.allowRead`, and `writePaths` to
-  `sandbox.filesystem.allowWrite`, keeping the hard gates. Read paths are never
-  `--add-dir`s, so they stay read-only. Claude's own Read/Grep tools stay confined
-  to the worktree.
+  `sandbox.filesystem.allowWrite`, keeping the hard gates. Human read and write
+  paths also become working directories for Read/Grep/Glob and Bash, with write
+  protection and the exception for read roots containing write paths described above.
 - **Codex** can't scope network access by host: any `allowedDomains` entry turns on
   network access for all hosts (`sandbox_workspace_write.network_access=true`).
   `writePaths` become `--add-dir`s. `readPaths` are a no-op because Codex's sandbox

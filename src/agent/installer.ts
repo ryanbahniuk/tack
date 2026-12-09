@@ -1,3 +1,4 @@
+import { prependPath, resolveNvmNodeBin } from "./node-toolchain";
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -84,8 +85,9 @@ export async function runAgentInstaller(sessionId: string, agentId: string, comm
     let output = "";
     let truncated = false;
     let timedOut = false;
+    const nodeToolchain = resolveNvmNodeBin(agent.worktree_path);
     const proc = (deps.spawn ?? spawnInstaller)(argv, {
-      cwd: agent.worktree_path, env: process.env,
+      cwd: agent.worktree_path, env: nodeToolchain ? prependPath(process.env, nodeToolchain.bin) : process.env,
       onOutput: (text) => {
         appendFileSync(logPath, text);
         output += text;
