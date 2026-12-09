@@ -167,14 +167,14 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
           "'declined' (relevant but not justified / you disagree), or 'not_applicable' (not actionable, e.g. " +
           "informational, bot noise, or CI failures unrelated to the PR). A fixed item needs a brief reply. For declined reviews explain why unless someone already answered; otherwise leave it empty. " +
           "For not_applicable reviews leave it empty by default; reply only with new information. Leave it empty for praise, thanks, acknowledgement, +1, chit-chat, agreement, answers to others, or points settled later. " +
-          "Never repeat a human answer or post 'agreed', 'acknowledged', or 'no change needed'. CI and dependency items always need a reply. An empty reply means Tack posts nothing; do not push or call gh yourself.",
+          "Never repeat a human answer or post 'agreed', 'acknowledged', or 'no change needed'. CI and dependency items always need a reply. Only fixed CI replies are posted on the PR; declined and not_applicable CI replies stay in Tack for the supervisor. An empty reply means Tack posts nothing; do not push or call gh yourself.",
         inputSchema: {
           items: z
             .array(
               z.object({
                 sourceId: z.string().describe("The item's sourceId from your task"),
                 decision: z.enum(["fixed", "declined", "not_applicable"]),
-                reply: z.string().describe("Brief reply adding new information; empty for declined or not_applicable review items when no response is needed; fixed, CI and dependency items require a reply"),
+                reply: z.string().describe("Brief reply adding new information; empty for declined or not_applicable review items when no response is needed; fixed, CI and dependency items require a reply; only fixed CI replies are posted on the PR, other CI replies stay in Tack for the supervisor"),
               }),
             )
             .min(1),

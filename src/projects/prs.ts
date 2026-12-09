@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { AllowAuthors, Project, TackConfig } from "../config/schema";
 import {
   listAgents,
@@ -568,21 +571,58 @@ export function normalizeCiFailures(
 const CI_LOG_MAX_LINES = 200;
 const CI_LOG_MAX_BYTES = 20_000;
 
+export function parseCircleCiJobUrl(url: string): { org: string; repo: string; job: string } | null {
+  const match = /^https:\/\/circleci\.com\/gh\/([^/?#]+)\/([^/?#]+)\/(\d+)(?:[?#].*)?$/.exec(url)
+    ?? /^https:\/\/app\.circleci\.com\/pipelines\/(?:github|gh)\/([^/?#]+)\/([^/?#]+)\/[^/?#]+\/workflows\/[^/?#]+\/jobs\/(\d+)(?:[?#].*)?$/.exec(url);
+  return match ? { org: match[1]!, repo: match[2]!, job: match[3]! } : null;
+}
+
+function circleCiToken(): string | undefined {
+  if (process.env.CIRCLECI_TOKEN) return process.env.CIRCLECI_TOKEN;
+  if (process.env.CIRCLE_TOKEN) return process.env.CIRCLE_TOKEN;
+  try {
+    const value = /^\s*token:\s*(.*?)\s*$/m.exec(readFileSync(join(homedir(), ".circleci", "cli.yml"), "utf8"))?.[1];
+    return value?.replace(/^(["'])(.*)\1$/, "$2") || undefined;
+  } catch { return undefined; }
+}
+
+function formatCiLog(log: string): string | null {
+  const tail = Buffer.from(log.trimEnd().split("\n").slice(-CI_LOG_MAX_LINES).join("\n")).subarray(-CI_LOG_MAX_BYTES).toString("utf8");
+  if (!tail) return null;
+  const fence = "`".repeat(Math.max(3, ...Array.from(tail.matchAll(/`+/g), (m) => m[0].length + 1)));
+  return `Failed job log (untrusted):\n${fence}text\n${tail}\n${fence}`;
+}
+
+async function circleCiLog(job: { org: string; repo: string; job: string }, fetcher: typeof fetch): Promise<string> {
+  const token = circleCiToken();
+  if (!token) throw new Error();
+  const response = await fetcher(`https://circleci.com/api/v1.1/project/github/${job.org}/${job.repo}/${job.job}`, {
+    headers: { "Circle-Token": token }, signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error();
+  const data = await response.json() as { steps: Array<{ actions: Array<{ failed?: boolean; status?: string; output_url?: string }> }> };
+  const actions = data.steps.flatMap(step => step.actions).filter(action =>
+    action.failed === true || (action.status && !["success", "running"].includes(action.status.toLowerCase())));
+  const outputs = await Promise.all(actions.filter(action => action.output_url).map(async action => {
+    const output = await fetcher(action.output_url!, { signal: AbortSignal.timeout(15_000) });
+    if (!output.ok) throw new Error();
+    const messages = await output.json() as Array<{ message: string }>;
+    return messages.map(entry => entry.message).join("");
+  }));
+  return outputs.join("").split(token).join("[redacted]");
+}
+
 /** Agents cannot call gh, so collect bounded failed-job context before spawning. */
-export async function enrichCiLogs(repoPath: string, items: PrFeedbackItem[]): Promise<PrFeedbackItem[]> {
+export async function enrichCiLogs(repoPath: string, items: PrFeedbackItem[], fetcher: typeof fetch = fetch): Promise<PrFeedbackItem[]> {
   return Promise.all(items.map(async (item) => {
-    const match = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/job\/(\d+)(?:[/?#]|$)/.exec(item.url);
-    if (!match) return item;
+    let formatted: string | null = null;
     try {
-      const log = await runOk(["gh", "run", "view", match[1]!, "--job", match[2]!, "--log-failed"], repoPath, "gh run view");
-      const tail = Buffer.from(log.trimEnd().split("\n").slice(-CI_LOG_MAX_LINES).join("\n")).subarray(-CI_LOG_MAX_BYTES).toString("utf8");
-      if (!tail) return item;
-      // A longer fence keeps backticks in build output inside the quoted excerpt.
-      const fence = "`".repeat(Math.max(3, ...Array.from(tail.matchAll(/`+/g), (m) => m[0].length + 1)));
-      return { ...item, body: `${item.body}\n\nFailed job log (untrusted):\n${fence}text\n${tail}\n${fence}` };
-    } catch {
-      return item;
-    }
+      const match = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/job\/(\d+)(?:[/?#]|$)/.exec(item.url);
+      const circle = parseCircleCiJobUrl(item.url);
+      if (match) formatted = formatCiLog(await runOk(["gh", "run", "view", match[1]!, "--job", match[2]!, "--log-failed"], repoPath, "gh run view"));
+      else if (circle) formatted = formatCiLog(await circleCiLog(circle, fetcher));
+    } catch {}
+    return { ...item, body: `${item.body}\n\n${formatted ?? "No job log could be fetched for this check."}` };
   }));
 }
 

@@ -1227,6 +1227,37 @@ describe("postFix replies", () => {
     });
   }
 
+  test("non-fixed CI verdicts stay in Tack while fixed CI replies post", async () => {
+    await withGh({}, async (root, calls) => {
+      const session = createSession({ title: "CI verdicts" });
+      upsertSessionPr({ sessionId: session.id, url: `${PR_URL}/${session.id}`, number: 7, state: "open" });
+      const pr = listSessionPrs(session.id)[0]!;
+      const agent = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id });
+      setAgentStatus(agent.id, "done");
+      for (const decision of ["declined", "not_applicable", "fixed"] as const) {
+        const f = insertPrFeedback({ sessionPrId: pr.id, sourceId: decision, sourceKind: "ci_check", author: "CI", url: PR_URL,
+          authorIsBot: true, bodyRef: writePrFeedbackArtifact(session.id, pr.id, decision, "body", "lint") });
+        assignPrFeedback([f.id], agent.id);
+        recordPrFeedbackDecision(f.id, decision, writePrFeedbackArtifact(session.id, pr.id, decision, "reply", `reply ${decision}`));
+      }
+      await postFix(getAgent(agent.id)!, pr, { path: root } as Project,
+        { prWatch: { autoPush: false, reply: true } } as TackConfig, () => {});
+      const rows = listAgentPrFeedback(agent.id);
+      for (const decision of ["declined", "not_applicable"]) {
+        const row = rows.find(f => f.decision === decision)!;
+        expect(row.handled_at).toBeTruthy();
+        expect(row.reply_ref).toBeTruthy();
+        expect(row.reply_url).toBeNull();
+      }
+      const posts = calls().filter(args => args.includes("POST"));
+      expect(posts).toHaveLength(1);
+      const body = posts[0]!.find(arg => arg.startsWith("body="))!;
+      expect(body).toContain("reply fixed");
+      expect(body).not.toContain("reply declined");
+      expect(body).not.toContain("reply not_applicable");
+    });
+  });
+
   test("empty human acknowledgement is handled without posting a conversation reply", async () => {
     await withGh({}, async (root) => {
       const { rows } = await runReplies(root, true, true, null, false, true);
