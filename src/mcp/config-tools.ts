@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { claudeReadDenies, type ClaudePolicyOptions } from "../config/claude-policy";
+import { unreadablePathDirs } from "../config/path-access";
 import { blockedTlsTrust } from "../config/tls-trust";
 import { effectiveAgentSandbox, loadConfig } from "../config/load";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
@@ -8,11 +9,13 @@ import { commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConf
 import { CONFIG_PATH } from "../paths";
 
 /** What agents actually get after glob expansion and pruning; `readable` includes `writable`. */
-function resolvedAgentSandbox(sandbox: AgentSandbox | undefined) {
+function resolvedAgentSandbox(sandbox: AgentSandbox | undefined, env?: NodeJS.ProcessEnv) {
   const { sandbox: resolved, redundant } = resolveSandboxPaths(sandbox);
   const writable = resolved?.writePaths ?? [];
+  const readable = [...new Set([...(resolved?.readPaths ?? []), ...writable])];
   return {
-    readable: [...new Set([...(resolved?.readPaths ?? []), ...writable])],
+    readable,
+    pathUnreadable: unreadablePathDirs(readable, env),
     writable,
     allowedDomains: resolved?.allowedDomains ?? [],
     unsandboxedCommands: sandbox?.unsandboxedCommands ?? DEFAULT_UNSANDBOXED_COMMANDS,
@@ -31,11 +34,11 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
       projectsDir: c.projectsDir, prWatch: c.prWatch, baseCache: c.baseCache, agentReuse: c.agentReuse, dashboard: c.dashboard,
       autoOpenPrs: c.autoOpenPrs, autoLinkPrs: c.autoLinkPrs, autoLinkDocuments: c.autoLinkDocuments, draftPrs: c.draftPrs, roles: c.roles,
       agentSandbox: {
-        ...resolvedAgentSandbox(c.agentSandbox),
+        ...resolvedAgentSandbox(c.agentSandbox, opts.env),
         claudeReadDenies: denies,
         tlsTrustBlocked: blockedTlsTrust(denies, opts.env),
         projects: Object.fromEntries(c.projects.filter((p) => p.agentSandbox)
-          .map((p) => [p.name, resolvedAgentSandbox(effectiveAgentSandbox(c, p.name))])),
+          .map((p) => [p.name, resolvedAgentSandbox(effectiveAgentSandbox(c, p.name), opts.env)])),
       },
     };
   } catch (err) {

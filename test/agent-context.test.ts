@@ -157,3 +157,14 @@ test("Claude context identifies installer exceptions, blocked TLS and shell-only
   expect(section).toContain("Never copy or rename");
   expect(sandboxSection({ runtime: "codex", tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/certs/ca.pem", pattern: "**/*.pem", source: "policy" }] })).not.toContain("SSL_CERT_FILE");
 });
+
+test("Claude sandbox explains bare installers, Bun and unreadable PATH tools", () => {
+  const sandbox = { allowedDomains: [], readPaths: [], writePaths: [], unsandboxedCommands: ["bundle update"] };
+  const section = sandboxSection({ runtime: "claude", sandbox, pathUnreadable: ["/home/me/.nvm/bin"] });
+  for (const phrase of ["one bare command", "`2>&1`", "exact command and output", "CouldntReadCurrentDirectory", "Do not retry", "/home/me/.nvm/bin"]) expect(section).toContain(phrase);
+  const noInstallers = sandboxSection({ runtime: "claude", sandbox: { ...sandbox, unsandboxedCommands: [] } });
+  expect(noInstallers).not.toContain("one bare command");
+  expect(noInstallers).toContain("CouldntReadCurrentDirectory");
+  const codex = sandboxSection({ runtime: "codex", sandbox, pathUnreadable: ["/home/me/.nvm/bin"] });
+  for (const phrase of ["one bare command", "CouldntReadCurrentDirectory", "/home/me/.nvm/bin"]) expect(codex).not.toContain(phrase);
+});
