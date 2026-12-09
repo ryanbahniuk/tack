@@ -875,6 +875,16 @@ project `boot` settings; see SPEC.md §11 for details. A project's `boot.depends
 { name: "workflow-engine-service", path, description, boot: { run: "bin/rails server -p 5000" } },
 ```
 
+Boot commands read optional secret files `$TACK_HOME/boot.env` and `$TACK_HOME/boot/<project>.env` (default home `~/.tack`). Project names containing `/` are URL-encoded in the filename. Values take precedence in this order: process environment < shared file < project file < config `boot.env`. Files are read again for each command, including teardown. For example:
+
+```dotenv
+API_KEY=your-secret
+export DATABASE_URL='postgres://localhost/app'
+MESSAGE="hello"
+```
+
+Keep these files private with `chmod 600 ~/.tack/boot.env ~/.tack/boot/<project>.env` (substitute your `TACK_HOME` if set). Tack warns in the boot log when group or other permissions are set. File values are not stored in boot plans.
+
 A dependency boots from the session's single worktree of it. If the session has none, or several, Tack boots it from a dependency checkout: a detached worktree of its default branch under `<worktrees>/<session>/deps/<project>`, reused for the rest of the session. A dependency already running in the session is left alone; one held by another session goes through the usual steal confirmation. Stopping a project leaves its dependencies running. Mark projects `frontend: true` with a boot URL to open their booted apps using `w` in the dashboard or `tack session servers open <session>`.
 
 

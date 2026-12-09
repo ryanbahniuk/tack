@@ -12,6 +12,8 @@ import { join } from "node:path";
  * so those directories are safe to share.
  */
 export const TACK_HOME = process.env.TACK_HOME ?? join(homedir(), ".tack");
+export const BOOT_ENV_PATH = join(TACK_HOME, "boot.env");
+export function bootEnvPath(project: string): string { return join(TACK_HOME, "boot", `${encodeURIComponent(project)}.env`); }
 
 /** Personal guidance injected into supervisor and agent runs. */
 export const USER_GUIDANCE_PATH = join(TACK_HOME, "AGENTS.md");

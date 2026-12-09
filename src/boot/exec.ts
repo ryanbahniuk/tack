@@ -1,17 +1,21 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LOGS_DIR } from "../paths";
+import { bootEnvFiles } from "./env-file";
 import type { BootPlan } from "./recipe";
 
 export function bootLogPath(session: string, project: string, worker?: string): string {
   return join(LOGS_DIR, session, `boot-${encodeURIComponent(project)}${worker === undefined ? "" : `--${encodeURIComponent(worker)}`}.log`);
 }
+function bootEnv(plan: BootPlan, fd: number): NodeJS.ProcessEnv {
+  return { ...process.env, ...bootEnvFiles(plan.project, { onWarning: warning => writeSync(fd, `${warning}\n`) }), ...plan.env };
+}
 function runCommand(plan: BootPlan, command: string, log: string): void {
   mkdirSync(dirname(log), { recursive: true });
   const fd = openSync(log, "a");
   try {
-    const result = spawnSync("/bin/sh", ["-c", command], { cwd: plan.cwd, env: { ...process.env, ...plan.env }, stdio: ["ignore", fd, fd] });
+    const result = spawnSync("/bin/sh", ["-c", command], { cwd: plan.cwd, env: bootEnv(plan, fd), stdio: ["ignore", fd, fd] });
     if (result.error || result.status !== 0) {
       const tail = readFileSync(log, "utf8").split("\n").slice(-20).join("\n");
       throw new Error(`Command failed: ${command} (exit ${result.status ?? result.error?.message ?? result.signal})\n${tail}`);
@@ -25,7 +29,7 @@ export function startRun(plan: BootPlan, command: string, log: string): number {
   mkdirSync(dirname(log), { recursive: true });
   const fd = openSync(log, "a");
   try {
-    const child = spawn("/bin/sh", ["-c", command], { cwd: plan.cwd, env: { ...process.env, ...plan.env }, detached: true, stdio: ["ignore", fd, fd] });
+    const child = spawn("/bin/sh", ["-c", command], { cwd: plan.cwd, env: bootEnv(plan, fd), detached: true, stdio: ["ignore", fd, fd] });
     child.unref();
     if (!child.pid) throw new Error("Failed to start boot process.");
     return child.pid;
