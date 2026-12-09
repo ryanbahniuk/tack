@@ -1349,8 +1349,8 @@ supervisor never uses them to change an existing one.
   `sandbox.filesystem.denyWrite` paths. Their merging into Bash's write denies
   is intentional. Write paths get no deny: both Bash via `allowWrite` and the
   in-process edit tools can write there, an accepted trade-off. All four hard
-  gates remain unchanged. A read-only ancestor's deny also covers nested write
-  paths; configured read-only and writable roots should not overlap that way.
+  gates remain unchanged. A read-only root containing a write path stays sandbox
+  `allowRead` only (no `--add-dir` or write deny); nested write paths remain working directories.
   Codex maps `writePaths` to `--add-dir` and
   any domain to `-c sandbox_workspace_write.network_access=true`, which is
   all-or-nothing because Codex can't filter by host. Its workspace-write sandbox

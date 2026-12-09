@@ -112,10 +112,10 @@ describe("claude worktree agent sandbox settings", () => {
         filesystem: {
           allowRead: ["/h/.rbenv", "/h/.bundle", "/h/.rbenv/versions", "/h/.gem"],
           allowWrite: ["/h/.rbenv/versions", "/h/.gem"],
-          denyWrite: ["/h/.rbenv", "/h/.bundle"],
+          denyWrite: ["/h/.bundle"],
         },
       },
-      permissions: { blockReadsOutsideWorkingDirectories: true, deny: ["Edit(//h/.rbenv/**)", "Edit(//h/.bundle/**)"] },
+      permissions: { blockReadsOutsideWorkingDirectories: true, deny: ["Edit(//h/.bundle/**)"] },
     });
   });
 
@@ -132,13 +132,34 @@ describe("claude worktree agent sandbox settings", () => {
       writePaths: [...RUBY.writePaths, ...GIT.writePaths],
     };
     const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
-    expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual([...RUBY.readPaths, ...RUBY.writePaths]);
+    expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual(["/h/.bundle", ...RUBY.writePaths]);
     expect(settingsArg(cmd).sandbox.filesystem.allowRead).toContain(GIT.readPaths[0]);
-    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/.rbenv/**)", "Edit(//h/.bundle/**)"]);
+    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/.bundle/**)"]);
     const gitOnly = argv(new ClaudeRuntime(), { ...base, sandbox: GIT });
     expect(gitOnly).not.toContain("--add-dir");
     expect(settingsArg(gitOnly).permissions.deny).toBeUndefined();
     expect(settingsArg(gitOnly).sandbox.filesystem.denyWrite).toBeUndefined();
+  });
+
+  test("a read-only parent stays allowRead-only while nested write paths and independent read paths become add-dirs", () => {
+    const sandbox = { allowedDomains: [], readPaths: ["/h/.rbenv", "/h/.nvm"], writePaths: ["/h/.rbenv/versions"] };
+    const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
+    expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual(["/h/.nvm", "/h/.rbenv/versions"]);
+    const settings = settingsArg(cmd);
+    expect(settings.permissions.deny).toEqual(["Edit(//h/.nvm/**)"]);
+    expect(settings.sandbox.filesystem).toEqual({
+      allowRead: ["/h/.rbenv", "/h/.nvm", "/h/.rbenv/versions"],
+      allowWrite: ["/h/.rbenv/versions"],
+      denyWrite: ["/h/.nvm"],
+    });
+  });
+
+  test("a read covered by a write root remains an add-dir even if it contains another write path", () => {
+    const sandbox = { allowedDomains: [], readPaths: ["/h/cache/", "/h/cache/nested", "/h/caches"], writePaths: ["/h/cache", "/h/cache/nested/gems"] };
+    const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
+    expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual([...sandbox.readPaths, ...sandbox.writePaths]);
+    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/caches/**)"]);
+    expect(settingsArg(cmd).sandbox.filesystem.denyWrite).toEqual(["/h/caches"]);
   });
 
   test("read-only paths get absolute Edit denies and sandbox denyWrite without allowWrite", () => {
@@ -256,10 +277,9 @@ describe("glob sandbox paths at agent launch", () => {
     expect(settingsArg(claude).sandbox.filesystem).toEqual({
       allowRead: [`${root}/versions/3.2.2`, `${root}/versions/3.3.0`, ...gems],
       allowWrite: gems,
-      denyWrite: [`${root}/versions/3.2.2`, `${root}/versions/3.3.0`],
     });
-    expect(claude.filter((_, i) => claude[i - 1] === "--add-dir")).toEqual([`${root}/versions/3.2.2`, `${root}/versions/3.3.0`, ...gems]);
-    expect(settingsArg(claude).permissions.deny).toEqual([`Edit(/${root}/versions/3.2.2/**)`, `Edit(/${root}/versions/3.3.0/**)`]);
+    expect(claude.filter((_, i) => claude[i - 1] === "--add-dir")).toEqual(gems);
+    expect(settingsArg(claude).permissions.deny).toBeUndefined();
   });
 });
 

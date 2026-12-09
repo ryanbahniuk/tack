@@ -151,7 +151,7 @@ test("Claude context identifies installers, blocked TLS and readable working dir
   const section = sandboxSection({ runtime: "claude", sandbox: { allowedDomains: [], readPaths: ["/certs"], writePaths: [], unsandboxedCommands: ["bundle install"] }, tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/certs/ca.pem", pattern: "**/*.pem", source: "policy" }] });
   expect(section).toContain("`bundle install`");
   expect(section).toContain("no other way out");
-  for (const phrase of ["Readable paths are working directories", "visible to Read/Grep/Glob", "nameable in Bash", "Read-only paths reject writes", "writePaths also allow writes from the edit tools"]) expect(section).toContain(phrase);
+  for (const phrase of ["Readable paths are working directories", "visible to Read/Grep/Glob", "nameable in Bash", "Read-only paths reject writes", "writePaths also allow writes from the edit tools", "Read-only roots containing writePaths keep sandbox allowRead only"]) expect(section).toContain(phrase);
   expect(section).not.toContain("Read/Grep/Glob only see the worktree");
   expect(section).toContain("SSL_CERT_FILE: /certs/ca.pem, rule **/*.pem (policy)");
   expect(section).toContain("Do not retry");

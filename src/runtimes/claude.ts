@@ -32,8 +32,18 @@ const AGENT_SANDBOX_SETTINGS = {
   permissions: { blockReadsOutsideWorkingDirectories: true },
 };
 
+function pathWithin(path: string, root: string): boolean {
+  const target = resolve(path);
+  const parent = resolve(root);
+  return target === parent || target.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
+}
+
 function humanSandboxPaths(sandbox?: RunOptions["sandbox"]) {
-  return sandbox?.humanPaths ?? { readPaths: sandbox?.readPaths ?? [], writePaths: sandbox?.writePaths ?? [] };
+  const human = sandbox?.humanPaths ?? { readPaths: sandbox?.readPaths ?? [], writePaths: sandbox?.writePaths ?? [] };
+  const readPaths = human.readPaths.filter((read) =>
+    human.writePaths.some((write) => pathWithin(read, write)) ||
+    !human.writePaths.some((write) => pathWithin(write, read)));
+  return { readPaths, writePaths: human.writePaths };
 }
 
 export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
@@ -41,11 +51,7 @@ export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
   const writes = sandbox?.writePaths ?? [];
   const reads = [...new Set([...(sandbox?.readPaths ?? []), ...writes])];
   const human = humanSandboxPaths(sandbox);
-  const readOnly = [...new Set(human.readPaths)].filter((path) => !human.writePaths.some((write) => {
-    const root = resolve(write);
-    const target = resolve(path);
-    return target === root || target.startsWith(root.endsWith("/") ? root : `${root}/`);
-  }));
+  const readOnly = [...new Set(human.readPaths)].filter((path) => !human.writePaths.some((write) => pathWithin(path, write)));
   const commands = [...new Set((sandbox?.unsandboxedCommands ?? []).flatMap((c) => /[*?\[\]{}]/.test(c) ? [c] : [c, `${c} *`]))];
   if (!domains.length && !reads.length && !commands.length) return AGENT_SANDBOX_SETTINGS;
   return {

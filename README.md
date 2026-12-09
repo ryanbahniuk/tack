@@ -596,8 +596,8 @@ agentSandbox: {
   a `writePaths` entry get no deny: Bash and the in-process edit tools can both
   write there. This edit-tool access is an accepted trade-off. Worktree Git
   grants do not become working directories. All sandbox hard gates stay enabled.
-  Avoid placing a read-only root above a nested write path: the parent's write
-  deny also covers that child, so use non-overlapping read and write roots.
+  A read-only root containing a write path stays sandbox `allowRead` only, with no
+  `--add-dir` or write deny; its nested write paths still become working directories.
 - **Claude Code deny rules win.** `Read(...)` entries in `permissions.deny` and
   `sandbox.filesystem.denyRead` in Claude Code's own settings (managed
   `managed-settings.json` and `managed-settings.d/*.json`, often org-managed, and
