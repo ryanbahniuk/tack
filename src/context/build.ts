@@ -20,6 +20,7 @@ export interface AgentContextParts {
   claudeReadDenies?: ClaudeReadDeny[];
   tlsTrustBlocked?: TlsTrustBlock[];
   pathUnreadable?: string[];
+  nodeToolchain?: { version: string; bin: string };
   runtime?: RuntimeKind;
   /** Defaults to `process.platform`; grok's network posture depends on it. */
   platform?: NodeJS.Platform;
@@ -124,6 +125,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "## Sandbox",
     "",
     "Shell commands run in an OS sandbox.",
+    ...(parts.nodeToolchain ? [`Node ${parts.nodeToolchain.version} from nvm (\`${parts.nodeToolchain.bin}\`) is first on PATH for your shell and for \`run_installer\`.`] : []),
     ...(parts.sandbox?.unsandboxedCommands?.length ? [
       `Run dependency installs and resolution (${parts.sandbox.unsandboxedCommands.map((c) => `\`${c}\``).join(", ")}) with the \`tack\` tool \`run_installer\`, passing the plain command.`,
       "Don't run them through Bash, where network or TLS fails.",

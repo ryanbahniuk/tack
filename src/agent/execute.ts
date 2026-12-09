@@ -1,3 +1,4 @@
+import { prependPath, resolveNvmNodeBin } from "./node-toolchain";
 import { usablePreflight, type RunnerPreflight } from "./preflight";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -128,6 +129,8 @@ export async function* runAgent(
   };
   setPhase(agent.worktree_path && existsSync(agent.worktree_path) || existsSync(join(sessionWorktreesRoot(agent.session_id), agent.id)) ? "reusing worktree" : "creating worktree");
   const worktree = agentWorktree(agent, project.path, project.name, config, setPhase);
+  const nodeToolchain = resolveNvmNodeBin(worktree.path);
+  const env = nodeToolchain ? { PATH: prependPath(process.env, nodeToolchain.bin).PATH } : undefined;
   setPhase("preparing context");
   setAgentWorktree(agent.id, worktree.path, worktree.branch);
 
@@ -155,7 +158,8 @@ export async function* runAgent(
     unmatchedSandboxPatterns,
     tooBroadSandboxPatterns,
     claudeReadDenies: denies,
-    pathUnreadable: model.runtime === "claude" ? unreadablePathDirs([...sandbox.readPaths, ...sandbox.writePaths]) : undefined,
+    nodeToolchain: nodeToolchain ?? undefined,
+    pathUnreadable: model.runtime === "claude" ? unreadablePathDirs([...sandbox.readPaths, ...sandbox.writePaths], env ?? process.env) : undefined,
     tlsTrustBlocked: model.runtime === "claude" ? blockedTlsTrust(denies) : [],
     runtime: model.runtime,
     sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
@@ -204,6 +208,7 @@ export async function* runAgent(
   for await (const ev of runtime.run({
     prompt,
     cwd: worktree.path,
+    ...(env ? { env } : {}),
     model,
     bin: resolved.bin,
     // Claude and grok adopt a pre-assigned UUID; codex ignores it and reports its own.
