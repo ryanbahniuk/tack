@@ -701,6 +701,8 @@ original teardown even after config changes. Archive and delete unboot; stop doe
 not. `tack session servers list <session> [--probe] [--json]` shows server states and optional health probes. The `stop`, `restart`, `logs`, and `open` subcommands manage servers. In the session list, `S` → `b` opens the Servers panel, with worktree choices, lock-steal confirmation, and confirmed teardown. The booted project badge updates on the normal dashboard
 refresh tick.
 
+Each boot spawn reads optional `$TACK_HOME/boot.env` and `$TACK_HOME/boot/<project>.env`, including probes and stored-plan teardown. Project names containing `/` are URL-encoded in filenames. Precedence is process environment < shared file < project file < config `boot.env`; file values never enter the stored plan. Files accept dotenv assignments, optional `export`, comments, and quoted values without interpolation. Set their permissions with `chmod 600`; broader permissions produce a boot-log warning.
+
 `boot.dependsOn` (project `boot` only, not `bootRecipes`) names projects that boot before
 it. Config load rejects unknown projects, projects without `boot`, self-references and
 cycles (reporting the path). `bootSession` boots the transitive closure (`bootDependencies`,
