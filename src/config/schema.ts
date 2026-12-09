@@ -290,6 +290,7 @@ export const JiraConfigSchema = z.object({
     mode: z.enum(["off", "evaluate", "update"]).default("off"),
     intervalSeconds: z.number().int().positive().default(300),
     comment: z.boolean().default(true),
+    start: z.boolean().default(true),
     model: z.string().min(1).optional(),
   }).prefault({}),
 });

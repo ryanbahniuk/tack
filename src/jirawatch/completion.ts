@@ -100,9 +100,10 @@ export async function runCompletion(config: TackConfig, sessionId: string, ticke
   setJiraCheckResult(sessionId, ticket.key, result, reason, ref, marker);
 }
 
-export function jiraTicketChecks(tickets: Pick<SessionJiraTicketRow, "key" | "status" | "status_category" | "check_result" | "check_reason" | "check_at">[]) {
+export function jiraTicketChecks(tickets: Pick<SessionJiraTicketRow, "key" | "status" | "status_category" | "check_result" | "check_reason" | "check_at" | "start_result" | "start_reason" | "start_at">[]) {
   return tickets.map(t => ({
     key: t.key, status: t.status, statusCategory: t.status_category,
+    start: t.start_result ? { result: t.start_result, reason: t.start_reason, at: t.start_at } : null,
     check: t.check_result ? { result: t.check_result, reason: t.check_reason, at: t.check_at } : null,
   }));
 }

@@ -245,6 +245,9 @@ export interface PrFeedbackRow {
  * but `key` is a cached, best-effort mirror of Jira refreshed via the Atlassian MCP
  * server, so any of it may be null until the first successful refresh. */
 export interface SessionJiraTicketRow {
+  start_result: string | null;
+  start_reason: string | null;
+  start_at: string | null;
   check_name: string | null;
   check_at: string | null;
   check_result: string | null;
@@ -1800,6 +1803,10 @@ export function claimJiraCheck(sessionId: string, now = new Date()): boolean {
 
 export function releaseJiraCheck(sessionId: string, claimedAt: string): void {
   getDb().prepare(`UPDATE sessions SET jira_check_claimed_at = NULL WHERE id = ? AND jira_check_claimed_at = ?`).run(sessionId, claimedAt);
+}
+
+export function setJiraStartResult(sessionId: string, key: string, result: string, reason: string): void {
+  getDb().prepare(`UPDATE session_jira_tickets SET start_result = ?, start_reason = ?, start_at = ? WHERE session_id = ? AND key = ?`).run(result, reason.slice(0, 500), nowIso(), sessionId, key);
 }
 
 export function setJiraCheckResult(sessionId: string, key: string, result: string, reason: string, ref: string | null, marker: string | null): void {

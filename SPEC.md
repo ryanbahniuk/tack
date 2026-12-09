@@ -654,7 +654,7 @@ The runtime CLI owns their OAuth (claude's `/mcp` in the interactive supervisor,
 `codex mcp login <name>`) and token cache; Tack never runs an OAuth flow.
 `headers` is for static, non-secret headers only.
 
-`jira` (optional) turns on **session ticket tracking**. In update mode the Jira watcher may transition a ticket to Done and add one comment. The supervisor links the keys a session
+`jira` (optional) turns on **session ticket tracking**. In update mode the Jira watcher may start and assign an unassigned ticket, or transition it to Done and add one comment. The supervisor links the keys a session
 works on (`link_jira_ticket`, local state in `session_jira_tickets`), and Tack
 refreshes their title/status by acting as an MCP *client* of the
 `supervisorMcpServers` entry named by `mcpServer` — spawned with the same inherited
@@ -804,7 +804,7 @@ Projects marked `frontend: true` must specify `boot.url` or a URL on their refer
   (text) filter it, `g` jumps to the session (turning `z` on for an archived one) and
   `P` polls the filtered entries' sessions. Done is green, so it reads apart from
   merged-PR magenta.
-  The Jira watcher may transition a ticket to Done and add one comment in update mode.
+  The Jira watcher may start and assign an unassigned ticket, or transition it to Done and add one comment in update mode.
 - **Lifecycle** — nested under `tack session`: `stop` (SIGTERM the session +
   agents + PR watcher), `archive`/`unarchive`, `delete` (kill pids, purge worktrees
   + artifacts, cascade DB rows). With a config (every caller passes one when it
@@ -1462,9 +1462,11 @@ Each open session with linked tickets can run a detached Jira watcher (`tack __w
 
 Each pass claims the session atomically, refreshes ticket status, then runs registered checks. Manual `tack session jira-check <id>` uses the same claim, so it cannot overlap the watcher. A claim older than 15 minutes can be taken over. `--force` ignores the settled-PR gate and marker latch, while `--dry-run` suppresses Jira writes; manual checks also work with mode off. The dashboard's `t` → `c` ("Check tickets now") first refreshes Jira statuses for every listed session, then runs a pass in-process with `recheck` (reusing that refresh instead of fetching the session again), which ignores the marker latch but keeps the settled-PR gate, and reports each ticket's `KEY: result — reason` (or that PRs aren't settled, or a check is already running) in the notice line.
 
+The start check runs first in update mode when `watch.start` is enabled (the default), except on dry runs. For each non-Done ticket it moves a To Do ticket to an available In Progress category and assigns the authenticated user only if unassigned. It records a result and reason per session and ticket; errors retry and other results latch.
+
 The completion check runs when at least one PR has merged and none is open or draft. Closed unmerged PRs remain evidence. The latest merge timestamp is the evidence marker: each non-Done ticket is evaluated once at that marker and a later merge makes it due again. The model receives bounded ticket, contract, PR and diff-stat evidence in a read-only, shell-less run, with no Jira tools. A ticket's work can span several sessions, so the prompt also carries a separately capped section of PRs (session id, title, state, merge time, url, body) and latest shared contracts from every other session, archived included, that links the same key. Merged work from any listed session counts. Only a high-confidence positive verdict can qualify. Unmet requirements, any listed PR still open or draft (in any session), or unfinished subtasks mean not done; malformed output is an error. The settled gate, marker and watcher exit stay scoped to the current session's PRs. The supervisor's `check_prs` reports each linked ticket's status and latest verdict as `jiraTickets`. Full output lives in an artifact; the database stores its reference and a short reason.
 
-The watcher exits when the session is gone or closed, watch is off, no tickets remain, every ticket is Done, or no PR is open or draft and each non-Done ticket already has a result at the current marker. In update mode only, deterministic code selects a Done-category transition, preferring one named Done, and optionally posts one comment with the reason, merged PR links from this and the other linked sessions, and the session id. No available transition is recorded as `no_transition`. Jira writes are limited to that transition and comment.
+The watcher exits when the session is gone or closed, watch is off, no tickets remain, every ticket is Done, or no start check is due, no PR is open or draft, and each non-Done ticket already has a result at the current marker. In update mode only, deterministic code selects a Done-category transition, preferring one named Done, and optionally posts one comment with the reason, merged PR links from this and the other linked sessions, and the session id. No available transition is recorded as `no_transition`. Jira writes are limited to the start transition and assignment, and the Done transition and comment.
 
 ### Release-gated PR dependencies
 

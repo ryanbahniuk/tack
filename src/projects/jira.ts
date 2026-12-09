@@ -5,7 +5,7 @@ import { listSessionJiraTickets, upsertSessionJiraTicket, type SessionJiraTicket
 
 /**
  * Session Jira tracking and watcher operations. Jira writes are limited to the
- * watcher in update mode: transition a ticket to Done and add one comment.
+ * watcher in update mode: start and assign a ticket, or transition it to Done and add one comment.
  *
  * Tack reads Jira as an MCP *client* of the Atlassian server already configured in
  * `supervisorMcpServers` (named by `config.jira.mcpServer`), not via the REST API.
@@ -64,6 +64,7 @@ interface JiraConn {
   tools: Map<string, Set<string>>;
   /** Resolved lazily on first use and cached for the connection's lifetime. */
   cloudId: string | null;
+  accountId: string | null;
 }
 
 let conn: JiraConn | null = null;
@@ -115,7 +116,7 @@ async function getConn(config: TackConfig): Promise<JiraConn> {
         listed.tools.map((t) => [t.name, new Set(Object.keys(t.inputSchema?.properties ?? {}))]),
       );
       if (gen !== generation) throw new Error("jira client closed while connecting");
-      const c: JiraConn = { serverName: server.name, client, tools, cloudId: null };
+      const c: JiraConn = { serverName: server.name, client, tools, cloudId: null, accountId: null };
       // If the server dies later, drop the cache so the next tick reconnects.
       client.onclose = () => {
         if (conn === c) conn = null;
@@ -385,6 +386,58 @@ export function selectDoneTransition(data: unknown): { id: string; name: string 
   if (!chosen) return null;
   const target = asObj(chosen.to);
   return { id: chosen.id as string, name: typeof target?.name === "string" ? target.name : "Done" };
+}
+
+export function selectInProgressTransition(data: unknown): { id: string; name: string } | null {
+  const obj = asObj(data);
+  const entries = Array.isArray(data) ? data : Array.isArray(obj?.transitions) ? obj.transitions : [];
+  const choices = entries.map(asObj).filter((t): t is Record<string, unknown> =>
+    typeof t?.id === "string" && asObj(asObj(t.to)?.statusCategory)?.key === "indeterminate");
+  const chosen = choices.find(t => {
+    const name = asObj(t.to)?.name;
+    return typeof name === "string" && name.toLowerCase() === "in progress";
+  }) ?? choices[0];
+  if (!chosen) return null;
+  const name = asObj(chosen.to)?.name;
+  return { id: chosen.id as string, name: typeof name === "string" ? name : "In Progress" };
+}
+
+export async function fetchJiraCurrentAccountId(config: TackConfig): Promise<string> {
+  const c = await getConn(config);
+  if (c.accountId) return c.accountId;
+  const user = asObj(await callJson(c, "atlassianUserInfo", {}));
+  const id = user?.account_id ?? user?.accountId;
+  if (typeof id !== "string" || !id) throw new Error("atlassianUserInfo returned no account ID");
+  return c.accountId = id;
+}
+
+export async function startJiraIssue(config: TackConfig, key: string): Promise<{ transitioned: string | null; noTransition: boolean; assignment: "assigned" | "already_self" | "other"; status: string | null; statusCategory: string | null }> {
+  const c = await getConn(config), cloudId = await resolveCloudId(config, c);
+  const issue = asObj(await callJson(c, "getJiraIssue", { cloudId, issueIdOrKey: key, fields: ["summary", "status", "assignee"] }));
+  const fields = asObj(issue?.fields);
+  if (!fields) throw new Error(`Jira issue ${key} has no fields`);
+  const statusObj = asObj(fields.status);
+  let status = typeof statusObj?.name === "string" ? statusObj.name : null;
+  let statusCategory = typeof asObj(statusObj?.statusCategory)?.key === "string" ? asObj(statusObj?.statusCategory)!.key as string : null;
+  let transitioned: string | null = null, noTransition = false;
+  if (statusCategory === "new") {
+    const transition = selectInProgressTransition(await callJson(c, "getTransitionsForJiraIssue", { cloudId, issueIdOrKey: key }));
+    if (transition) {
+      await callJson(c, "transitionJiraIssue", { cloudId, issueIdOrKey: key, transition: { id: transition.id } });
+      transitioned = status = transition.name;
+      statusCategory = "indeterminate";
+    } else noTransition = true;
+  }
+  const accountId = await fetchJiraCurrentAccountId(config);
+  let assignment: "assigned" | "already_self" | "other";
+  if (fields.assignee === null) {
+    await callJson(c, "editJiraIssue", { cloudId, issueIdOrKey: key, fields: { assignee: { accountId } } });
+    assignment = "assigned";
+  } else {
+    const assignee = asObj(fields.assignee);
+    assignment = (assignee?.accountId ?? assignee?.account_id) === accountId ? "already_self" : "other";
+  }
+  return { transitioned, noTransition, assignment, status, statusCategory };
 }
 
 export async function transitionJiraIssueToDone(config: TackConfig, key: string): Promise<{ kind: "updated"; status: string } | { kind: "no_transition" }> {
