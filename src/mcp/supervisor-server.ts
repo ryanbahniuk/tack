@@ -1136,7 +1136,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       description:
         "Link a JIRA ticket this session is working on (e.g. one named in the problem, or one you found via " +
         "the Atlassian MCP) so the human sees it beside the session's agents and PRs, with its live status. " +
-        "The Jira watcher may transition tickets to Done and comment when update mode is enabled. " +
+        "In update mode the Jira watcher may move linked tickets to In Progress, assign unassigned tickets to the authenticated user, or transition tickets to Done and comment. " +
         "Idempotent: re-linking updates the existing entry.",
       inputSchema: {
         key: z.string().describe("Ticket key, e.g. ABC-123"),

@@ -497,7 +497,7 @@ export default ({
 | `autoLinkPrs` | `true` | Adopt GitHub PR URLs from your messages into the session automatically; `false` leaves it to the supervisor's `link_pr`. |
 | `autoLinkDocuments` | `true` | Link Confluence and Google document URLs from your messages to the session as [documents](#documents) (references only); `false` leaves it to the supervisor's `link_document`. |
 | `draftPrs` | `true` | Force new PRs to draft; `false` honours `open_pr`'s `draft` argument. |
-| `jira` | unset | `{ mcpServer, siteUrl, cloudId?, watch? }`: ticket tracking and optional completion checks. |
+| `jira` | unset | `{ mcpServer, siteUrl, cloudId?, watch? }`: ticket tracking and optional checks; `watch.start` defaults to true. |
 
 ### Projects
 
@@ -902,7 +902,7 @@ The Confluence and Google Docs publishers require the claude runtime and the mat
 
 **Privacy:** publishing sends session information from the digest, including the contract, PR bodies and agent output excerpts, to the chosen destination: claude.ai as a private artifact, or your organization's internal Atlassian or Google Workspace tenant. Nothing is published unless you explicitly run `tack session readme` or confirm a dashboard refresh / publish. Use `--link <url>` or `--unlink` to manage an existing page, or ask the supervisor to use `link_readme` / `unlink_readme`. Regenerating a linked README republishes into and overwrites that URL; `--no-publish` keeps the link while saving the new page locally. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
 
-Jira completion checks are off by default. Set `jira.watch.mode` to `evaluate` to record verdicts locally, or `update` to let the Jira watcher transition met tickets to a Done-category status and add one comment. The check treats merged PRs from every session linked to the same ticket (archived ones too) as evidence, so a ticket split across sessions can pass. Run `tack session jira-check <id> [--dry-run] [--force]` for an inline check, or press `t` → `c` ("Check tickets now") in the dashboard to refresh statuses for the listed sessions and then re-check even a ticket already judged at the latest merge; both still require this session's PRs to be merged or closed (`--force` skips that).
+Jira checks are off by default. In update mode, `jira.watch.start` (default true) moves linked To Do tickets to In Progress when possible and assigns unassigned tickets to the authenticated user. Set `jira.watch.mode` to `evaluate` to record verdicts locally, or `update` to let the Jira watcher transition met tickets to a Done-category status and add one comment. The check treats merged PRs from every session linked to the same ticket (archived ones too) as evidence, so a ticket split across sessions can pass. Run `tack session jira-check <id> [--dry-run] [--force]` for an inline check, or press `t` → `c` ("Check tickets now") in the dashboard to refresh statuses for the listed sessions and then re-check even a ticket already judged at the latest merge; both still require this session's PRs to be merged or closed (`--force` skips that).
 
 
 ## Supervisor connectors

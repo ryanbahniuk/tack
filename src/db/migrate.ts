@@ -505,6 +505,11 @@ const migrations: Migration[] = [
   { version: 36, name: "session_archived_at", sql: ``, addColumns: [
     { table: "sessions", column: "archived_at", type: "TEXT" },
   ], postSql: `UPDATE sessions SET archived_at = updated_at WHERE status = 'archived' AND archived_at IS NULL;` },
+  { version: 37, name: "jira_ticket_start", sql: ``, addColumns: [
+    { table: "session_jira_tickets", column: "start_result", type: "TEXT" },
+    { table: "session_jira_tickets", column: "start_reason", type: "TEXT" },
+    { table: "session_jira_tickets", column: "start_at", type: "TEXT" },
+  ] },
 ];
 
 /** Applies any pending migrations in a single transaction. */

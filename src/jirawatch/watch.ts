@@ -8,6 +8,7 @@ import { isAlive, selfInvocation } from "../process/self";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
 import { LOGS_DIR } from "../paths";
 import { createWakeableSleep } from "../prwatch/watch";
+import { startDue, runStart } from "./start";
 import { completionDue, completionMarker, runCompletion, sessionPrsSettled } from "./completion";
 
 export function spawnJiraWatcher(sessionId: string, config: TackConfig): number | null {
@@ -33,16 +34,19 @@ export function triggerJiraWatch(sessionId: string, config: TackConfig): void {
   spawnJiraWatcher(sessionId, config);
 }
 
-export async function jiraWatchPass(sessionId: string, config: TackConfig, options: { force?: boolean; recheck?: boolean; dryRun?: boolean; runner?: NonNullable<Parameters<typeof runCompletion>[3]>["runner"]; deps?: NonNullable<Parameters<typeof runCompletion>[3]>["deps"]; refresh?: typeof refreshSessionJiraTickets; signal?: AbortSignal } = {}): Promise<boolean> {
+export async function jiraWatchPass(sessionId: string, config: TackConfig, options: { force?: boolean; recheck?: boolean; dryRun?: boolean; runner?: NonNullable<Parameters<typeof runCompletion>[3]>["runner"]; deps?: NonNullable<Parameters<typeof runCompletion>[3]>["deps"]; startDeps?: NonNullable<Parameters<typeof runStart>[3]>["deps"]; refresh?: typeof refreshSessionJiraTickets; signal?: AbortSignal } = {}): Promise<boolean> {
   if (!claimJiraCheck(sessionId)) return false;
   const claimedAt = getSession(sessionId)!.jira_check_claimed_at!;
   try {
     await (options.refresh ?? refreshSessionJiraTickets)(config, [sessionId]);
     const prs = listSessionPrs(sessionId);
-    const checks = [{ name: "completion", due: completionDue, run: runCompletion }];
+    const checks = [
+      { due: (ticket: SessionJiraTicketRow) => startDue(ticket, prs, { ...options, config }), run: (ticket: SessionJiraTicketRow) => runStart(config, sessionId, ticket, { deps: options.startDeps, signal: options.signal }) },
+      { due: (ticket: SessionJiraTicketRow) => completionDue(ticket, prs, options), run: (ticket: SessionJiraTicketRow) => runCompletion(config, sessionId, ticket, options) },
+    ];
     for (const ticket of listSessionJiraTickets(sessionId)) {
       if (options.signal?.aborted) break;
-      for (const check of checks) if (check.due(ticket, prs, options)) await check.run(config, sessionId, ticket, options);
+      for (const check of checks) if (check.due(ticket)) await check.run(ticket);
     }
     return true;
   } finally { releaseJiraCheck(sessionId, claimedAt); }
@@ -63,6 +67,7 @@ export function describeJiraCheckOutcome(outcome: JiraCheckOutcome): string {
 export function jiraWatchFinished(sessionId: string, config: TackConfig): boolean {
   const session = getSession(sessionId), tickets = listSessionJiraTickets(sessionId), prs = listSessionPrs(sessionId);
   if (!session || !isSessionOpen(session) || !config.jira || config.jira.watch.mode === "off" || !tickets.length || tickets.every(t => t.status_category === "done")) return true;
+  if (tickets.some(t => startDue(t, prs, { config }))) return false;
   const marker = completionMarker(prs);
   return prs.every(p => p.state === "merged" || p.state === "closed") && tickets.filter(t => t.status_category !== "done").every(t => t.check_result && t.check_marker === marker);
 }

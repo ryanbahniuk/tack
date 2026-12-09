@@ -53,7 +53,7 @@ import { createSession, deleteSession, listSessionJiraTickets, migrate, setSessi
 import { jiraWatchFinished, jiraWatchPass } from "../src/jirawatch/watch";
 import type { TackConfig } from "../src/config/schema";
 
-const watchConfig = (mode: "off" | "evaluate" | "update", comment = true) => ({ jira: { siteUrl: "https://jira.example", mcpServer: "fake", watch: { mode, comment, intervalSeconds: 300 } } } as TackConfig);
+const watchConfig = (mode: "off" | "evaluate" | "update", comment = true) => ({ jira: { siteUrl: "https://jira.example", mcpServer: "fake", watch: { mode, comment, start: false, intervalSeconds: 300 } } } as TackConfig);
 const verdict = (confidence = "high") => `\`\`\`json\n${JSON.stringify({ key: "ABC-1", done: true, confidence, reason: "Requirements met", unmet: [] })}\n\`\`\``;
 const refresh = async () => ({ tickets: [], skipped: [], unavailable: false });
 
@@ -155,7 +155,8 @@ test("migration adds Jira watch fields to an in-memory database", () => {
     expect(columns("sessions")).toContain("jira_watch_code_version");
     expect(columns("session_jira_tickets")).toContain("check_marker");
     expect(columns("session_jira_tickets")).toContain("check_ref");
-    expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 36 });
+    for (const column of ["start_result", "start_reason", "start_at"]) expect(columns("session_jira_tickets")).toContain(column);
+    expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 37 });
   } finally { db.close(); }
 });
 
@@ -324,6 +325,59 @@ test("check_prs ticket entries carry status and the latest check verdict", async
     const [checked, unchecked] = jiraTicketChecks(listSessionJiraTickets(id));
     expect(checked).toMatchObject({ key: "ABC-1", status: "In Progress", statusCategory: "indeterminate", check: { result: "not_done", reason: "AC2 missing" } });
     expect(typeof checked!.check!.at).toBe("string");
-    expect(unchecked).toEqual({ key: "ABC-2", status: "To Do", statusCategory: "new", check: null });
+    expect(unchecked).toEqual({ key: "ABC-2", status: "To Do", statusCategory: "new", start: null, check: null });
+  });
+});
+
+import { selectInProgressTransition } from "../src/projects/jira";
+
+test("start transition prefers the In Progress target and falls back to any in-progress category", () => {
+  const item = (id: string, name: string, category: string) => ({ id, to: { name, statusCategory: { key: category } } });
+  const other = item("1", "Doing", "indeterminate"), preferred = item("2", "in progress", "indeterminate");
+  expect(selectInProgressTransition({ transitions: [other, preferred] })?.id).toBe("2");
+  expect(selectInProgressTransition([other])?.id).toBe("1");
+  expect(selectInProgressTransition([item("3", "Open", "new")])).toBeNull();
+});
+
+test.each([
+  ["off", false, true, 0], ["evaluate", false, true, 0], ["update", true, true, 0],
+  ["update", false, false, 0], ["update", false, true, 1],
+] as const)("start gate %s dry=%s enabled=%s", async (mode, dryRun, enabled, expected) => {
+  await checkFixture(async id => {
+    upsertSessionJiraTicket({ sessionId: id, key: "ABC-1", statusCategory: "new" });
+    const config = watchConfig(mode); config.jira!.watch.start = enabled;
+    let calls = 0;
+    await jiraWatchPass(id, config, { dryRun, refresh, startDeps: { start: async () => { calls++; return { transitioned: "In Progress", noTransition: false, assignment: "assigned", status: "In Progress", statusCategory: "indeterminate" }; } } });
+    expect(calls).toBe(expected);
+    if (expected) expect(listSessionJiraTickets(id)[0]).toMatchObject({ start_result: "updated", status: "In Progress", status_category: "indeterminate" });
+  });
+});
+
+test.each([
+  ["already_self", false, "no_change", "already assigned to you"],
+  ["other", false, "no_change", "assigned to someone else"],
+  ["other", true, "no_transition", "No In Progress transition"],
+] as const)("start records %s and missing transition=%s", async (assignment, noTransition, result, reason) => {
+  await checkFixture(async id => {
+    upsertSessionJiraTicket({ sessionId: id, key: "ABC-1", statusCategory: "new" });
+    const config = watchConfig("update"); config.jira!.watch.start = true;
+    await jiraWatchPass(id, config, { refresh, startDeps: { start: async () => ({ transitioned: null, noTransition, assignment, status: "In Progress", statusCategory: "indeterminate" }) } });
+    const ticket = listSessionJiraTickets(id)[0]!;
+    expect(ticket.start_result).toBe(result); expect(ticket.start_reason).toContain(reason);
+  });
+});
+
+test("start errors retry, success latches, and start runs before completion", async () => {
+  await checkFixture(async id => {
+    addTicketAndPr(id);
+    const config = watchConfig("update"); config.jira!.watch.start = true;
+    const order: string[] = []; let calls = 0;
+    const fake = fakeJira();
+    const options = { refresh, startDeps: { start: async () => { order.push("start"); if (++calls === 1) throw new Error("failed"); return { transitioned: null, noTransition: false, assignment: "already_self" as const, status: "In Progress", statusCategory: "indeterminate" }; } }, deps: { ...fake.deps, fetch: async () => { order.push("completion"); return fake.deps.fetch(); } }, runner: async () => verdict("medium") };
+    await jiraWatchPass(id, config, options);
+    expect(order).toEqual(["start", "completion"]); expect(listSessionJiraTickets(id)[0]!.start_result).toBe("error");
+    expect(jiraWatchFinished(id, config)).toBe(false);
+    await jiraWatchPass(id, config, options); await jiraWatchPass(id, config, options);
+    expect(calls).toBe(2); expect(listSessionJiraTickets(id)[0]!.start_result).toBe("no_change");
   });
 });
