@@ -1,11 +1,17 @@
 import { readArtifact } from "../artifacts/store";
 import { readScreenshotPublish } from "../screenshot/attach";
 import { isAlive } from "../process/self";
+import { tmuxHasSession, tmuxSessionName } from "../session/tmux";
 import type { AgentRow, SessionRow } from "../db";
 
-/** A session is live while its supervisor process is running. */
-export function sessionLive(s: SessionRow): boolean {
-  return isAlive(s.pid);
+/** A session is live while its supervisor runs: the launching pid, or the tmux session
+ * that keeps the TUI alive after that client detaches or the session is parked. Callers
+ * looping over many sessions pass one `tmuxListSessions()` result. */
+export function sessionLive(s: SessionRow, tmuxSessions?: ReadonlySet<string>): boolean {
+  if (isAlive(s.pid)) return true;
+  if (s.status === "archived") return false;
+  const name = tmuxSessionName(s.id);
+  return tmuxSessions ? tmuxSessions.has(name) : tmuxHasSession(name);
 }
 
 /**
@@ -13,8 +19,8 @@ export function sessionLive(s: SessionRow): boolean {
  * guards against a crashed supervisor leaving it set, and a pending plan prompt or
  * open question needs input rather than counting as working.
  */
-export function sessionWorking(s: SessionRow): boolean {
-  return sessionLive(s) && !!s.supervisor_turn_started_at && !s.awaiting_input_at;
+export function sessionWorking(s: SessionRow, tmuxSessions?: ReadonlySet<string>): boolean {
+  return sessionLive(s, tmuxSessions) && !!s.supervisor_turn_started_at && !s.awaiting_input_at;
 }
 
 /** An agent is live while it's marked running and its runner process is alive. */
@@ -28,8 +34,8 @@ export function sessionAgentsRunning(agents: AgentRow[]): boolean {
 }
 
 /** A session is active while its supervisor or any agent is live. */
-export function sessionActive(s: SessionRow, agents: AgentRow[]): boolean {
-  return sessionLive(s) || sessionAgentsRunning(agents);
+export function sessionActive(s: SessionRow, agents: AgentRow[], tmuxSessions?: ReadonlySet<string>): boolean {
+  return sessionLive(s, tmuxSessions) || sessionAgentsRunning(agents);
 }
 
 export function sessionNeedsInput(s: SessionRow): boolean {
