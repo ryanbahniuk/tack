@@ -502,6 +502,9 @@ const migrations: Migration[] = [
     CREATE INDEX IF NOT EXISTS connector_runs_session ON connector_runs(session_id);
   `, addColumns: [{ table: "sessions", column: "plan_ref", type: "TEXT" }] },
   { version: 35, name: "boot_worker_pids", sql: ``, addColumns: [{ table: "boot_links", column: "worker_pids", type: "TEXT" }] },
+  { version: 36, name: "session_archived_at", sql: ``, addColumns: [
+    { table: "sessions", column: "archived_at", type: "TEXT" },
+  ], postSql: `UPDATE sessions SET archived_at = updated_at WHERE status = 'archived' AND archived_at IS NULL;` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

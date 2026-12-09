@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "../src/cli/dashboard";
-import { createAgent, createSession, deleteSession, getSession, setAgentStatus, setSessionStatus, upsertSessionPr } from "../src/db";
+import { createAgent, createSession, getDb, deleteSession, getSession, setAgentStatus, setSessionStatus, upsertSessionPr } from "../src/db";
 import * as repositories from "../src/db/repositories";
 import * as tmux from "../src/session/tmux";
 import type { TackConfig } from "../src/config/schema";
@@ -14,7 +14,12 @@ test("many archived sessions keep the window, indicators and background polls bo
   const jira = await import("../src/projects/jira");
   const active = createSession({ title: "active one" });
   const archived = Array.from({ length: 200 }, (_, i) => createSession({ title: `archived ${i}` }));
-  for (const s of archived) setSessionStatus(s.id, "archived");
+  const stamp = (id: string, offset: number) =>
+    getDb().prepare(`UPDATE sessions SET archived_at = ? WHERE id = ?`).run(new Date(Date.UTC(2026, 0, 1) - offset * 1000).toISOString(), id);
+  archived.forEach((s, i) => {
+    setSessionStatus(s.id, "archived");
+    stamp(s.id, i);
+  });
   // The fifth archived session has expanded detail when selected.
   const detailed = archived[4]!;
   for (let i = 0; i < 3; i++) setAgentStatus(createAgent({ sessionId: detailed.id, projectName: "p" }).id, "stopped");
@@ -97,6 +102,47 @@ test("many archived sessions keep the window, indicators and background polls bo
   } finally {
     app.unmount();
     for (const s of spies) s.mockRestore();
+    tmuxList.mockRestore();
+    for (const id of ids) deleteSession(id);
+  }
+}, 30_000);
+
+test("z lists archived sessions after active ones, most recently archived first, ignoring needs-input and unread", async () => {
+  const active = createSession({ title: "active one" });
+  const [first, second, third] = [1, 2, 3].map((n) => createSession({ title: `archived ${n}` }));
+  for (const s of [first!, second!, third!]) setSessionStatus(s.id, "archived");
+  const stamp = (id: string, day: number) =>
+    getDb().prepare(`UPDATE sessions SET archived_at = ? WHERE id = ?`).run(`2026-01-0${day}T00:00:00.000Z`, id);
+  stamp(first!.id, 3);
+  stamp(second!.id, 1);
+  stamp(third!.id, 2);
+  getDb().prepare(`UPDATE sessions SET awaiting_input_at = ?, awaiting_reason = 'plan' WHERE id = ?`).run(new Date().toISOString(), second!.id);
+  const ids = [active.id, first!.id, second!.id, third!.id];
+  const real = repositories.listSessions;
+  const list = spyOn(repositories, "listSessions").mockImplementation((all) => real(all).filter((s) => ids.includes(s.id)));
+  const tmuxList = spyOn(tmux, "tmuxListSessions").mockReturnValue(new Set());
+  const config = { projects: [], personas: [], prWatch: { intervalSeconds: 1, enabled: false } } as unknown as TackConfig;
+  const output = new PassThrough();
+  Object.assign(output, { columns: 120, rows: 20, isTTY: false });
+  const input = new PassThrough();
+  Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  let frame = "";
+  output.on("data", (chunk) => { frame = stripVTControlCharacters(chunk.toString()); });
+  const app = render(<Dashboard config={config} onLaunch={() => {}} />, {
+    stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  try {
+    await app.waitUntilRenderFlush();
+    frame = "";
+    input.write("z");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await app.waitUntilRenderFlush();
+    const order = frame.split("\n").flatMap((line) => ids.filter((id) => line.includes(id)));
+    expect(order).toEqual([active.id, first!.id, third!.id, second!.id]);
+  } finally {
+    app.unmount();
+    list.mockRestore();
     tmuxList.mockRestore();
     for (const id of ids) deleteSession(id);
   }
