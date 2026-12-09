@@ -12,7 +12,7 @@ import { connectorCostBySession, agentCostBySession, countOpenPrFeedbackByPr, ge
 import { sessionLive, sessionWorking, sessionNeedsInput, sessionUnread } from '../cli/liveness';
 import { agentArtifactPath, readArtifact } from '../artifacts/store';
 import { claudeReportTranscriptPath, extractReportTranscript, readReportFile, reportExcerpt } from '../session/bug-report';
-import { tmuxCapturePane } from '../session/tmux';
+import { tmuxCapturePane, tmuxListSessions } from '../session/tmux';
 import { readPastSession, searchPastSessions, sessionSummaryText } from '../session/summary';
 import { LOGS_DIR } from '../paths';
 import { archiveSession, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from '../session/lifecycle';
@@ -33,10 +33,11 @@ const tail = z.number().int().min(100).max(50000).optional();
 function views(includeArchived = false) {
   const sessions = listSessions(includeArchived), ids = sessions.map(s => s.id);
   const agents = listAgentsBySession(ids), prs = listSessionPrsBySession(ids), tickets = listSessionJiraTicketsBySession(ids), amendments = listPendingAmendmentsBySession(ids), costs = agentCostBySession(ids), connectorCosts = connectorCostBySession(ids), feedback = countOpenPrFeedbackByPr(ids);
+  const tmux = sessions.some(s => s.status !== 'archived') ? tmuxListSessions() : new Set<string>();
   return sessions.map(s => {
     const aa = agents.get(s.id) ?? [], pp = prs.get(s.id) ?? [];
     const counts = (values: string[]) => values.reduce<Record<string, number>>((a, v) => { a[v] = (a[v] ?? 0) + 1; return a; }, {});
-    const base = { id: s.id, title: s.title, status: s.status, created_at: s.created_at, updated_at: s.updated_at, live: sessionLive(s), working: sessionWorking(s), needsInput: sessionNeedsInput(s), unread: sessionUnread(s, aa), awaiting_reason: s.awaiting_reason, cost: (s.cost ?? 0) + (costs.get(s.id) ?? 0) + (connectorCosts.get(s.id) ?? 0), agentCounts: counts(aa.map(a => a.status)), prCounts: counts(pp.map(p => p.state ?? 'unknown')), jiraKeys: (tickets.get(s.id) ?? []).map(t => t.key) };
+    const base = { id: s.id, title: s.title, status: s.status, created_at: s.created_at, updated_at: s.updated_at, live: sessionLive(s, tmux), working: sessionWorking(s, tmux), needsInput: sessionNeedsInput(s), unread: sessionUnread(s, aa), awaiting_reason: s.awaiting_reason, cost: (s.cost ?? 0) + (costs.get(s.id) ?? 0) + (connectorCosts.get(s.id) ?? 0), agentCounts: counts(aa.map(a => a.status)), prCounts: counts(pp.map(p => p.state ?? 'unknown')), jiraKeys: (tickets.get(s.id) ?? []).map(t => t.key) };
     return { session: s, base, agents: aa, prs: pp.map(p => ({ ...p, watch: { openFeedback: feedback.get(p.id) ?? 0, fixing: aa.some(a => a.kind === 'pr_fix' && a.session_pr_id === p.id && (a.status === 'pending' || a.status === 'running' || (a.status === 'done' && !a.post_fixed_at))), dependency: listPrDependencies(s.id).find(d => d.downstream_pr_id === p.id && ['waiting_merge', 'waiting_release', 'bump_queued'].includes(d.status))?.package } })), tickets: tickets.get(s.id) ?? [], amendments: amendments.get(s.id) ?? [] };
   });
 }

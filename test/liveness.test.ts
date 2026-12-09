@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { agentDisplayStatus, sessionActive, sessionAgentsRunning, sessionNeedsInput, sessionUnread, sessionWorking } from "../src/cli/liveness";
+import { agentDisplayStatus, sessionActive, sessionAgentsRunning, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking } from "../src/cli/liveness";
+import { tmuxSessionName } from "../src/session/tmux";
 import type { AgentRow, SessionRow } from "../src/db";
 
+const none = new Set<string>();
 const before = "2026-11-14T10:00:00.000Z";
 const seen = "2026-11-14T11:00:00.000Z";
 const after = "2026-11-14T12:00:00.000Z";
 
 const session = {
+  id: "ses_test",
   awaiting_input_at: null,
   last_seen_at: seen,
 } as unknown as SessionRow;
@@ -24,9 +27,9 @@ describe("session activity", () => {
   });
 
   test("a live supervisor or agent makes a session active", () => {
-    expect(sessionActive({ ...session, pid: process.pid }, [])).toBe(true);
-    expect(sessionActive({ ...session, pid: null }, [agent("running", null, process.pid)])).toBe(true);
-    expect(sessionActive({ ...session, pid: null }, [])).toBe(false);
+    expect(sessionActive({ ...session, pid: process.pid }, [], none)).toBe(true);
+    expect(sessionActive({ ...session, pid: null }, [agent("running", null, process.pid)], none)).toBe(true);
+    expect(sessionActive({ ...session, pid: null }, [], none)).toBe(false);
   });
 });
 
@@ -47,8 +50,39 @@ describe("sessionWorking", () => {
 
   test("a missing or dead supervisor cannot leave a stale working signal", () => {
     for (const pid of [null, 2147483646]) {
-      expect(sessionWorking({ ...working, pid })).toBe(false);
+      expect(sessionWorking({ ...working, pid }, none)).toBe(false);
     }
+  });
+});
+
+describe("supervisor running in tmux after its launcher exited", () => {
+  const dead = { ...session, pid: 2147483646, supervisor_turn_started_at: after };
+  const tmux = new Set([tmuxSessionName("ses_test")]);
+
+  test("a dead pid with a tmux session is live and active", () => {
+    expect(sessionLive(dead, tmux)).toBe(true);
+    expect(sessionActive(dead, [], tmux)).toBe(true);
+  });
+
+  test("a dead pid with a tmux session mid-turn is working", () => {
+    expect(sessionWorking(dead, tmux)).toBe(true);
+  });
+
+  test("a dead pid with a tmux session awaiting input is not working", () => {
+    expect(sessionWorking({ ...dead, awaiting_input_at: after }, tmux)).toBe(false);
+  });
+
+  test("a dead pid with no tmux session is neither live nor working", () => {
+    expect(sessionLive(dead, none)).toBe(false);
+    expect(sessionWorking(dead, none)).toBe(false);
+  });
+
+  test("a live pid with no tmux session is still live", () => {
+    expect(sessionLive({ ...dead, pid: process.pid }, none)).toBe(true);
+  });
+
+  test("a tmux session alone does not make an archived session live", () => {
+    expect(sessionLive({ ...dead, status: "archived" } as SessionRow, tmux)).toBe(false);
   });
 });
 
