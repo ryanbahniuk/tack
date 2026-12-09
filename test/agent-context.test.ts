@@ -58,6 +58,27 @@ test("every agent kind sees the default sandbox between coordination and finishi
   } finally { writer.mockRestore(); }
 });
 
+test("configured boot reserves running the app for humans and screenshots for every agent kind", () => {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    for (const kind of ["agent", "pr_fix", "review"] as const) {
+      const parts = { sessionId: "test", agentId: "test", projectName: "test", kind };
+      buildAgentContext({ ...parts, bootConfigured: true });
+      const configured = written;
+      expect(configured.indexOf("## Sandbox")).toBeLessThan(configured.indexOf("## Running the app"));
+      expect(configured.indexOf("## Running the app")).toBeLessThan(configured.indexOf("## Finishing up"));
+      for (const phrase of ["manual testing", "screenshot sessions", "Don't start the app", "dev servers", "app servers", "background workers", "`docker compose up`", "boot commands", "Don't open it in a browser", "Don't stop, restart or call it", "tests, type checks and linters", "final message", "screenshots"]) expect(configured).toContain(phrase);
+      buildAgentContext({ ...parts, bootConfigured: false });
+      const disabled = written;
+      expect(disabled).not.toContain("## Running the app");
+      buildAgentContext(parts);
+      expect(written).toBe(disabled);
+      expect(configured.replace(/\n\n## Running the app[\s\S]*?(?=\n\n## Finishing up)/, "")).toBe(disabled);
+    }
+  } finally { writer.mockRestore(); }
+});
+
 test("Claude lists allowed hosts, writable paths and readable paths (reads plus writes) with subtree coverage", () => {
   let written = "";
   const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });

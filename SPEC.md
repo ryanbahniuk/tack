@@ -685,6 +685,9 @@ contract, or the seed prompt) into `sessions.title`, best-effort and in the back
 
 ### Booting session worktrees
 
+When a project has `boot` configuration, worktree agent context tells agents not to
+boot the app. Booting is for the human's manual testing and screenshot sessions.
+
 `tack session servers boot <session> [project...]` starts configured projects from their
 session worktrees. Multiple worktrees require `--agent project=id` (separate
 choices with commas). Projects without boot configuration are skipped unless
