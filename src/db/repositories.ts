@@ -86,6 +86,8 @@ export interface SessionRow {
   summary_at: string | null;
   /** When the human first submitted a prompt; null = never prompted (see `isDiscardableEmptySession`). */
   first_prompt_at: string | null;
+  /** When the session was last archived; null when not archived (or unknown). */
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -312,7 +314,10 @@ export function isSessionOpen(session: { status: SessionStatus }): boolean {
 
 export function listSessions(includeArchived = false): SessionRow[] {
   const sql = includeArchived
-    ? `SELECT * FROM sessions ORDER BY created_at DESC`
+    ? `SELECT * FROM sessions
+        ORDER BY (status = 'archived'),
+                 CASE WHEN status = 'archived' THEN archived_at END DESC,
+                 created_at DESC`
     : `SELECT * FROM sessions WHERE status != 'archived' ORDER BY created_at DESC`;
   return getDb().prepare(sql).all() as SessionRow[];
 }
@@ -342,9 +347,10 @@ export function setSessionPrFixEnabled(id: string, enabled: boolean): void {
 }
 
 export function setSessionStatus(id: string, status: SessionStatus): void {
+  const now = nowIso();
   getDb()
-    .prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`)
-    .run(status, nowIso(), id);
+    .prepare(`UPDATE sessions SET status = ?, archived_at = ?, updated_at = ? WHERE id = ?`)
+    .run(status, status === "archived" ? now : null, now, id);
 }
 
 /** Records the session README and its publication URL. */

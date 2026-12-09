@@ -46,6 +46,7 @@ test("hold sorts last and dashboard toggles it while refusing archived sessions"
     expect(getSession(active!.id)?.pr_fix_enabled).toBe(1);
     await press("z");
     await press("j");
+    await press("j");
     await press("h");
     expect(getSession(archived!.id)?.status).toBe("archived");
     expect(getSession(archived!.id)?.pr_fix_enabled).toBe(1);
