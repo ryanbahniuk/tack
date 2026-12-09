@@ -50,6 +50,7 @@ import {
 } from "../db";
 import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking } from "./liveness";
 import { refreshAllStaleSessions, staleSessionIds } from "../session/refresh";
+import { tmuxListSessions } from "../session/tmux";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../session/restart";
 import { stopScreenshot } from "../session/screenshot";
 import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
@@ -147,7 +148,8 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
   const connectorRuns = listConnectorRunsBySession(ids);
   const openFeedback = countOpenPrFeedbackByPr(ids);
   const fixRuns = countPrFixRunsBySessionPr(ids);
-  const stale = staleSessionIds(sessions);
+  const tmux = sessions.some((s) => s.status !== "archived") ? tmuxListSessions() : new Set<string>();
+  const stale = staleSessionIds(sessions, undefined, tmux);
   return sessions
     .map((session) => {
       const agents = agentsBy.get(session.id) ?? [];
@@ -166,9 +168,9 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
         // Same sum as `sessionTotalCost`: the supervisor's own cost plus its agents'.
         cost: (session.cost ?? 0) + (agentCost.get(session.id) ?? 0) + (connectorCosts.get(session.id) ?? 0),
         costReported: (session.cost ?? 0) > 0 || agents.some((a) => a.cost_source != null) || (connectorRuns.get(session.id) ?? []).some(r => r.cost_source != null),
-        live: sessionLive(session),
-        active: sessionActive(session, agents) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
-        working: sessionWorking(session) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
+        live: sessionLive(session, tmux),
+        active: sessionActive(session, agents, tmux) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
+        working: sessionWorking(session, tmux) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
         stale: stale.has(session.id),
         needsInput: sessionNeedsInput(session),
         unread: sessionUnread(session, agents),

@@ -40,13 +40,13 @@ export function staleSessionIds(sessions: readonly SessionRow[], deps = {
   config: () => currentConfigVersion(),
   tmuxSessions: tmuxListSessions,
   alive: isAlive,
-}): Set<string> {
+}, tmuxSessions?: ReadonlySet<string>): Set<string> {
   const stale = new Set<string>();
   const candidates = sessions.filter((s) => s.status !== "archived");
   if (!candidates.length) return stale;
   const current = deps.current();
   const config = deps.config();
-  const live = deps.tmuxSessions();
+  const live = tmuxSessions ?? deps.tmuxSessions();
   for (const session of candidates) {
     const probes = { current, config, tmux: live.has(tmuxSessionName(session.id)), alive: deps.alive };
     if (isSessionStale(session, probes).stale) stale.add(session.id);
