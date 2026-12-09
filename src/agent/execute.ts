@@ -139,6 +139,7 @@ export async function* runAgent(
   const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
   const gitPaths = worktreeGitPaths(worktree.path);
   const sandbox = {
+    humanPaths: { readPaths: humanSandbox?.readPaths ?? [], writePaths: humanSandbox?.writePaths ?? [] },
     unsandboxedCommands: humanSandbox?.unsandboxedCommands ?? [],
     allowedDomains: humanSandbox?.allowedDomains ?? [],
     readPaths: pruneDescendants([...(humanSandbox?.readPaths ?? []), ...gitPaths.readPaths]),

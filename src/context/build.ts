@@ -124,17 +124,16 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "## Sandbox",
     "",
     "Shell commands run in an OS sandbox.",
+    ...(parts.sandbox?.unsandboxedCommands?.length ? [
+      `Run dependency installs and resolution (${parts.sandbox.unsandboxedCommands.map((c) => `\`${c}\``).join(", ")}) with the \`tack\` tool \`run_installer\`, passing the plain command.`,
+      "Don't run them through Bash, where network or TLS fails.",
+      "If `run_installer` fails, report the exact command and output.",
+    ] : []),
     ...(parts.runtime === "claude" ? [
-      ...(parts.sandbox?.unsandboxedCommands?.length ? [`These commands run outside the sandbox: ${parts.sandbox.unsandboxedCommands.map((c) => `\`${c}\``).join(", ")}. Use them for dependency installs and resolution.`] : []),
-      ...(parts.sandbox?.unsandboxedCommands?.length ? [
-        "Run a listed installer as one bare command in its own Bash call, from the worktree root (the shell already starts there), e.g. `bundle update chime-schemas --conservative`.",
-        "Don't add `cd`, `&&`, `||`, `;`, pipes, redirects (`>`, `>>`, `<`, `2>&1`), `VAR=value` prefixes, `$(...)`, `&`, subshells, or a wrapper or absolute path. Any of those keeps the whole call sandboxed.",
-        "If the bare form still fails with a sandbox or TLS error, report the exact command and output.",
-      ] : []),
       "Bun (`bun run`, `bun test`, `bunx`) can't start in this sandbox (`CouldntReadCurrentDirectory`) unless that exact command is listed above, because the sandbox blocks reading the worktree's parent directories. Do not retry; report which bun commands you couldn't run.",
       ...(parts.pathUnreadable?.length ? [`These PATH directories are unreadable in the sandbox, so tools in them won't run: ${parts.pathUnreadable.join(", ")}. The human can add them (or a parent such as ~/.nvm) to agentSandbox.readPaths.`] : []),
       "There is no other way out of the sandbox.",
-      ...(reads.length ? ["Read/Grep/Glob only see the worktree; read the outside paths with shell commands such as cat, rg, and ls."] : []),
+      ...(reads.length ? ["Readable paths are working directories, visible to Read/Grep/Glob and nameable in Bash. Read-only paths reject writes; writePaths also allow writes from the edit tools. Read-only roots containing writePaths keep sandbox allowRead only, without becoming working directories or denying writes to those nested writePaths."] : []),
       ...(parts.tlsTrustBlocked?.length ? [
         "These TLS trust paths are blocked by Claude Code rules:",
         ...parts.tlsTrustBlocked.map((b) => `- ${b.envVar}: ${b.path}, rule ${b.pattern} (${b.source})`),

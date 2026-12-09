@@ -1340,8 +1340,18 @@ supervisor never uses them to change an existing one.
   through `RunOptions.sandbox`, which only `runAgent` sets. Claude merges it into
   the same `--settings` blob: `sandbox.network.allowedDomains`,
   `sandbox.filesystem.allowRead` (read paths plus write paths, since the read block
-  covers `$HOME`) and `sandbox.filesystem.allowWrite`. It never uses `--add-dir`,
-  which would make read paths editable. Codex maps `writePaths` to `--add-dir` and
+  covers `$HOME`) and `sandbox.filesystem.allowWrite`. Resolved and pruned human
+  `readPaths` and `writePaths` are also passed as `--add-dir`, making them working
+  directories visible to Read/Grep/Glob and nameable in Bash. Git grants are kept
+  separate from human paths and never become additional working directories.
+  Read-only paths (reads not at or under a write path) get `permissions.deny`
+  rules `Edit(//absolute/path/**)`, which cover Write too, and matching
+  `sandbox.filesystem.denyWrite` paths. Their merging into Bash's write denies
+  is intentional. Write paths get no deny: both Bash via `allowWrite` and the
+  in-process edit tools can write there, an accepted trade-off. All four hard
+  gates remain unchanged. A read-only root containing a write path stays sandbox
+  `allowRead` only (no `--add-dir` or write deny); nested write paths remain working directories.
+  Codex maps `writePaths` to `--add-dir` and
   any domain to `-c sandbox_workspace_write.network_access=true`, which is
   all-or-nothing because Codex can't filter by host. Its workspace-write sandbox
   already reads the full disk, so `readPaths` are a no-op. These flags precede
@@ -1362,6 +1372,19 @@ supervisor never uses them to change an existing one.
   that collapse stops scanning and grants nothing (`tooBroad`), so one broad pattern
   can't overflow the runtime argv (`E2BIG`). Unmatched and too-broad globs are
   dropped and named in the agent context.
+  All worktree agent runtimes expose `run_installer` on the coordination MCP
+  server, except screenshot agents. It lazily loads config and resolves the same
+  effective per-project sandbox as agent execution. The command must match an
+  `unsandboxedCommands` whole-word prefix or full-command glob; shell metacharacters,
+  control characters and executable paths are rejected. It spawns argv without a
+  shell from the agent's DB worktree, inheriting Tack's environment, with one call
+  per agent and a 20-minute process-tree timeout. Results contain exitCode, optional
+  signal, timedOut, durationMs and a combined 30k-character output tail; full output
+  goes to the agent log. Install scripts run with full disk and network access
+  outside the sandbox, preserving the excluded-installer trade-off accepted in
+  #166. No CA files, TLS settings or environment variables are modified. Claude's
+  `sandbox.excludedCommands` remains unchanged, but guidance directs all runtimes
+  to `run_installer` rather than Bash for dependable installer execution.
   Grok writes these into the `tack-agent` profile (`extends = "workspace"`). It
   uses the shared Git write grant and `writePaths` as `read_write`. Its `deny` covers
   credential paths plus Tack's home except the worktree, the context file and the

@@ -90,7 +90,7 @@ describe("agentSandbox config", () => {
   });
 });
 
-const GIT = { allowedDomains: [], readPaths: ["/repo/.git"], writePaths: ["/repo/.git/worktrees/worker", "/repo/.git/objects", "/repo/.git/refs", "/repo/.git/logs"] };
+const GIT = { humanPaths: { readPaths: [], writePaths: [] }, allowedDomains: [], readPaths: ["/repo/.git"], writePaths: ["/repo/.git/worktrees/worker", "/repo/.git/objects", "/repo/.git/refs", "/repo/.git/logs"] };
 
 describe("claude worktree agent sandbox settings", () => {
   const DEFAULT = '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false},"permissions":{"blockReadsOutsideWorkingDirectories":true}}';
@@ -112,9 +112,10 @@ describe("claude worktree agent sandbox settings", () => {
         filesystem: {
           allowRead: ["/h/.rbenv", "/h/.bundle", "/h/.rbenv/versions", "/h/.gem"],
           allowWrite: ["/h/.rbenv/versions", "/h/.gem"],
+          denyWrite: ["/h/.bundle"],
         },
       },
-      permissions: { blockReadsOutsideWorkingDirectories: true },
+      permissions: { blockReadsOutsideWorkingDirectories: true, deny: ["Edit(//h/.bundle/**)"] },
     });
   });
 
@@ -124,11 +125,60 @@ describe("claude worktree agent sandbox settings", () => {
     expect(settings.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
   });
 
-  test("read paths are granted read-only, never as add-dirs or write paths", () => {
-    const sandbox = { allowedDomains: [], readPaths: ["/h/.bundle"], writePaths: [] };
+  test("human read and write paths become add-dirs while worktree Git grants stay out", () => {
+    const sandbox = {
+      ...RUBY, humanPaths: RUBY,
+      readPaths: [...RUBY.readPaths, ...GIT.readPaths],
+      writePaths: [...RUBY.writePaths, ...GIT.writePaths],
+    };
     const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
-    expect(cmd).not.toContain("--add-dir");
-    expect(settingsArg(cmd).sandbox.filesystem).toEqual({ allowRead: ["/h/.bundle"] });
+    expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual(["/h/.bundle", ...RUBY.writePaths]);
+    expect(settingsArg(cmd).sandbox.filesystem.allowRead).toContain(GIT.readPaths[0]);
+    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/.bundle/**)"]);
+    const gitOnly = argv(new ClaudeRuntime(), { ...base, sandbox: GIT });
+    expect(gitOnly).not.toContain("--add-dir");
+    expect(settingsArg(gitOnly).permissions.deny).toBeUndefined();
+    expect(settingsArg(gitOnly).sandbox.filesystem.denyWrite).toBeUndefined();
+  });
+
+  test("a read-only parent stays allowRead-only while nested write paths and independent read paths become add-dirs", () => {
+    const sandbox = { allowedDomains: [], readPaths: ["/h/.rbenv", "/h/.nvm"], writePaths: ["/h/.rbenv/versions"] };
+    const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
+    expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual(["/h/.nvm", "/h/.rbenv/versions"]);
+    const settings = settingsArg(cmd);
+    expect(settings.permissions.deny).toEqual(["Edit(//h/.nvm/**)"]);
+    expect(settings.sandbox.filesystem).toEqual({
+      allowRead: ["/h/.rbenv", "/h/.nvm", "/h/.rbenv/versions"],
+      allowWrite: ["/h/.rbenv/versions"],
+      denyWrite: ["/h/.nvm"],
+    });
+  });
+
+  test("a read covered by a write root remains an add-dir even if it contains another write path", () => {
+    const sandbox = { allowedDomains: [], readPaths: ["/h/cache/", "/h/cache/nested", "/h/caches"], writePaths: ["/h/cache", "/h/cache/nested/gems"] };
+    const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
+    expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual([...sandbox.readPaths, ...sandbox.writePaths]);
+    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/caches/**)"]);
+    expect(settingsArg(cmd).sandbox.filesystem.denyWrite).toEqual(["/h/caches"]);
+  });
+
+  test("read-only paths get absolute Edit denies and sandbox denyWrite without allowWrite", () => {
+    const sandbox = { allowedDomains: [], readPaths: ["/h/.bundle", "/h/Library/Application Support/tool/"], writePaths: [] };
+    const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
+    expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual(sandbox.readPaths);
+    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/.bundle/**)", "Edit(//h/Library/Application Support/tool/**)"]);
+    expect(settingsArg(cmd).sandbox.filesystem).toEqual({ allowRead: sandbox.readPaths, denyWrite: sandbox.readPaths });
+  });
+
+  test("write paths and reads at or below them receive no write deny", () => {
+    const sandbox = { allowedDomains: [], readPaths: ["/h/cache", "/h/cache/gems", "/h/caches"], writePaths: ["/h/cache/", "/h/write-only"] };
+    const settings = settingsArg(argv(new ClaudeRuntime(), { ...base, sandbox }));
+    expect(settings.permissions.deny).toEqual(["Edit(//h/caches/**)"]);
+    expect(settings.sandbox.filesystem.denyWrite).toEqual(["/h/caches"]);
+    expect(settings.sandbox.filesystem.allowWrite).toEqual(sandbox.writePaths);
+    const writableOnly = settingsArg(argv(new ClaudeRuntime(), { ...base, sandbox: { ...sandbox, readPaths: ["/h/cache", "/h/cache/gems"] } }));
+    expect(writableOnly.permissions.deny).toBeUndefined();
+    expect(writableOnly.sandbox.filesystem.denyWrite).toBeUndefined();
   });
 
   test("domains alone add only the network allowlist", () => {
@@ -143,6 +193,7 @@ describe("claude worktree agent sandbox settings", () => {
   test("read-only runs never carry the agent sandbox", () => {
     const cmd = argv(new ClaudeRuntime(), { ...base, readOnly: true, sandbox: RUBY });
     expect(cmd).not.toContain("--settings");
+    expect(cmd).not.toContain("--add-dir");
   });
 });
 
@@ -227,7 +278,8 @@ describe("glob sandbox paths at agent launch", () => {
       allowRead: [`${root}/versions/3.2.2`, `${root}/versions/3.3.0`, ...gems],
       allowWrite: gems,
     });
-    expect(claude.join(" ")).not.toContain("*");
+    expect(claude.filter((_, i) => claude[i - 1] === "--add-dir")).toEqual(gems);
+    expect(settingsArg(claude).permissions.deny).toBeUndefined();
   });
 });
 

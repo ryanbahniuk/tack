@@ -15,6 +15,7 @@ import { loadConfig } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { registerScreenshotTools, type ScreenshotToolDeps } from "../screenshot/tools";
 import { unbootForAgent } from "../screenshot/boot";
+import { runAgentInstaller, stopInstaller, type InstallerDeps } from "../agent/installer";
 
 /**
  * The Tack coordination MCP server — the cross-runtime shared-state bus. Each
@@ -40,7 +41,7 @@ export async function runCoordinationServer(sessionId: string, agentId: string):
 
 /** Builds the server without connecting it, so tests can list its tools. Agent-kind
  * tools are registered only for that kind; `cleanup` releases what they hold. */
-export function createCoordinationServer(sessionId: string, agentId: string, deps: { screenshot?: Partial<ScreenshotToolDeps> } = {}): { server: McpServer; cleanup: () => void } {
+export function createCoordinationServer(sessionId: string, agentId: string, deps: { screenshot?: Partial<ScreenshotToolDeps>; installer?: Partial<InstallerDeps> } = {}): { server: McpServer; cleanup: () => void } {
   const server = new McpServer({ name: "tack", version: "1.0.0" });
   const cleanups: Array<() => void> = [];
   const cleanup = () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } };
@@ -55,6 +56,14 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     cleanups.push(() => { unbootForAgent(sessionId, agentId); });
     return { server, cleanup };
   }
+
+  let config: Promise<TackConfig> | null = null;
+  const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
+  server.registerTool("run_installer", {
+    description: "Run an allowed dependency installer outside the sandbox from this agent's worktree. Pass one plain command without shell syntax. Returns exitCode, signal, timedOut, durationMs and the output tail; full output is saved in the agent log.",
+    inputSchema: { command: z.string() },
+  }, async ({ command }) => ({ content: [{ type: "text", text: JSON.stringify(await runAgentInstaller(sessionId, agentId, command, { loadConfig: load, ...deps.installer })) }] }));
+  cleanups.push(() => stopInstaller(agentId));
 
   server.registerTool(
     "read_shared_context",

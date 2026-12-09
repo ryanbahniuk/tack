@@ -147,24 +147,36 @@ test("Grok on Linux has no network without allowed domains and all hosts with an
   } finally { writer.mockRestore(); }
 });
 
-test("Claude context identifies installer exceptions, blocked TLS and shell-only outside reads", () => {
+test("Claude context identifies installers, blocked TLS and readable working directories", () => {
   const section = sandboxSection({ runtime: "claude", sandbox: { allowedDomains: [], readPaths: ["/certs"], writePaths: [], unsandboxedCommands: ["bundle install"] }, tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/certs/ca.pem", pattern: "**/*.pem", source: "policy" }] });
   expect(section).toContain("`bundle install`");
   expect(section).toContain("no other way out");
-  expect(section).toContain("Read/Grep/Glob only see the worktree");
+  for (const phrase of ["Readable paths are working directories", "visible to Read/Grep/Glob", "nameable in Bash", "Read-only paths reject writes", "writePaths also allow writes from the edit tools", "Read-only roots containing writePaths keep sandbox allowRead only"]) expect(section).toContain(phrase);
+  expect(section).not.toContain("Read/Grep/Glob only see the worktree");
   expect(section).toContain("SSL_CERT_FILE: /certs/ca.pem, rule **/*.pem (policy)");
   expect(section).toContain("Do not retry");
   expect(section).toContain("Never copy or rename");
   expect(sandboxSection({ runtime: "codex", tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/certs/ca.pem", pattern: "**/*.pem", source: "policy" }] })).not.toContain("SSL_CERT_FILE");
 });
 
-test("Claude sandbox explains bare installers, Bun and unreadable PATH tools", () => {
+test("Claude sandbox explains run_installer, Bun and unreadable PATH tools", () => {
   const sandbox = { allowedDomains: [], readPaths: [], writePaths: [], unsandboxedCommands: ["bundle update"] };
   const section = sandboxSection({ runtime: "claude", sandbox, pathUnreadable: ["/home/me/.nvm/bin"] });
-  for (const phrase of ["one bare command", "`2>&1`", "exact command and output", "CouldntReadCurrentDirectory", "Do not retry", "/home/me/.nvm/bin"]) expect(section).toContain(phrase);
+  for (const phrase of ["`run_installer`", "plain command", "exact command and output", "CouldntReadCurrentDirectory", "Do not retry", "/home/me/.nvm/bin"]) expect(section).toContain(phrase);
   const noInstallers = sandboxSection({ runtime: "claude", sandbox: { ...sandbox, unsandboxedCommands: [] } });
-  expect(noInstallers).not.toContain("one bare command");
+  expect(noInstallers).not.toContain("`run_installer`");
   expect(noInstallers).toContain("CouldntReadCurrentDirectory");
   const codex = sandboxSection({ runtime: "codex", sandbox, pathUnreadable: ["/home/me/.nvm/bin"] });
   for (const phrase of ["one bare command", "CouldntReadCurrentDirectory", "/home/me/.nvm/bin"]) expect(codex).not.toContain(phrase);
+});
+
+
+test("every runtime and working agent kind uses run_installer for dependency resolution", () => {
+  for (const runtime of ["claude", "codex", "grok"] as const) {
+    for (const kind of ["agent", "pr_fix", "review"] as const) {
+      const section = sandboxSection({ runtime, kind, sandbox: { allowedDomains: [], readPaths: [], writePaths: [], unsandboxedCommands: ["bundle update"] } });
+      for (const phrase of ["`bundle update`", "`tack` tool `run_installer`", "plain command", "Don't run them through Bash", "exact command and output"]) expect(section).toContain(phrase);
+      expect(section).not.toContain("one bare command");
+    }
+  }
 });
