@@ -23,6 +23,7 @@ import { triggerPrWatch } from '../prwatch/watch';
 import { createSupervisorSession, superviseInteractive, writeSupervisorPrompt } from '../supervisor/supervise';
 import { spawnSessionTitler } from '../session/title';
 import { costReport } from '../ops/cost';
+import { queryTackDb, tackDbSchema } from '../ops/sql';
 
 export const OPS_MCP_NAME = 'tack-ops';
 export const OPS_APPROVAL_TOOLS = ['archive_session', 'stop_session', 'restart_session', 'delete_session'].map(name => `mcp__${OPS_MCP_NAME}__${name}`);
@@ -76,6 +77,8 @@ export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<voi
     return result(await requestConfigUpdate(server.server, changes, reason));
   });
   const requireView = (id: string) => { const v = views(true).find(v => v.session.id === id); if (!v) throw new Error(`Unknown session ${id}`); return v; };
+  server.registerTool('tack_db_schema', { description: 'Tables, columns, keys and indexes of the Tack state database, for writing query_tack_db SQL.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result(tackDbSchema()));
+  server.registerTool('query_tack_db', { description: 'Run one read-only SELECT/WITH/EXPLAIN statement against the Tack state DB. Timestamps are ISO-8601 text. Prefer list_sessions, show_session, recent_activity and operational_cost when they answer the question.', inputSchema: { sql: z.string().min(1), params: z.array(z.union([z.string(), z.number(), z.null()])).optional(), limit: z.number().int().min(1).max(2000).optional() }, annotations: { readOnlyHint: true } }, async args => result(queryTackDb(args)));
   server.registerTool('list_sessions', { description: 'List Tack sessions.', inputSchema: { includeArchived: z.boolean().optional(), status: z.string().optional(), query: z.string().optional(), since: z.string().optional(), limit: z.number().int().min(1).max(500).optional() }, annotations: { readOnlyHint: true } }, async ({ includeArchived, status, query, since, limit }) => result(views(includeArchived).filter(v => (!status || v.base.status === status) && (!query || (v.base.title ?? '').toLowerCase().includes(query.toLowerCase())) && (!since || v.base.updated_at >= since)).slice(0, limit ?? 100).map(v => v.base)));
   server.registerTool('show_session', { description: 'Inspect a session.', inputSchema: { sessionId: sid }, annotations: { readOnlyHint: true } }, async ({ sessionId }) => { const v = requireView(sessionId); return result({ ...v.base, prompt: reportExcerpt(readReportFile(join(LOGS_DIR, sessionId, 'supervisor.prompt')), 12000), summary: reportExcerpt(sessionSummaryText(v.session), 12000), contract: reportExcerpt(readArtifact(latestSharedContext(sessionId)?.body_ref), 12000), agents: v.agents, prs: v.prs, tickets: v.tickets, amendments: v.amendments }); });
   server.registerTool('read_session_conversation', { description: 'Read the supervisor conversation.', inputSchema: { sessionId: sid, tailChars: tail }, annotations: { readOnlyHint: true } }, async ({ sessionId, tailChars }) => { const s = requireView(sessionId).session, path = claudeReportTranscriptPath(s), transcript = path ? readReportFile(path, true) : ''; return result({ source: transcript ? 'transcript' : 'pane', text: reportExcerpt(transcript ? extractReportTranscript(transcript) : tmuxCapturePane(sessionId), tailChars ?? 12000, true) }); });

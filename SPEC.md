@@ -919,6 +919,8 @@ The detector ignores trailing fenced code, emphasis, closing quotes and brackets
 the turn marker. Adapters without
 these hooks leave it null. A live headless runner is always treated as busy.
 
+Ops can query the state database through a separate read-only SQLite connection with `query_only` enabled. A single-statement allow-list restricts queries to SELECT, WITH, EXPLAIN and selected read-only PRAGMAs; results have a row cap and indicate truncation. No approval gate is needed because the connection cannot write. There is no statement timeout, so a pathological query can block the ops MCP server until `tack ops --restart`.
+
 A native permission dialog ("Do you want to proceed?") also flags the session.
 Claude's `Notification` hook with matcher `permission_prompt` runs `__await-input
 <id> permission`. That sets reason `"permission"` only if no plan or question is

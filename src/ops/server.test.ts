@@ -10,8 +10,8 @@ test('ops exposes only the planned tools and gates destructive actions', async (
   try {
     await runOpsServer();
     const names: string[] = register.mock.calls.map(c => String(c[0])).sort();
-    expect(names).toEqual(['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'operational_cost', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
-    for (const name of ['list_tack_source', 'search_tack_source', 'read_tack_source']) {
+    expect(names).toEqual(['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'operational_cost', 'tack_db_schema', 'query_tack_db', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
+    for (const name of ['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_db_schema', 'query_tack_db']) {
       const call = register.mock.calls.find(c => c[0] === name)!;
       expect((call[1] as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint).toBe(true);
       expect(OPS_APPROVAL_TOOLS).not.toContain(`mcp__tack-ops__${name}`);
@@ -196,4 +196,32 @@ test('operational_cost is read-only and reports operational spend by kind beside
   const recent = await call('operational_cost', { days: 1 });
   expect(typeof recent.since).toBe('string');
   expect(recent.operational.total).toBeGreaterThanOrEqual(0.125);
+});
+
+
+test('SQL tools inspect state and enforce read-only access without approval', async () => {
+  const call = await handlers();
+  const session = createSession({ title: 'SQL fixture' });
+  createSession({ title: 'SQL fixture 2' });
+  const previous = process.env.TACK_OPS_GATED_DISABLED;
+  process.env.TACK_OPS_GATED_DISABLED = '1';
+  try {
+    const schema = await call('tack_db_schema');
+    for (const name of ['sessions', 'agents']) expect(schema.tables.find((table: any) => table.name === name).columns).toContainEqual(expect.objectContaining({ name: 'id' }));
+    expect(await call('query_tack_db', { sql: 'SELECT id, title FROM sessions WHERE id = ?', params: [session.id] })).toEqual({ columns: ['id', 'title'], rows: [[session.id, 'SQL fixture']], rowCount: 1, truncated: false });
+    expect(await call('query_tack_db', { sql: 'SELECT id FROM sessions', limit: 1 })).toMatchObject({ rowCount: 1, truncated: true, rows: [expect.any(Array)] });
+    expect((await call('query_tack_db', { sql: 'WITH x AS (SELECT 1 AS n) SELECT n FROM x' })).rows).toEqual([[1]]);
+    expect((await call('query_tack_db', { sql: 'EXPLAIN SELECT 1' })).rowCount).toBeGreaterThan(0);
+    expect(await call('query_tack_db', { sql: 'SELECT 1 AS n, 2 AS n' })).toEqual({ columns: ['n', 'n'], rows: [[1, 2]], rowCount: 1, truncated: false });
+    const count = await call('query_tack_db', { sql: 'SELECT count(*) FROM sessions' });
+    for (const sql of ["INSERT INTO sessions (id) VALUES ('bad')", "UPDATE sessions SET title = 'bad'", 'DELETE FROM sessions', 'DROP TABLE sessions', 'CREATE TABLE bad (id)', "ATTACH DATABASE ':memory:' AS other", 'PRAGMA journal_mode = DELETE', 'SELECT 1; DELETE FROM sessions', 'WITH x AS (SELECT 1) DELETE FROM sessions', "SELECT load_extension('x')"]) {
+      await expect(call('query_tack_db', { sql })).rejects.toThrow();
+      expect(await call('query_tack_db', { sql: 'SELECT count(*) FROM sessions' })).toEqual(count);
+    }
+    expect((await call('query_tack_db', { sql: "/* start */ SELECT ';' AS value; -- end" })).rows).toEqual([[';']]);
+    expect((await call('query_tack_db', { sql: "SELECT x'0102' AS data" })).rows).toEqual([['<blob 2 bytes>']]);
+  } finally {
+    if (previous === undefined) delete process.env.TACK_OPS_GATED_DISABLED;
+    else process.env.TACK_OPS_GATED_DISABLED = previous;
+  }
 });
