@@ -10,6 +10,7 @@ export interface AgentContextParts {
   sessionId: string;
   agentId: string;
   projectName: string;
+  bootConfigured?: boolean;
   sandbox?: AgentSandbox;
   gitPaths?: { readPaths: string[]; writePaths: string[] };
   /** agentSandbox globs that matched nothing at launch and were dropped. */
@@ -160,6 +161,16 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "Do not retry in loops or try to work around the sandbox. Continue work that does not need access.",
     "In your final message, say you were blocked by the Tack agent sandbox and list the exact hosts and paths needed.",
     "The human can allow them via `tack config edit` using `agentSandbox` (`allowedDomains`, `readPaths`, `writePaths`).",
+  ].join("\n"));
+
+  if (parts.bootConfigured) sections.push([
+    "## Running the app",
+    "",
+    "Tack boots this project's app for the human's manual testing and for screenshot sessions. You don't.",
+    "Don't start the app or its dependencies: no dev servers, app servers, background workers, `docker compose up`, or the project's boot commands. Don't open it in a browser.",
+    "If a server for this worktree is already running, Tack started it for the human. Don't stop, restart or call it.",
+    "Verify your work with tests, type checks and linters.",
+    "If something can only be confirmed in the running app, say what to check in your final message. The supervisor can arrange manual testing or screenshots.",
   ].join("\n"));
 
   const commitGuidance = [

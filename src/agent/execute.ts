@@ -153,6 +153,7 @@ export async function* runAgent(
     sessionId: session.id,
     agentId: agent.id,
     projectName: project.name,
+    bootConfigured: !!project.boot,
     sandbox: humanSandbox,
     gitPaths,
     unmatchedSandboxPatterns,
