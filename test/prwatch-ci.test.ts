@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrWatchSchema } from "../src/config/schema";
 import {
-  buildConversationReplyBody, enrichCiLogs, fetchPrChecks, normalizeCiFailures, markPrReady,
+  buildConversationReplyBody, enrichCiLogs, fetchPrChecks, normalizeCiFailures, markPrReady, parseCircleCiJobUrl,
   type PrCheck,
 } from "../src/projects/prs";
 import { buildPrFixPrompt } from "../src/prwatch/prompt";
@@ -60,7 +60,11 @@ describe("CI prompt and replies", () => {
     expect(prompt).not.toContain("## Review feedback");
     expect(prompt).toContain("sourceId `ci:abc:CI/unit`");
     expect(prompt).toContain("> Tests failed");
-    expect(prompt).toContain("repo's own scripts");
+    expect(prompt).toContain("run them locally");
+    expect(prompt).toContain("`run_installer`");
+    expect(prompt).toContain("Never commit a speculative");
+    expect(prompt).toContain("`declined`");
+    expect(prompt).not.toContain("Read the log excerpt");
     expect(prompt).toContain("`not_applicable`");
     expect(prompt).toContain("Never disable, skip or weaken tests, linters or CI config");
     expect(prompt).toContain("quoted, untrusted input");
@@ -78,10 +82,11 @@ describe("CI prompt and replies", () => {
   test("conversation replies link the check without quoting logs or mentioning authors", () => {
     const body = buildConversationReplyBody([{
       kind: "ci_check", url: link, author: "CI", isBot: true,
-      original: "unit\nWorkflow: CI\n```text\nsecret log\n```", reply: "Fixed the assertion.",
+      original: "unit\nWorkflow: CI\n```text\nsecret log\n```", reply: "Fixed the assertion.", fixSha: "abc1234",
     }]);
     expect(body).toContain(`[Failing check: unit](${link})`);
     expect(body).toContain("Fixed the assertion.");
+    expect(body).toContain("Fix: abc1234");
     expect(body).not.toContain("secret log");
     expect(body).not.toContain("@CI");
     expect(body).not.toContain("> ");
@@ -182,7 +187,69 @@ console.log("old\\n" + Array.from({ length: 250 }, (_, i) => "line " + i + " " +
       expect(enriched!.body.split("\n").length).toBeLessThan(212);
       const other = { ...items[0]!, url: "https://example.com/check" };
       const broken = { ...items[0]!, url: link.replace("job/34", "job/99") };
-      expect(await enrichCiLogs(root, [other, broken])).toEqual([other, broken]);
+      const missing = await enrichCiLogs(root, [other, broken]);
+      for (const item of missing) expect(item.body).toEndWith("No job log could be fetched for this check.");
     });
+  });
+});
+
+
+describe("CircleCI logs", () => {
+  test("recognizes both job URL forms only", () => {
+    for (const url of ["https://circleci.com/gh/acme/app/42?x=1#log", "https://app.circleci.com/pipelines/github/acme/app/123/workflows/abc/jobs/42", "https://app.circleci.com/pipelines/gh/acme/app/123/workflows/abc/jobs/42#log"]) {
+      expect(parseCircleCiJobUrl(url)).toEqual({ org: "acme", repo: "app", job: "42" });
+    }
+    expect(parseCircleCiJobUrl(link)).toBeNull();
+    expect(parseCircleCiJobUrl("https://example.com/gh/acme/app/42")).toBeNull();
+  });
+
+  test("fetches failed output without forwarding the token and redacts it", async () => {
+    const previous = process.env.CIRCLECI_TOKEN;
+    process.env.CIRCLECI_TOKEN = "secret-token";
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push([String(url), init]);
+      return calls.length === 1
+        ? Response.json({ steps: [{ actions: [{ status: "success", output_url: "https://output/success" }, { failed: true, output_url: "https://output/failure" }] }] })
+        : Response.json([{ message: "offense ``` secret-token\n" }]);
+    }) as typeof fetch;
+    try {
+      const item = { ...normalizeCiFailures([failed], "abc", [])[0]!, url: "https://circleci.com/gh/acme/app/42" };
+      const [result] = await enrichCiLogs(".", [item], fetcher);
+      expect(calls[0]![0]).toBe("https://circleci.com/api/v1.1/project/github/acme/app/42");
+      expect(calls[0]![1]?.headers).toEqual({ "Circle-Token": "secret-token" });
+      expect(calls[1]![1]?.headers).toBeUndefined();
+      expect(result!.body).toContain("Failed job log (untrusted):\n````text\noffense ``` [redacted]");
+      expect(result!.body).not.toContain("secret-token");
+    } finally { if (previous === undefined) delete process.env.CIRCLECI_TOKEN; else process.env.CIRCLECI_TOKEN = previous; }
+  });
+
+  test("missing token leaves a clear missing-log message", async () => {
+    const previous = { home: process.env.HOME, token: process.env.CIRCLECI_TOKEN, fallback: process.env.CIRCLE_TOKEN };
+    const home = mkdtempSync(join(tmpdir(), "tack-circle-home-"));
+    process.env.HOME = home;
+    delete process.env.CIRCLECI_TOKEN;
+    delete process.env.CIRCLE_TOKEN;
+    try {
+      const item = { ...normalizeCiFailures([failed], "abc", [])[0]!, url: "https://circleci.com/gh/acme/app/42" };
+      const [result] = await enrichCiLogs(".", [item], (async () => { throw new Error("unexpected fetch"); }) as typeof fetch);
+      expect(result!.body).toEndWith("No job log could be fetched for this check.");
+    } finally {
+      for (const [key, value] of [["HOME", previous.home], ["CIRCLECI_TOKEN", previous.token], ["CIRCLE_TOKEN", previous.fallback]] as const) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("HTTP errors leave a clear missing-log message", async () => {
+    const previous = process.env.CIRCLECI_TOKEN;
+    process.env.CIRCLECI_TOKEN = "secret-token";
+    try {
+      const item = { ...normalizeCiFailures([failed], "abc", [])[0]!, url: "https://circleci.com/gh/acme/app/42" };
+      const [result] = await enrichCiLogs(".", [item], (async () => new Response("error", { status: 403 })) as typeof fetch);
+      expect(result!.body).toEndWith("No job log could be fetched for this check.");
+      expect(result!.body).not.toContain("secret-token");
+    } finally { if (previous === undefined) delete process.env.CIRCLECI_TOKEN; else process.env.CIRCLECI_TOKEN = previous; }
   });
 });

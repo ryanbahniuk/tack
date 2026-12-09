@@ -154,8 +154,10 @@ export function buildPrFixPrompt(input: {
 
   if (ciItems.length) {
     out.push("", "## Failing CI checks", "");
-    out.push("Read the log excerpt and reproduce locally with the repo's own scripts where you can.");
-    out.push("- Fix the root cause in the PR's code or tests and commit. Decision `fixed`.");
+    out.push("If the item includes a failed job log, read it.");
+    out.push("- In every case, find the exact command(s) the failing job runs in the repo's CI config (.circleci/config.yml, .github/workflows/*) and run them locally, e.g. bundle exec rubocop for static_analysis. If dependencies are missing, install them with the `run_installer` tool (e.g. bundle install).");
+    out.push("- Report `fixed` only when you reproduced the failure locally or the log names the exact offense, AND the same command passes after your change. Fix the root cause and commit.");
+    out.push("- If you can neither see nor reproduce the failure, change NO code and report `declined` with a one-sentence reply naming what blocked you (no log available; command failed to run: <short reason>). Never commit a speculative or likeliest cause change.");
     out.push("- If the failure is unrelated to this PR (flaky, infrastructure, base branch broken, missing secrets/permissions): " +
       "change nothing, report `not_applicable`, and explain briefly.");
     out.push("- Never disable, skip or weaken tests, linters or CI config just to get green.");
