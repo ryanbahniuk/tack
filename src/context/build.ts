@@ -133,7 +133,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       "Bun (`bun run`, `bun test`, `bunx`) can't start in this sandbox (`CouldntReadCurrentDirectory`) unless that exact command is listed above, because the sandbox blocks reading the worktree's parent directories. Do not retry; report which bun commands you couldn't run.",
       ...(parts.pathUnreadable?.length ? [`These PATH directories are unreadable in the sandbox, so tools in them won't run: ${parts.pathUnreadable.join(", ")}. The human can add them (or a parent such as ~/.nvm) to agentSandbox.readPaths.`] : []),
       "There is no other way out of the sandbox.",
-      ...(reads.length ? ["Read/Grep/Glob only see the worktree; read the outside paths with shell commands such as cat, rg, and ls."] : []),
+      ...(reads.length ? ["Readable paths are working directories, visible to Read/Grep/Glob and nameable in Bash. Read-only paths reject writes; writePaths also allow writes from the edit tools."] : []),
       ...(parts.tlsTrustBlocked?.length ? [
         "These TLS trust paths are blocked by Claude Code rules:",
         ...parts.tlsTrustBlocked.map((b) => `- ${b.envVar}: ${b.path}, rule ${b.pattern} (${b.source})`),

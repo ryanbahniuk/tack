@@ -588,12 +588,16 @@ agentSandbox: {
   needed command is an option, but runs project code outside the sandbox.
 - **PATH tools.** `read_config` reports home-directory PATH entries inaccessible to
   Claude agents as `effective.agentSandbox.pathUnreadable`, including per project.
-  Add a needed directory or its toolchain root to `readPaths` for sandbox access.
-  Claude's working-directory permission layer can still deny commands naming
-  these paths. Tack does not add them as working directories: Claude Code merges
-  the `Edit` denies needed to protect them into Bash's write denies too, which
-  would break writes to configured `writePaths`. This permission-layer limitation
-  remains unresolved; don't weaken the working-directory gate to work around it.
+  `agentSandbox.readPaths` is enough for toolchains like `~/.nvm`. For Claude
+  worktree agents, resolved human `readPaths` and `writePaths` become working
+  directories through `--add-dir`, so Read/Grep/Glob can see them and Bash can
+  name them. Read-only paths get absolute `Edit(//path/**)` permission denies
+  (which cover Write too) and `sandbox.filesystem.denyWrite`. Paths at or under
+  a `writePaths` entry get no deny: Bash and the in-process edit tools can both
+  write there. This edit-tool access is an accepted trade-off. Worktree Git
+  grants do not become working directories. All sandbox hard gates stay enabled.
+  Avoid placing a read-only root above a nested write path: the parent's write
+  deny also covers that child, so use non-overlapping read and write roots.
 - **Claude Code deny rules win.** `Read(...)` entries in `permissions.deny` and
   `sandbox.filesystem.denyRead` in Claude Code's own settings (managed
   `managed-settings.json` and `managed-settings.d/*.json`, often org-managed, and

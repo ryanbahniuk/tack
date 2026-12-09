@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isHttpMcpServer } from "../config/schema";
 import type {
   AgentEvent,
@@ -27,51 +27,39 @@ const BROWSER_DENY = BROWSER_MCP_SERVERS.map((server) => `mcp__${server}`);
  */
 const PERMISSION_ARGS = ["--permission-mode", "auto", "--permission-prompts", "none"];
 
-/**
- * OS-level read/write confinement for an autonomous worktree agent. The permission
- * classifier alone bounds only the in-process edit tools; a `cat`/`rg` in Bash (or
- * any subprocess it spawns) is unbounded and reads the whole filesystem — which is
- * how an agent wanders outside its worktree and trips a macOS TCC prompt. Claude's
- * built-in sandbox (Seatbelt on macOS, bubblewrap on Linux) is the only thing that
- * actually contains Bash, so we turn it on and confine reads to the working dirs.
- *
- * There is exactly one agent per worktree and `cwd` is that worktree, so with no
- * `--add-dir` the working set is the single worktree: reads AND writes both stay
- * inside it, matching the write boundary. `blockReadsOutsideWorkingDirectories`
- * covers the in-process Read/Grep/Glob tools too. `failIfUnavailable` +
- * `allowUnsandboxedCommands: false` make the boundary a hard gate for an unattended
- * run rather than a silent fallback (or a `dangerouslyDisableSandbox` retry).
- */
 const AGENT_SANDBOX_SETTINGS = {
   sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false },
   permissions: { blockReadsOutsideWorkingDirectories: true },
 };
 
-/**
- * The worktree agent's `--settings` blob, with any human-configured `agentSandbox`
- * allowances layered onto the hard gates above (which never change). Keys are
- * Claude Code's own sandbox settings: `network.allowedDomains` admits hosts for
- * sandboxed commands; `filesystem.allowRead` re-opens reads inside the
- * outside-working-directories block without granting writes, which `--add-dir`
- * would; `filesystem.allowWrite` adds writable paths. Writable paths are re-opened
- * for reading too, since the read block covers the home directory and installers
- * read back what they write. The in-process Read/Grep/Glob tools stay confined to
- * the worktree either way. No allowances returns the default object unchanged.
- */
-export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]): typeof AGENT_SANDBOX_SETTINGS {
+function humanSandboxPaths(sandbox?: RunOptions["sandbox"]) {
+  return sandbox?.humanPaths ?? { readPaths: sandbox?.readPaths ?? [], writePaths: sandbox?.writePaths ?? [] };
+}
+
+export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
   const domains = sandbox?.allowedDomains ?? [];
   const writes = sandbox?.writePaths ?? [];
   const reads = [...new Set([...(sandbox?.readPaths ?? []), ...writes])];
+  const human = humanSandboxPaths(sandbox);
+  const readOnly = [...new Set(human.readPaths)].filter((path) => !human.writePaths.some((write) => {
+    const root = resolve(write);
+    const target = resolve(path);
+    return target === root || target.startsWith(root.endsWith("/") ? root : `${root}/`);
+  }));
   const commands = [...new Set((sandbox?.unsandboxedCommands ?? []).flatMap((c) => /[*?\[\]{}]/.test(c) ? [c] : [c, `${c} *`]))];
   if (!domains.length && !reads.length && !commands.length) return AGENT_SANDBOX_SETTINGS;
   return {
     ...AGENT_SANDBOX_SETTINGS,
+    ...(readOnly.length ? { permissions: {
+      ...AGENT_SANDBOX_SETTINGS.permissions,
+      deny: readOnly.map((path) => `Edit(/${resolve(path).replace(/\/+$/, "")}/**)`),
+    } } : {}),
     sandbox: {
       ...AGENT_SANDBOX_SETTINGS.sandbox,
       ...(commands.length ? { excludedCommands: commands } : {}),
       ...(domains.length ? { network: { allowedDomains: domains } } : {}),
       ...(reads.length
-        ? { filesystem: { allowRead: reads, ...(writes.length ? { allowWrite: writes } : {}) } }
+        ? { filesystem: { allowRead: reads, ...(writes.length ? { allowWrite: writes } : {}), ...(readOnly.length ? { denyWrite: readOnly } : {}) } }
         : {}),
     },
   };
@@ -406,9 +394,9 @@ export class ClaudeRuntime implements Runtime {
     } else {
       cmd.push(...PERMISSION_ARGS);
       if (!opts.enableChrome) cmd.push("--disallowedTools", BROWSER_DENY.join(","));
-      // Sandbox the worktree agent so Bash (and its subprocesses) can't read past
-      // the worktree — the classifier only bounds the in-process edit tools.
       cmd.push("--settings", JSON.stringify(agentSandboxSettings(opts.sandbox)));
+      const human = humanSandboxPaths(opts.sandbox);
+      for (const dir of new Set([...human.readPaths, ...human.writePaths])) cmd.push("--add-dir", dir);
     }
     if (opts.enableChrome) cmd.push(CHROME_FLAG);
     else if (supportsNoChrome(opts.bin, this.helpSpawn)) cmd.push("--no-chrome");

@@ -247,5 +247,5 @@ describe("supervisor context: screenshots", () => {
 
 test("supervisor distinguishes installer, Bun and PATH sandbox failures", () => {
   const body = context(true);
-  for (const phrase of ["`run_installer`", "Don't ask the human to run installs themselves", "Never suggest `permissions.additionalDirectories`, `/add-dir` or disabling `blockReadsOutsideWorkingDirectories`", "aren't network-confined", "CouldntReadCurrentDirectory", "`~/.bun`", "codex-runtime agent", "`effective.agentSandbox.pathUnreadable`"]) expect(body).toContain(phrase);
+  for (const phrase of ["`agentSandbox.readPaths` is enough for toolchains like `~/.nvm`", "`run_installer`", "Don't ask the human to run installs themselves", "Never suggest `permissions.additionalDirectories`, `/add-dir` or disabling `blockReadsOutsideWorkingDirectories`", "aren't network-confined", "CouldntReadCurrentDirectory", "`~/.bun`", "codex-runtime agent", "`effective.agentSandbox.pathUnreadable`"]) expect(body).toContain(phrase);
 });

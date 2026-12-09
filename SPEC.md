@@ -1340,13 +1340,18 @@ supervisor never uses them to change an existing one.
   through `RunOptions.sandbox`, which only `runAgent` sets. Claude merges it into
   the same `--settings` blob: `sandbox.network.allowedDomains`,
   `sandbox.filesystem.allowRead` (read paths plus write paths, since the read block
-  covers `$HOME`) and `sandbox.filesystem.allowWrite`. Human paths are not passed as `--add-dir`:
-  the proposed `Edit(//absolute/path/**)` denies would protect file tools but also
-  enter Bash's sandbox write denies, breaking configured `writePaths` even with
-  `allowWrite` (Claude Code 2.1.340; see [sandbox permission rules](https://code.claude.com/docs/en/sandboxing#permission-rules)). `Write(path)` rules alone do not match file writes; `Edit` rules
-  cover them. The working-directory permission layer can therefore still block
-  commands naming configured readable paths. Keep the hard gates until this can
-  be resolved without blocking Bash writes. Codex maps `writePaths` to `--add-dir` and
+  covers `$HOME`) and `sandbox.filesystem.allowWrite`. Resolved and pruned human
+  `readPaths` and `writePaths` are also passed as `--add-dir`, making them working
+  directories visible to Read/Grep/Glob and nameable in Bash. Git grants are kept
+  separate from human paths and never become additional working directories.
+  Read-only paths (reads not at or under a write path) get `permissions.deny`
+  rules `Edit(//absolute/path/**)`, which cover Write too, and matching
+  `sandbox.filesystem.denyWrite` paths. Their merging into Bash's write denies
+  is intentional. Write paths get no deny: both Bash via `allowWrite` and the
+  in-process edit tools can write there, an accepted trade-off. All four hard
+  gates remain unchanged. A read-only ancestor's deny also covers nested write
+  paths; configured read-only and writable roots should not overlap that way.
+  Codex maps `writePaths` to `--add-dir` and
   any domain to `-c sandbox_workspace_write.network_access=true`, which is
   all-or-nothing because Codex can't filter by host. Its workspace-write sandbox
   already reads the full disk, so `readPaths` are a no-op. These flags precede

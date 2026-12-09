@@ -334,7 +334,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "  Installers in `unsandboxedCommands` aren't network-confined, so never suggest `allowedDomains` entries for hosts only an installer needs.",
     "  Claude agents can't run Bun commands (`CouldntReadCurrentDirectory`); no `readPaths` entry, including `~/.bun`, fixes it. Tell the human the options: a per-project `unsandboxedCommands` entry for specific commands (e.g. `bun run typecheck`, `bun test`), which runs project code outside the sandbox and is their call, or a codex-runtime agent.",
     "  Never suggest `permissions.additionalDirectories`, `/add-dir` or disabling `blockReadsOutsideWorkingDirectories`.",
-    "  Claude Code may still reject an outside path at its working-directory permission layer; report that limitation rather than weakening the boundary.",
+    "  `agentSandbox.readPaths` is enough for toolchains like `~/.nvm`: readable paths are working directories, with write denies on read-only paths.",
     "  For a missing tool such as `node`, check `effective.agentSandbox.pathUnreadable` and suggest that directory or its toolchain root (e.g. `~/.nvm`) in `readPaths`.",
     "",
     "## Projects",
