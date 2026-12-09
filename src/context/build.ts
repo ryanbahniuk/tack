@@ -19,6 +19,7 @@ export interface AgentContextParts {
   /** Claude Code Read deny rules from settings outside Tack (claude runtime only). */
   claudeReadDenies?: ClaudeReadDeny[];
   tlsTrustBlocked?: TlsTrustBlock[];
+  pathUnreadable?: string[];
   runtime?: RuntimeKind;
   /** Defaults to `process.platform`; grok's network posture depends on it. */
   platform?: NodeJS.Platform;
@@ -125,6 +126,13 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
     "Shell commands run in an OS sandbox.",
     ...(parts.runtime === "claude" ? [
       ...(parts.sandbox?.unsandboxedCommands?.length ? [`These commands run outside the sandbox: ${parts.sandbox.unsandboxedCommands.map((c) => `\`${c}\``).join(", ")}. Use them for dependency installs and resolution.`] : []),
+      ...(parts.sandbox?.unsandboxedCommands?.length ? [
+        "Run a listed installer as one bare command in its own Bash call, from the worktree root (the shell already starts there), e.g. `bundle update chime-schemas --conservative`.",
+        "Don't add `cd`, `&&`, `||`, `;`, pipes, redirects (`>`, `>>`, `<`, `2>&1`), `VAR=value` prefixes, `$(...)`, `&`, subshells, or a wrapper or absolute path. Any of those keeps the whole call sandboxed.",
+        "If the bare form still fails with a sandbox or TLS error, report the exact command and output.",
+      ] : []),
+      "Bun (`bun run`, `bun test`, `bunx`) can't start in this sandbox (`CouldntReadCurrentDirectory`) unless that exact command is listed above, because the sandbox blocks reading the worktree's parent directories. Do not retry; report which bun commands you couldn't run.",
+      ...(parts.pathUnreadable?.length ? [`These PATH directories are unreadable in the sandbox, so tools in them won't run: ${parts.pathUnreadable.join(", ")}. The human can add them (or a parent such as ~/.nvm) to agentSandbox.readPaths.`] : []),
       "There is no other way out of the sandbox.",
       ...(reads.length ? ["Read/Grep/Glob only see the worktree; read the outside paths with shell commands such as cat, rg, and ls."] : []),
       ...(parts.tlsTrustBlocked?.length ? [

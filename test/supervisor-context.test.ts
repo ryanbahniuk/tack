@@ -244,3 +244,8 @@ describe("supervisor context: screenshots", () => {
     expect(body).toContain("`tack config edit` to add it");
   });
 });
+
+test("supervisor distinguishes installer, Bun and PATH sandbox failures", () => {
+  const body = context(true);
+  for (const phrase of ["exact bare command", "aren't network-confined", "CouldntReadCurrentDirectory", "`~/.bun`", "codex-runtime agent", "`effective.agentSandbox.pathUnreadable`"]) expect(body).toContain(phrase);
+});

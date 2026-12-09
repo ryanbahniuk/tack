@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
 import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel, roleModelKeys } from "../config/load";
+import { unreadablePathDirs } from "../config/path-access";
 import { blockedTlsTrust } from "../config/tls-trust";
 import { claudeReadDenies } from "../config/claude-policy";
 import { pruneDescendants, resolveSandboxPaths } from "../config/sandbox-paths";
@@ -153,6 +154,7 @@ export async function* runAgent(
     unmatchedSandboxPatterns,
     tooBroadSandboxPatterns,
     claudeReadDenies: denies,
+    pathUnreadable: model.runtime === "claude" ? unreadablePathDirs([...sandbox.readPaths, ...sandbox.writePaths]) : undefined,
     tlsTrustBlocked: model.runtime === "claude" ? blockedTlsTrust(denies) : [],
     runtime: model.runtime,
     sharedContext: shared ? readArtifact(shared.body_ref) : undefined,

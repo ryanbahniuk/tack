@@ -572,9 +572,18 @@ agentSandbox: {
   Set `agentSandbox.unsandboxedCommands` to replace the defaults, or `[]` to opt out;
   a project's list adds to the top-level list. Use plain subcommands: Tack expands
   each into exact and argument-bearing Claude permission patterns. Entries containing
-  wildcards are passed through. These commands have full disk and network access like
+  wildcards are passed through. Run each listed installer as a bare command in its own
+  Bash call from the worktree root; chaining, redirects, environment prefixes,
+  subshells, wrappers and absolute paths keep the call sandboxed. These commands have full disk and network access like
   a normal Claude session, and installers execute project code including Gemfiles,
   install scripts and native extensions. Codex and Grok ignore this setting.
+- **Claude Bun commands.** Sandbox restrictions on reading worktree parent directories
+  prevent `bun run`, `bun test` and `bunx` from starting (`CouldntReadCurrentDirectory`);
+  `readPaths` cannot fix this. A per-project `unsandboxedCommands` entry for each
+  needed command is an option, but runs project code outside the sandbox.
+- **PATH tools.** `read_config` reports home-directory PATH entries inaccessible to
+  Claude agents as `effective.agentSandbox.pathUnreadable`, including per project.
+  Add a needed directory or its toolchain root to `readPaths`.
 - **Claude Code deny rules win.** `Read(...)` entries in `permissions.deny` and
   `sandbox.filesystem.denyRead` in Claude Code's own settings (managed
   `managed-settings.json` and `managed-settings.d/*.json`, often org-managed, and

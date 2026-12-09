@@ -74,6 +74,7 @@ test("read_config reports the resolved agentSandbox, redundant entries and Claud
   const sandbox = (view.effective as { agentSandbox: Record<string, unknown> }).agentSandbox;
   expect(sandbox).toEqual({
     unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS,
+    pathUnreadable: [],
     tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/cert/ca.pem", pattern: "/**/*.pem", source: join(root, "managed", "managed-settings.json") }],
     readable: ["/h/.config/gcloud", "/h/.rbenv", "/h/.bundle"],
     writable: ["/h/.rbenv", "/h/.bundle"],
@@ -83,6 +84,7 @@ test("read_config reports the resolved agentSandbox, redundant entries and Claud
     projects: {
       ruby: {
         unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS,
+        pathUnreadable: [],
         readable: ["/h/.config/gcloud", "/h/.rbenv", "/h/.bundle", "/h/.gem"],
         writable: ["/h/.rbenv", "/h/.bundle", "/h/.gem"],
         allowedDomains: ["rubygems.org"],
@@ -112,7 +114,7 @@ test("update_config writes only on accept, after showing the diff", async () => 
   const [[request]] = c.elicitInput.mock.calls as unknown as [[{ message: string }]];
   expect(request.message).toContain("Reason: Human asked for more effort");
   expect(request.message).toContain('- models["gpt-6.1-sol"].effort');
-  expect(request.message).toContain('+    { key: "gpt-6.1-sol"');
+  expect(request.message).toContain('+      effort: "high"');
   const config = await loadConfig(path);
   expect(config.models.find((m) => m.key === "gpt-6.1-sol")!.effort).toBe("high");
 });
@@ -231,4 +233,17 @@ test("confirmation warns about shell commands only when boot changes", () => {
   const warning = "This change sets shell commands Tack runs when booting session apps, so review them before accepting.";
   expect(configUpdateMessage("reason", ["projects.new"], "DIFF", true)).toContain(warning + "\n\nDIFF");
   expect(configUpdateMessage(warning, ["draftPrs"], "DIFF", false)).not.toContain(warning + "\n\nDIFF");
+});
+
+test("read_config reports unreadable PATH directories for each project's effective access", async () => {
+  const dir = mkdtempSync(join(process.cwd(), ".tack-path-test-"));
+  try {
+    const path = configFile(`export default {
+      models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
+      roles: { supervisor: "a", agent: "a", summary: "a" },
+      projects: [{ name: "p", path: "/p", description: "P", agentSandbox: { readPaths: [${JSON.stringify(dir)}] } }],
+    };`);
+    const view = await readConfigView(path, { env: { PATH: dir } });
+    expect(view.effective.agentSandbox).toMatchObject({ pathUnreadable: [dir], projects: { p: { pathUnreadable: [] } } });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
