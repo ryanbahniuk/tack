@@ -192,7 +192,21 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
         ),
       };
     })
-    .sort((a, b) => Number(a.session.status === "on_hold") - Number(b.session.status === "on_hold") || rank(b) - rank(a));
+    .sort(compareViews);
+}
+
+function group(v: View): number {
+  return v.session.status === "archived" ? 2 : v.session.status === "on_hold" ? 1 : 0;
+}
+
+/** Active, then on hold (both by `rank`), then archived, most recently archived first. */
+export function compareViews(a: View, b: View): number {
+  const g = group(a) - group(b);
+  if (g) return g;
+  if (group(a) < 2) return rank(b) - rank(a);
+  const aa = a.session.archived_at, ba = b.session.archived_at;
+  if (aa !== ba) return aa == null ? 1 : ba == null ? -1 : aa < ba ? 1 : -1;
+  return a.session.created_at < b.session.created_at ? 1 : a.session.created_at > b.session.created_at ? -1 : 0;
 }
 
 /** Keeps only the newest `pr_fix` record per session PR (legacy sessions have one
