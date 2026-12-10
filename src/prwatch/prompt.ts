@@ -52,8 +52,10 @@ export interface PrFixPromptPr {
  * bot, nit or blocker — is input to evaluate, not a list of orders. The agent fixes
  * what is relevant AND justified (keeping the repo's checks green), declines the rest
  * without touching code, and replies only when a response adds information.
- * CI failures are separate quoted input: reproduce and fix PR defects, leave unrelated
- * failures unchanged, and never weaken checks just to get green.
+ * CI failures are separate quoted input: fix PR defects from the failed job log (the
+ * primary evidence), verify only with credential-free local checks (never ECR pulls or
+ * Docker builds), decline when there is neither a log nor a locally runnable command,
+ * leave unrelated failures unchanged, and never weaken checks just to get green.
  * It also restates the hard boundary from the shared contract: fix agents never push
  * and never call `gh`; the watcher owns both.
  *
@@ -154,10 +156,10 @@ export function buildPrFixPrompt(input: {
 
   if (ciItems.length) {
     out.push("", "## Failing CI checks", "");
-    out.push("If the item includes a failed job log, read it.");
-    out.push("- In every case, find the exact command(s) the failing job runs in the repo's CI config (.circleci/config.yml, .github/workflows/*) and run them locally, e.g. bundle exec rubocop for static_analysis. Install dependencies or run listed tasks with the `run_task` tool (e.g. bundle install).");
-    out.push("- Report `fixed` only when you reproduced the failure locally or the log names the exact offense, AND the same command passes after your change. Fix the root cause and commit.");
-    out.push("- If you can neither see nor reproduce the failure, change NO code and report `declined` with a one-sentence reply naming what blocked you (no log available; command failed to run: <short reason>). Never commit a speculative or likeliest cause change.");
+    out.push("When an item includes a failed job log, it is the primary evidence: find the exact error in it, find the corresponding config, code or dependency in the repo, and fix the root cause.");
+    out.push("- Verify only with checks that work in this worktree without external credentials: lockfile resolution (e.g. `uv lock`, `bundle install` via the `run_task` tool), linters, unit tests, typecheck, config validators. Do NOT pull private registry images (ECR etc.), log in to cloud providers, or build or run Docker images to reproduce a CI-only job.");
+    out.push("- Report `fixed` when the log names the specific error, your change directly addresses it, and the local checks you could run pass. Name the error from the log that you fixed and say the job itself is verified by the next CI run. Commit the fix.");
+    out.push("- With no job log (the item says \"No job log could be fetched…\"): if the failing job's command (from .circleci/config.yml or .github/workflows/*) can run locally without external credentials, run it and fix from its output. Otherwise change NO code and report `declined`, quoting the reason from the \"No job log…\" line. Never commit a speculative or likeliest cause change.");
     out.push("- If the failure is unrelated to this PR (flaky, infrastructure, base branch broken, missing secrets/permissions): " +
       "change nothing, report `not_applicable`, and explain briefly.");
     out.push("- Never disable, skip or weaken tests, linters or CI config just to get green.");

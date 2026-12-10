@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrWatchSchema } from "../src/config/schema";
 import {
-  buildConversationReplyBody, enrichCiLogs, fetchPrChecks, normalizeCiFailures, markPrReady, parseCircleCiJobUrl,
+  buildConversationReplyBody, enrichCiLogs, fetchPrChecks, normalizeCiFailures, markPrReady, parseCircleCiUrl,
   type PrCheck,
 } from "../src/projects/prs";
 import { buildPrFixPrompt } from "../src/prwatch/prompt";
@@ -60,7 +60,10 @@ describe("CI prompt and replies", () => {
     expect(prompt).not.toContain("## Review feedback");
     expect(prompt).toContain("sourceId `ci:abc:CI/unit`");
     expect(prompt).toContain("> Tests failed");
-    expect(prompt).toContain("run them locally");
+    expect(prompt).toContain("it is the primary evidence");
+    expect(prompt).toContain("Do NOT pull private registry images (ECR etc.)");
+    expect(prompt).toContain("build or run Docker images");
+    expect(prompt).toContain("verified by the next CI run");
     expect(prompt).toContain("`run_task`");
     expect(prompt).toContain("Never commit a speculative");
     expect(prompt).toContain("`declined`");
@@ -188,24 +191,78 @@ console.log("old\\n" + Array.from({ length: 250 }, (_, i) => "line " + i + " " +
       const other = { ...items[0]!, url: "https://example.com/check" };
       const broken = { ...items[0]!, url: link.replace("job/34", "job/99") };
       const missing = await enrichCiLogs(root, [other, broken]);
-      for (const item of missing) expect(item.body).toEndWith("No job log could be fetched for this check.");
+      expect(missing[0]!.body).toEndWith("No job log could be fetched for this check (not a supported CI provider).");
+      expect(missing[1]!.body).toEndWith("No job log could be fetched for this check (gh run view failed).");
     });
   });
 });
 
 
-describe("CircleCI logs", () => {
-  test("recognizes both job URL forms only", () => {
-    for (const url of ["https://circleci.com/gh/acme/app/42?x=1#log", "https://app.circleci.com/pipelines/github/acme/app/123/workflows/abc/jobs/42", "https://app.circleci.com/pipelines/gh/acme/app/123/workflows/abc/jobs/42#log"]) {
-      expect(parseCircleCiJobUrl(url)).toEqual({ org: "acme", repo: "app", job: "42" });
+const ORG = "11111111-1111-4111-8111-111111111111";
+const PROJ = "22222222-2222-4222-8222-222222222222";
+const WF = "640196a0-dcfd-432f-83f5-9ddfc2689a19";
+const appSlug = `circleci/${ORG}/${PROJ}`;
+
+async function withCircleToken<T>(token: string | undefined, run: () => Promise<T>): Promise<T> {
+  const previous = { home: process.env.HOME, token: process.env.CIRCLECI_TOKEN, fallback: process.env.CIRCLE_TOKEN };
+  const home = mkdtempSync(join(tmpdir(), "tack-circle-home-"));
+  process.env.HOME = home;
+  delete process.env.CIRCLE_TOKEN;
+  if (token === undefined) delete process.env.CIRCLECI_TOKEN; else process.env.CIRCLECI_TOKEN = token;
+  try { return await run(); }
+  finally {
+    for (const [key, value] of [["HOME", previous.home], ["CIRCLECI_TOKEN", previous.token], ["CIRCLE_TOKEN", previous.fallback]] as const) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
-    expect(parseCircleCiJobUrl(link)).toBeNull();
-    expect(parseCircleCiJobUrl("https://example.com/gh/acme/app/42")).toBeNull();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function circleItem(url: string, name = "unit") {
+  return { ...normalizeCiFailures([{ ...failed, name, link: url }], "abc", [])[0]!, url };
+}
+
+describe("CircleCI URL parsing", () => {
+  test("legacy gh job URL maps to the gh slug and tolerates query and fragment", () => {
+    expect(parseCircleCiUrl("https://circleci.com/gh/acme/app/42?x=1#log")).toEqual({ kind: "job", slug: "gh/acme/app", job: "42" });
   });
 
+  test("pipeline job URLs keep their vcs in the slug", () => {
+    for (const vcs of ["github", "gh", "bitbucket", "bb"]) {
+      expect(parseCircleCiUrl(`https://app.circleci.com/pipelines/${vcs}/acme/app/123/workflows/abc/jobs/42#log`))
+        .toEqual({ kind: "job", slug: `${vcs}/acme/app`, job: "42" });
+    }
+  });
+
+  test("GitHub App job URL uses the circleci org/project UUID slug", () => {
+    expect(parseCircleCiUrl(`https://app.circleci.com/pipelines/circleci/${ORG}/${PROJ}/9/workflows/${WF}/jobs/17`))
+      .toEqual({ kind: "job", slug: appSlug, job: "17" });
+  });
+
+  test("app.circleci.com/jobs URL parses as a job", () => {
+    expect(parseCircleCiUrl("https://app.circleci.com/jobs/github/acme/app/42")).toEqual({ kind: "job", slug: "github/acme/app", job: "42" });
+  });
+
+  test("workflow-only URLs parse to the workflow id", () => {
+    for (const url of [
+      `https://app.circleci.com/pipelines/circleci/${ORG}/${PROJ}/9/workflows/${WF}`,
+      `https://circleci.com/workflow-run/${WF}?x=1`,
+      `https://app.circleci.com/workflow-run/${WF}`,
+      `https://other.circleci.com/anything/workflows/${WF}#x`,
+    ]) expect(parseCircleCiUrl(url)).toEqual({ kind: "workflow", workflowId: WF });
+  });
+
+  test("non-CircleCI hosts and unrelated CircleCI paths are rejected", () => {
+    expect(parseCircleCiUrl(link)).toBeNull();
+    expect(parseCircleCiUrl("https://example.com/gh/acme/app/42")).toBeNull();
+    expect(parseCircleCiUrl(`https://evilcircleci.com/workflow-run/${WF}`)).toBeNull();
+    expect(parseCircleCiUrl("https://circleci.com/dashboard")).toBeNull();
+    expect(parseCircleCiUrl("not a url")).toBeNull();
+  });
+});
+
+describe("CircleCI logs", () => {
   test("fetches failed output without forwarding the token and redacts it", async () => {
-    const previous = process.env.CIRCLECI_TOKEN;
-    process.env.CIRCLECI_TOKEN = "secret-token";
     const calls: Array<[string, RequestInit | undefined]> = [];
     const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
       calls.push([String(url), init]);
@@ -213,43 +270,97 @@ describe("CircleCI logs", () => {
         ? Response.json({ steps: [{ actions: [{ status: "success", output_url: "https://output/success" }, { failed: true, output_url: "https://output/failure" }] }] })
         : Response.json([{ message: "offense ``` secret-token\n" }]);
     }) as typeof fetch;
-    try {
-      const item = { ...normalizeCiFailures([failed], "abc", [])[0]!, url: "https://circleci.com/gh/acme/app/42" };
-      const [result] = await enrichCiLogs(".", [item], fetcher);
+    await withCircleToken("secret-token", async () => {
+      const [result] = await enrichCiLogs(".", [circleItem("https://circleci.com/gh/acme/app/42")], fetcher);
       expect(calls[0]![0]).toBe("https://circleci.com/api/v1.1/project/github/acme/app/42");
       expect(calls[0]![1]?.headers).toEqual({ "Circle-Token": "secret-token" });
+      expect(calls[1]![0]).toBe("https://output/failure");
       expect(calls[1]![1]?.headers).toBeUndefined();
       expect(result!.body).toContain("Failed job log (untrusted):\n````text\noffense ``` [redacted]");
       expect(result!.body).not.toContain("secret-token");
-    } finally { if (previous === undefined) delete process.env.CIRCLECI_TOKEN; else process.env.CIRCLECI_TOKEN = previous; }
+    });
   });
 
-  test("missing token leaves a clear missing-log message", async () => {
-    const previous = { home: process.env.HOME, token: process.env.CIRCLECI_TOKEN, fallback: process.env.CIRCLE_TOKEN };
-    const home = mkdtempSync(join(tmpdir(), "tack-circle-home-"));
-    process.env.HOME = home;
-    delete process.env.CIRCLECI_TOKEN;
-    delete process.env.CIRCLE_TOKEN;
-    try {
-      const item = { ...normalizeCiFailures([failed], "abc", [])[0]!, url: "https://circleci.com/gh/acme/app/42" };
-      const [result] = await enrichCiLogs(".", [item], (async () => { throw new Error("unexpected fetch"); }) as typeof fetch);
-      expect(result!.body).toEndWith("No job log could be fetched for this check.");
-    } finally {
-      for (const [key, value] of [["HOME", previous.home], ["CIRCLECI_TOKEN", previous.token], ["CIRCLE_TOKEN", previous.fallback]] as const) {
-        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  function workflowFetcher(jobs: unknown[], calls: Array<[string, RequestInit | undefined]>) {
+    return (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      calls.push([u, init]);
+      if (u === `https://circleci.com/api/v2/workflow/${WF}/job`) return Response.json({ items: jobs, next_page_token: null });
+      if (u.startsWith("https://circleci.com/api/v1.1/project/")) {
+        const n = u.split("/").pop();
+        return Response.json({ steps: [{ actions: [{ failed: true, output_url: `https://output/${n}` }] }] });
       }
-      rmSync(home, { recursive: true, force: true });
-    }
+      return Response.json([{ message: `error from ${u.split("/").pop()} token-xyz` }]);
+    }) as typeof fetch;
+  }
+
+  const wfUrl = `https://app.circleci.com/pipelines/circleci/${ORG}/${PROJ}/9/workflows/${WF}`;
+
+  test("workflow URL resolves the job matching the check name and fetches its log via the circleci slug", async () => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const jobs = [
+      { name: "lint", status: "failed", job_number: 5, project_slug: appSlug },
+      { name: "docker-build-python", status: "failed", job_number: 6, project_slug: appSlug },
+    ];
+    await withCircleToken("token-xyz", async () => {
+      const [result] = await enrichCiLogs(".", [circleItem(wfUrl, "ci/circleci: cit/docker-build-python")], workflowFetcher(jobs, calls));
+      expect(calls[0]![0]).toBe(`https://circleci.com/api/v2/workflow/${WF}/job`);
+      expect(calls[1]![0]).toBe(`https://circleci.com/api/v1.1/project/${appSlug}/6`);
+      expect(calls).toHaveLength(3);
+      expect(result!.body).toContain("error from 6 [redacted]");
+      expect(result!.body).not.toContain("token-xyz");
+      for (const [url, init] of calls) {
+        if (url.startsWith("https://circleci.com/api/")) expect(init?.headers).toEqual({ "Circle-Token": "token-xyz" });
+        else expect(init?.headers).toBeUndefined();
+      }
+    });
   });
 
-  test("HTTP errors leave a clear missing-log message", async () => {
-    const previous = process.env.CIRCLECI_TOKEN;
-    process.env.CIRCLECI_TOKEN = "secret-token";
-    try {
-      const item = { ...normalizeCiFailures([failed], "abc", [])[0]!, url: "https://circleci.com/gh/acme/app/42" };
-      const [result] = await enrichCiLogs(".", [item], (async () => new Response("error", { status: 403 })) as typeof fetch);
-      expect(result!.body).toEndWith("No job log could be fetched for this check.");
+  test("workflow URL with no name match falls back to every failed job and labels each excerpt", async () => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const jobs = [
+      { name: "build", status: "success", job_number: 1, project_slug: appSlug },
+      { name: "lint", status: "failed", job_number: 2, project_slug: appSlug },
+      { name: "deploy", status: "timedout", job_number: 3, project_slug: appSlug },
+    ];
+    await withCircleToken("token-xyz", async () => {
+      const [result] = await enrichCiLogs(".", [circleItem(wfUrl, "cit/other")], workflowFetcher(jobs, calls));
+      expect(result!.body).toContain("[job: lint]");
+      expect(result!.body).toContain("[job: deploy]");
+      expect(result!.body).toContain("error from 2");
+      expect(result!.body).toContain("error from 3");
+      expect(result!.body).not.toContain("error from 1");
+    });
+  });
+
+  test("missing token explains how to set one up without fetching", async () => {
+    await withCircleToken(undefined, async () => {
+      const [result] = await enrichCiLogs(".", [circleItem("https://circleci.com/gh/acme/app/42")], (async () => { throw new Error("unexpected fetch"); }) as typeof fetch);
+      expect(result!.body).toEndWith("No job log could be fetched for this check (no CircleCI API token: set CIRCLECI_TOKEN or run circleci setup).");
+    });
+  });
+
+  test("HTTP errors report the status and never the response body or token", async () => {
+    await withCircleToken("secret-token", async () => {
+      const [result] = await enrichCiLogs(".", [circleItem("https://circleci.com/gh/acme/app/42")], (async () => new Response("secret-token leaked", { status: 404 })) as typeof fetch);
+      expect(result!.body).toEndWith("No job log could be fetched for this check (CircleCI API HTTP 404).");
       expect(result!.body).not.toContain("secret-token");
-    } finally { if (previous === undefined) delete process.env.CIRCLECI_TOKEN; else process.env.CIRCLECI_TOKEN = previous; }
+    });
+  });
+
+  test("an unparseable CircleCI URL reports an unrecognised URL", async () => {
+    const [result] = await enrichCiLogs(".", [circleItem("https://circleci.com/dashboard")], (async () => { throw new Error("unexpected fetch"); }) as typeof fetch);
+    expect(result!.body).toEndWith("No job log could be fetched for this check (unrecognised CircleCI URL).");
+  });
+
+  test("a job with no failed steps reports that, and a timeout reports a timeout", async () => {
+    await withCircleToken("secret-token", async () => {
+      const empty = (async () => Response.json({ steps: [{ actions: [{ status: "success" }] }] })) as typeof fetch;
+      const [none] = await enrichCiLogs(".", [circleItem("https://circleci.com/gh/acme/app/42")], empty);
+      expect(none!.body).toEndWith("(no failed steps found).");
+      const slow = (async () => { throw new DOMException("timed out", "TimeoutError"); }) as typeof fetch;
+      const [timeout] = await enrichCiLogs(".", [circleItem("https://circleci.com/gh/acme/app/42")], slow);
+      expect(timeout!.body).toEndWith("(request timed out).");
+    });
   });
 });
