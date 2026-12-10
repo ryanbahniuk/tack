@@ -117,7 +117,7 @@ test("Claude lists Claude Code read denies with sources and says readPaths can't
 });
 
 test("Claude without any read denies gets no deny list", () => {
-  expect(sandboxSection({ runtime: "claude", claudeReadDenies: [] })).not.toContain("Claude Code read denies:");
+  expect(sandboxSection({ runtime: "claude", claudeReadDenies: [] })).not.toContain("Claude Code read deny rules");
 });
 
 test("Grok lists Tack's own credential denies, not Claude Code's", () => {
@@ -129,7 +129,7 @@ test("Grok lists Tack's own credential denies, not Claude Code's", () => {
 
 test("Codex gets no deny list", () => {
   const section = sandboxSection({ runtime: "codex", claudeReadDenies: [managedDeny] });
-  expect(section).not.toContain("Claude Code read denies:");
+  expect(section).not.toContain("Claude Code read deny rules");
   expect(section).not.toContain("~/.ssh");
 });
 
@@ -202,7 +202,7 @@ test("every runtime and working agent kind uses run_task for dependency resoluti
   }
 });
 
- test("Rails read-deny guidance is Claude-only", () => {
+test("Rails read-deny guidance is Claude-only", () => {
   const claude = sandboxSection({ runtime: "claude" });
   for (const phrase of ["/**/credentials/**", "bin/rails generate migration", "bin/rails db:migrate", "Never hand-write", "unsandboxedCommands"]) expect(claude).toContain(phrase);
   expect(sandboxSection({ runtime: "codex" })).not.toContain("Frameworks such as Rails");
