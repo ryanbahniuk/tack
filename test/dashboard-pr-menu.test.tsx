@@ -8,7 +8,7 @@ import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import {
   createSession, deleteSession, getSession, getSessionPr, listSessionPrs, setSessionPrFixEnabled,
-  setSessionPrFixEnabledForPr, upsertSessionPr,
+  setSessionPrFixEnabledForPr, setSessionPrStatus, upsertSessionPr,
 } from "../src/db";
 import * as repositories from "../src/db/repositories";
 import * as opener from "../src/cli/open-url";
@@ -18,7 +18,7 @@ import * as review from "../src/session/review";
 
 const URL_BASE = "https://github.com/acme/app/pull";
 
-async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[] }) {
+async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[]; statuses?: Record<number, { state: string; ci?: "passing"; review?: "approved" }> }) {
   const config = {
     projects: [{ name: "app", path: process.cwd() }], personas: (opts.personas ?? []).map(name => ({ name, description: name })),
     readme: { publisher: "local" }, prWatch: { intervalSeconds: 3600, enabled: true },
@@ -30,6 +30,8 @@ async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[];
   // Flags are set before the first render; the dashboard only re-snapshots every second.
   if (opts.sessionFixOff) setSessionPrFixEnabled(session.id, false);
   for (const n of opts.prFixOff ?? []) setSessionPrFixEnabledForPr(prRows[n - 1]!.id, false);
+  for (const [n, st] of Object.entries(opts.statuses ?? {}))
+    setSessionPrStatus(prRows[Number(n) - 1]!.id, { state: st.state, mergeable: null, baseBranch: "main", headSha: null, ciStatus: st.ci ?? null, reviewStatus: st.review ?? null });
   const prs = await import("../src/projects/prs");
   const jira = await import("../src/projects/jira");
   const spies = {
@@ -101,13 +103,22 @@ test("several PRs show the target step; All PRs opens every PR", async () => {
   try {
     await ui.press("p");
     expect(ui.frame()).toContain("All PRs (2)");
-    expect(ui.frame()).toContain("#1 Change 1 · app · open");
-    expect(ui.frame()).toContain("#2 Change 2 · app · open · pr-fix off");
+    expect(ui.frame()).toContain("#1 ● open · app · Change 1");
+    expect(ui.frame()).toContain("#2 ● open pr-fix off · app · Change 2");
     await ui.press("\r");
     expect(ui.frame()).toContain(`PR actions · ${ui.id}`);
     await ui.press("o");
     expect(ui.spies.open.mock.calls).toEqual([[`${URL_BASE}/1`], [`${URL_BASE}/2`]]);
     expect(ui.frame()).toContain("opened 2 PRs in browser");
+  } finally { ui.cleanup(); }
+});
+
+test("target step shows state, CI and review icons from the shared helpers", async () => {
+  const ui = await mount({ prs: 2, statuses: { 1: { state: "merged" }, 2: { state: "open", ci: "passing", review: "approved" } } });
+  try {
+    await ui.press("p");
+    expect(ui.frame()).toContain("#1 ✔ merged · app · Change 1");
+    expect(ui.frame()).toContain("#2 ● open CI ✔ passing ✔ approved · app · Change 2");
   } finally { ui.cleanup(); }
 });
 
