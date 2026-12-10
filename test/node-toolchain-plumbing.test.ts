@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { prepareAgent, runAgent } from "../src/agent/execute";
-import { runAgentInstaller } from "../src/agent/installer";
+import { runAgentTask } from "../src/agent/task";
 import { ConfigSchema } from "../src/config/schema";
 import { createSession, deleteSession, setAgentWorktree } from "../src/db";
 import { ClaudeRuntime } from "../src/runtimes/claude";
@@ -65,7 +65,7 @@ for (const resolved of [true, false]) test(`runAgent ${resolved ? "prepends nvm 
     expect(seen!.env!.PATH!.split(delimiter)[0]).toBe(bin);
     expect(Object.keys(seen!.env!)).toEqual(["PATH"]);
     expect(unreadable.mock.calls[0]![1]!.PATH).toBe(seen!.env!.PATH);
-    expect(context).toContain(`Node v24.1.0 from nvm (\`${bin}\`) is first on PATH for your shell and for \`run_installer\`.`);
+    expect(context).toContain(`Node v24.1.0 from nvm (\`${bin}\`) is first on PATH for your shell and for \`run_task\`.`);
     expect(context).toContain(`These PATH directories are unreadable in the sandbox, so tools in them won't run: ${bin}`);
   } else {
     expect(seen!.env).toBeUndefined();
@@ -76,7 +76,7 @@ for (const resolved of [true, false]) test(`runAgent ${resolved ? "prepends nvm 
 for (const resolved of [true, false]) test(`installer ${resolved ? "prepends the worktree nvm bin" : "inherits the same environment without a resolved bin"}`, async () => {
   if (resolved) install();
   const { config, agent } = fixture(); setAgentWorktree(agent.id, dir, "test");
-  await runAgentInstaller(agent.session_id, agent.id, "npm ci", {
+  await runAgentTask(agent.session_id, agent.id, "npm ci", {
     loadConfig: async () => config,
     spawn: (_argv, options) => {
       if (resolved) {
@@ -103,7 +103,7 @@ for (const Runtime of [ClaudeRuntime, CodexRuntime, GrokRuntime]) test(`${Runtim
 });
 
 test("restart guidance retries earlier sandbox, toolchain and installer blockers under current instructions", () => {
-  expect(RESTART_MESSAGE).toContain("Re-read your current instructions, especially the sandbox and run_installer guidance");
+  expect(RESTART_MESSAGE).toContain("Re-read your current instructions, especially the sandbox and run_task guidance");
   expect(RESTART_MESSAGE).toContain("Use continue_agent once on agents that stopped on sandbox, toolchain or installer problems");
   expect(RESTART_MESSAGE).toContain("Do not repeat earlier advice for the human to run commands or change config until a retry under the current code fails");
 });

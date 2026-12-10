@@ -57,6 +57,7 @@ export const DEFAULT_UNSANDBOXED_COMMANDS = [
   "npm install", "npm ci", "yarn install", "yarn add", "pnpm install", "pnpm add",
   "bun install", "bun add", "pip install", "uv sync", "uv add", "uv pip install",
   "poetry install", "poetry lock", "go mod download", "cargo fetch",
+  "bin/rails generate", "bin/rails db:migrate", "bin/rails db:rollback",
 ];
 
 export const AgentSandboxSchema = z.object({

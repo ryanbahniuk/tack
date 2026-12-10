@@ -533,11 +533,10 @@ repo if it isn't configured yet.
 
 ### Agent sandbox
 
-Worktree agents run sandboxed, except for installer commands described below: their shell commands can't reach the network or
+Worktree agents run sandboxed, except for listed app tasks described below: their shell commands can't reach the network or
 read and write outside their worktree. Other commands that need additional hosts or paths can use an opt-in allowlist:
 
-Agents use the `tack` coordination tool `run_installer` for dependency installs
-and resolution. Other sandboxed commands report any additional entries they need.
+Agents use the `tack` coordination tool `run_task` for dependency installs and project scripts. Other sandboxed commands report any additional entries they need.
 
 ```ts
 agentSandbox: {
@@ -564,25 +563,28 @@ agentSandbox: {
   `readPaths` entry at or under a `writePaths` entry, since writable paths are
   readable too. `read_config` lists these under `effective.agentSandbox.redundant`
   next to the resolved `readable`, `writable` and `allowedDomains`.
-- **Installer commands (all runtimes).** Use `run_installer` with a plain command.
+- **App tasks (all runtimes).** Use `run_task` with a plain command.
   By default these subcommands are allowed:
   `bundle install`, `bundle update`, `bundle lock`, `bundle add`, `gem install`,
   `npm install`, `npm ci`, `yarn install`, `yarn add`, `pnpm install`, `pnpm add`,
   `bun install`, `bun add`, `pip install`, `uv sync`, `uv add`, `uv pip install`,
-  `poetry install`, `poetry lock`, `go mod download`, and `cargo fetch`.
+  `poetry install`, `poetry lock`, `go mod download`, `cargo fetch`,
+  `bin/rails generate`, `bin/rails db:migrate`, and `bin/rails db:rollback`.
   Set `agentSandbox.unsandboxedCommands` to replace the defaults, or `[]` to opt out;
   a project's list adds to the top-level list. Plain entries match whole-word
   command prefixes; glob entries match the full command. Shell syntax, quoted
-  arguments and executable paths are rejected. Tack spawns argv without a shell
+  arguments and unsafe executable paths are rejected. Repo-relative scripts require a plain
+  matching entry and must resolve to a regular file inside the real worktree; glob
+  entries cannot authorize executable paths. Tack spawns argv without a shell
   in the agent's DB-recorded worktree, with its inherited environment and the
   project's installed nvm Node first on PATH when resolved (see PATH tools below).
   One call per agent runs at a time, with a 20-minute timeout that kills the process tree.
   Results include exit status, duration and a 30k-character combined output tail;
   the full output is saved in the agent log. Screenshot agents do not expose it.
-  Installers and their install scripts, Gemfiles and native extensions run outside
+  Listed tasks, including migrations, generators, initializers, Gemfiles and install scripts, run outside
   the sandbox with full disk and network access, the same trade-off accepted for
-  excluded installers in #166. Claude's `sandbox.excludedCommands` stays unchanged;
-  agents must use `run_installer` for reliable execution.
+  excluded installers in #166. Claude's `sandbox.excludedCommands` includes the configured entries;
+  agents must use `run_task` for reliable execution.
 - **Claude Bun commands.** Sandbox restrictions on reading worktree parent directories
   prevent `bun run`, `bun test` and `bunx` from starting (`CouldntReadCurrentDirectory`);
   `readPaths` cannot fix this. A per-project `unsandboxedCommands` entry for each
@@ -592,7 +594,7 @@ agentSandbox: {
   Tack follows aliases (up to five hops), including `lts/*`, and chooses the highest
   installed matching version; `node` and `stable` choose the highest installed version.
   It uses `NVM_DIR` or `~/.nvm`, never runs nvm or installs Node, and prepends the
-  resolved bin directory to PATH for agent shells and `run_installer`. Unresolved
+  resolved bin directory to PATH for agent shells and `run_task`. Unresolved
   versions leave PATH unchanged. The agent context names the selected version and
   reports its bin directory if unreadable. `read_config` reports home-directory PATH
   entries inaccessible to Claude agents as `effective.agentSandbox.pathUnreadable`, including per project.
