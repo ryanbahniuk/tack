@@ -19,7 +19,7 @@ import * as jirawatch from "../src/jirawatch/watch";
 
 const URL_BASE = "https://github.com/acme/app/pull";
 
-async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[]; empty?: boolean; jira?: boolean; ticket?: boolean }) {
+async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[]; empty?: boolean; jira?: boolean; ticket?: boolean; tickets?: { key: string; status: string; statusCategory: string; title?: string }[] }) {
   const config = {
     projects: [], personas: (opts.personas ?? []).map(name => ({ name, description: name })),
     readme: { publisher: "local" }, prWatch: { intervalSeconds: 3600, enabled: true },
@@ -27,6 +27,7 @@ async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[];
   } as unknown as TackConfig;
   const session = createSession({});
   if (opts.ticket) upsertSessionJiraTicket({ sessionId: session.id, key: "MISSION-7", status: "To Do", statusCategory: "new" });
+  for (const t of opts.tickets ?? []) upsertSessionJiraTicket({ sessionId: session.id, ...t });
   for (let n = 1; n <= opts.prs; n++)
     upsertSessionPr({ sessionId: session.id, url: `${URL_BASE}/${n}`, number: n, title: `Change ${n}`, state: "open", projectName: "app", headBranch: `b${n}` });
   const prRows = listSessionPrs(session.id).sort((a, b) => a.number! - b.number!);
@@ -158,5 +159,39 @@ test("p in the ticket menu no longer polls Jira", async () => {
     await ui.press("p");
     expect(ui.spies.jira).not.toHaveBeenCalled();
     expect(ui.frame()).not.toContain("polling Jira");
+  } finally { ui.cleanup(); }
+});
+
+test("ticket menu lists each linked ticket with its status glyph and status", async () => {
+  const ui = await mount({ prs: 0, tickets: [
+    { key: "MISSION-1", status: "To Do", statusCategory: "new", title: "First thing" },
+    { key: "MISSION-2", status: "In Review", statusCategory: "indeterminate" },
+    { key: "MISSION-3", status: "Done", statusCategory: "done" },
+  ] });
+  try {
+    await ui.press("t");
+    expect(ui.frame()).toContain("MISSION-1 ○ To Do  First thing");
+    expect(ui.frame()).toContain("MISSION-2 ● In Review");
+    expect(ui.frame()).toContain("MISSION-3 ✔ Done");
+  } finally { ui.cleanup(); }
+});
+
+test("ticket menu hint names the o/t/c actions", async () => {
+  const ui = await mount({ prs: 0 });
+  try {
+    await ui.press("t");
+    expect(ui.frame()).toContain("o/t/c");
+    expect(ui.frame()).not.toContain("o/t/p");
+  } finally { ui.cleanup(); }
+});
+
+test("ticket menu caps its ticket list to the terminal height and counts the rest", async () => {
+  const tickets = Array.from({ length: 80 }, (_, i) => ({ key: `MISSION-${i + 1}`, status: "To Do", statusCategory: "new" }));
+  const ui = await mount({ prs: 0, tickets });
+  try {
+    await ui.press("t");
+    expect(ui.frame()).toContain("MISSION-1 ○ To Do");
+    expect(ui.frame()).not.toContain("MISSION-80 ");
+    expect(ui.frame()).toMatch(/\+\d+ more/);
   } finally { ui.cleanup(); }
 });
