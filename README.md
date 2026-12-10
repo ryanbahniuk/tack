@@ -371,8 +371,10 @@ chat, use `/review <persona> [focus…]` and `/pr-fix [on|off]`.
   later moves the PR back to draft, Tack respects that.
 - **Fixes.** New review feedback, failing CI on the PR head (`fixCi`) or a merge
   conflict spawns a `pr_fix` agent (from `roles.agent`). CI fixes wait for the suite
-  to settle and include bounded GitHub Actions failure logs. Agents reproduce the
-  failure locally and fix code or tests. Unrelated flaky or infrastructure failures
+  to settle and include bounded failed-job logs from GitHub Actions and CircleCI (needs
+  `CIRCLECI_TOKEN`, `CIRCLE_TOKEN` or `circleci setup`). Agents fix from the log and
+  verify with credential-free local checks (no ECR pulls or Docker builds); without a
+  log they run the job command only if it works locally, otherwise decline. Unrelated flaky or infrastructure failures
   are reported without changes. `maxFixRunsPerDay` caps automatic runs per PR per
   rolling 24h; failed runs count, and supervisor `fix_pr` runs are exempt. Bot
   PR-summary comments are ignored.

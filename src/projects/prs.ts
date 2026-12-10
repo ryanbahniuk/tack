@@ -571,10 +571,27 @@ export function normalizeCiFailures(
 const CI_LOG_MAX_LINES = 200;
 const CI_LOG_MAX_BYTES = 20_000;
 
-export function parseCircleCiJobUrl(url: string): { org: string; repo: string; job: string } | null {
-  const match = /^https:\/\/circleci\.com\/gh\/([^/?#]+)\/([^/?#]+)\/(\d+)(?:[?#].*)?$/.exec(url)
-    ?? /^https:\/\/app\.circleci\.com\/pipelines\/(?:github|gh)\/([^/?#]+)\/([^/?#]+)\/[^/?#]+\/workflows\/[^/?#]+\/jobs\/(\d+)(?:[?#].*)?$/.exec(url);
-  return match ? { org: match[1]!, repo: match[2]!, job: match[3]! } : null;
+export type CircleCiTarget =
+  | { kind: "job"; slug: string; job: string }
+  | { kind: "workflow"; workflowId: string };
+
+const CIRCLE_VCS = "github|gh|bitbucket|bb|circleci";
+const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+
+/** Recognizes CircleCI job and workflow URLs; anything else (other hosts included) is null. */
+export function parseCircleCiUrl(url: string): CircleCiTarget | null {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return null; }
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol !== "https:" || (host !== "circleci.com" && !host.endsWith(".circleci.com"))) return null;
+  const path = parsed.pathname.replace(/\/+$/, "");
+  const job = (slug: string, n: string): CircleCiTarget => ({ kind: "job", slug, job: n });
+  let m: RegExpExecArray | null;
+  if (host === "circleci.com" && (m = /^\/gh\/([^/]+)\/([^/]+)\/(\d+)$/.exec(path))) return job(`gh/${m[1]}/${m[2]}`, m[3]!);
+  if ((m = new RegExp(`^/pipelines/(${CIRCLE_VCS})/([^/]+)/([^/]+)/[^/]+/workflows/[^/]+/jobs/(\\d+)$`).exec(path))) return job(`${m[1]}/${m[2]}/${m[3]}`, m[4]!);
+  if ((m = new RegExp(`^/jobs/(${CIRCLE_VCS})/([^/]+)/([^/]+)/(\\d+)$`).exec(path))) return job(`${m[1]}/${m[2]}/${m[3]}`, m[4]!);
+  m = new RegExp(`(?:^|/)(?:workflows|workflow-run)/(${UUID})(?:/|$)`).exec(path);
+  return m ? { kind: "workflow", workflowId: m[1]! } : null;
 }
 
 function circleCiToken(): string | undefined {
@@ -593,36 +610,103 @@ function formatCiLog(log: string): string | null {
   return `Failed job log (untrusted):\n${fence}text\n${tail}\n${fence}`;
 }
 
-async function circleCiLog(job: { org: string; repo: string; job: string }, fetcher: typeof fetch): Promise<string> {
-  const token = circleCiToken();
-  if (!token) throw new Error();
-  const response = await fetcher(`https://circleci.com/api/v1.1/project/github/${job.org}/${job.repo}/${job.job}`, {
-    headers: { "Circle-Token": token }, signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) throw new Error();
-  const data = await response.json() as { steps: Array<{ actions: Array<{ failed?: boolean; status?: string; output_url?: string }> }> };
-  const actions = data.steps.flatMap(step => step.actions).filter(action =>
+/** A missing-log cause with a fixed, secret-free phrase that is safe to show the agent. */
+class CiLogError extends Error {
+  constructor(readonly reason: string) { super(reason); }
+}
+
+async function circleCiGet(fetcher: typeof fetch, url: string, token?: string): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetcher(url, { ...(token ? { headers: { "Circle-Token": token } } : {}), signal: AbortSignal.timeout(15_000) });
+  } catch (error) {
+    const name = (error as { name?: string } | null)?.name;
+    throw new CiLogError(name === "TimeoutError" || name === "AbortError" ? "request timed out" : "CircleCI request failed");
+  }
+  if (!response.ok) throw new CiLogError(`CircleCI API HTTP ${response.status}`);
+  return response;
+}
+
+function normalizeCheckName(name: string): string {
+  return name.trim().replace(/^ci\/circleci:\s*/, "");
+}
+
+function jobNamesMatch(jobName: string, checkName: string): boolean {
+  const a = normalizeCheckName(jobName);
+  const b = normalizeCheckName(checkName);
+  return !!a && !!b && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`));
+}
+
+interface CircleWorkflowJob { name?: string; status?: string; job_number?: number; project_slug?: string }
+
+async function circleCiWorkflowJobs(workflowId: string, checkName: string, token: string, fetcher: typeof fetch): Promise<CircleWorkflowJob[]> {
+  const jobs: CircleWorkflowJob[] = [];
+  let pageToken: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const query = pageToken ? `?page-token=${encodeURIComponent(pageToken)}` : "";
+    const data = await (await circleCiGet(fetcher, `https://circleci.com/api/v2/workflow/${workflowId}/job${query}`, token)).json() as
+      { items?: CircleWorkflowJob[]; next_page_token?: string | null };
+    jobs.push(...(data.items ?? []));
+    pageToken = data.next_page_token || undefined;
+    if (!pageToken) break;
+  }
+  const runnable = jobs.filter(job => job.job_number !== undefined && job.project_slug);
+  const named = runnable.filter(job => job.name && jobNamesMatch(job.name, checkName));
+  if (named.length) return named;
+  return runnable.filter(job => ["failed", "infrastructure_fail", "timedout"].includes(job.status ?? ""));
+}
+
+async function circleCiJobLog(slug: string, job: string | number, token: string, fetcher: typeof fetch): Promise<string> {
+  const apiSlug = slug.replace(/^gh\//, "github/").replace(/^bb\//, "bitbucket/");
+  const data = await (await circleCiGet(fetcher, `https://circleci.com/api/v1.1/project/${apiSlug}/${job}`, token)).json() as
+    { steps?: Array<{ actions?: Array<{ failed?: boolean; status?: string; output_url?: string }> }> };
+  const actions = (data.steps ?? []).flatMap(step => step.actions ?? []).filter(action =>
     action.failed === true || (action.status && !["success", "running"].includes(action.status.toLowerCase())));
   const outputs = await Promise.all(actions.filter(action => action.output_url).map(async action => {
-    const output = await fetcher(action.output_url!, { signal: AbortSignal.timeout(15_000) });
-    if (!output.ok) throw new Error();
-    const messages = await output.json() as Array<{ message: string }>;
+    const messages = await (await circleCiGet(fetcher, action.output_url!)).json() as Array<{ message: string }>;
     return messages.map(entry => entry.message).join("");
   }));
-  return outputs.join("").split(token).join("[redacted]");
+  return outputs.join("");
+}
+
+async function circleCiLog(target: CircleCiTarget, checkName: string, fetcher: typeof fetch): Promise<string> {
+  const token = circleCiToken();
+  if (!token) throw new CiLogError("no CircleCI API token: set CIRCLECI_TOKEN or run circleci setup");
+  const parts: string[] = [];
+  if (target.kind === "job") parts.push(await circleCiJobLog(target.slug, target.job, token, fetcher));
+  else {
+    const jobs = await circleCiWorkflowJobs(target.workflowId, checkName, token, fetcher);
+    const logs = await Promise.all(jobs.map(job => circleCiJobLog(job.project_slug!, job.job_number!, token, fetcher)));
+    logs.forEach((log, i) => { if (log.trim()) parts.push(jobs.length > 1 ? `[job: ${jobs[i]!.name ?? jobs[i]!.job_number}]\n${log}` : log); });
+  }
+  return parts.join("\n").split(token).join("[redacted]");
+}
+
+async function ciLogFor(repoPath: string, item: PrFeedbackItem, fetcher: typeof fetch): Promise<string> {
+  const gha = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/job\/(\d+)(?:[/?#]|$)/.exec(item.url);
+  if (gha) {
+    try { return await runOk(["gh", "run", "view", gha[1]!, "--job", gha[2]!, "--log-failed"], repoPath, "gh run view"); }
+    catch { throw new CiLogError("gh run view failed"); }
+  }
+  let host = "";
+  try { host = new URL(item.url).hostname.toLowerCase(); } catch {}
+  if (host !== "circleci.com" && !host.endsWith(".circleci.com")) throw new CiLogError("not a supported CI provider");
+  const target = parseCircleCiUrl(item.url);
+  if (!target) throw new CiLogError("unrecognised CircleCI URL");
+  return circleCiLog(target, item.body.split("\n")[0] ?? "", fetcher);
 }
 
 /** Agents cannot call gh, so collect bounded failed-job context before spawning. */
 export async function enrichCiLogs(repoPath: string, items: PrFeedbackItem[], fetcher: typeof fetch = fetch): Promise<PrFeedbackItem[]> {
   return Promise.all(items.map(async (item) => {
-    let formatted: string | null = null;
+    let note: string;
     try {
-      const match = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/job\/(\d+)(?:[/?#]|$)/.exec(item.url);
-      const circle = parseCircleCiJobUrl(item.url);
-      if (match) formatted = formatCiLog(await runOk(["gh", "run", "view", match[1]!, "--job", match[2]!, "--log-failed"], repoPath, "gh run view"));
-      else if (circle) formatted = formatCiLog(await circleCiLog(circle, fetcher));
-    } catch {}
-    return { ...item, body: `${item.body}\n\n${formatted ?? "No job log could be fetched for this check."}` };
+      note = formatCiLog(await ciLogFor(repoPath, item, fetcher)) ?? "No job log could be fetched for this check (no failed steps found).";
+    } catch (error) {
+      const reason = error instanceof CiLogError ? error.reason : "CircleCI request failed";
+      note = `No job log could be fetched for this check (${reason}).`;
+    }
+    return { ...item, body: `${item.body}\n\n${note}` };
   }));
 }
 

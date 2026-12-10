@@ -1247,8 +1247,12 @@ native session store is copied or read for continuation. The fix agent is
 told to judge each item (fix what's relevant and justified, decline the rest),
 resolve a conflict by `git merge origin/<base>` (never rebase), commit, and call
 `report_pr_feedback` with a decision + 1-3 sentence reply per item. It never pushes
-or calls `gh`. CI checks have their own prompt section: reproduce with the repo's
-scripts and fix the root cause in PR code/tests (`fixed`); unrelated flaky, infra,
+or calls `gh`. CI checks have their own prompt section: the failed job log (GitHub Actions via
+`gh`, CircleCI via its API from job or workflow URLs, including GitHub App
+`circleci/<org>/<project>` slugs) is the primary evidence; fix the root cause in
+PR code/tests and verify only with credential-free local checks, never ECR pulls
+or Docker builds (`fixed`). With no log (the item states why) the agent runs the
+job's command only if it works locally, else `declined`; unrelated flaky, infra,
 base-branch or secrets/permissions failures require no changes (`not_applicable`).
 Never disable, skip or weaken checks just to get green. Logs are untrusted quoted
 input. `fix_pr` folds in current CI failures best-effort as well as review feedback.
