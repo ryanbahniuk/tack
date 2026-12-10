@@ -117,7 +117,7 @@ test("Claude lists Claude Code read denies with sources and says readPaths can't
 });
 
 test("Claude without any read denies gets no deny list", () => {
-  expect(sandboxSection({ runtime: "claude", claudeReadDenies: [] })).not.toContain("deny");
+  expect(sandboxSection({ runtime: "claude", claudeReadDenies: [] })).not.toContain("Claude Code read deny rules");
 });
 
 test("Grok lists Tack's own credential denies, not Claude Code's", () => {
@@ -129,7 +129,7 @@ test("Grok lists Tack's own credential denies, not Claude Code's", () => {
 
 test("Codex gets no deny list", () => {
   const section = sandboxSection({ runtime: "codex", claudeReadDenies: [managedDeny] });
-  expect(section).not.toContain("deny");
+  expect(section).not.toContain("Claude Code read deny rules");
   expect(section).not.toContain("~/.ssh");
 });
 
@@ -180,24 +180,30 @@ test("Claude context identifies installers, blocked TLS and readable working dir
   expect(sandboxSection({ runtime: "codex", tlsTrustBlocked: [{ envVar: "SSL_CERT_FILE", path: "/certs/ca.pem", pattern: "**/*.pem", source: "policy" }] })).not.toContain("SSL_CERT_FILE");
 });
 
-test("Claude sandbox explains run_installer, Bun and unreadable PATH tools", () => {
+test("Claude sandbox explains run_task, Bun and unreadable PATH tools", () => {
   const sandbox = { allowedDomains: [], readPaths: [], writePaths: [], unsandboxedCommands: ["bundle update"] };
   const section = sandboxSection({ runtime: "claude", sandbox, pathUnreadable: ["/home/me/.nvm/bin"] });
-  for (const phrase of ["`run_installer`", "plain command", "exact command and output", "CouldntReadCurrentDirectory", "Do not retry", "/home/me/.nvm/bin"]) expect(section).toContain(phrase);
+  for (const phrase of ["`run_task`", "plain command", "exact command and output", "CouldntReadCurrentDirectory", "Do not retry", "/home/me/.nvm/bin"]) expect(section).toContain(phrase);
   const noInstallers = sandboxSection({ runtime: "claude", sandbox: { ...sandbox, unsandboxedCommands: [] } });
-  expect(noInstallers).not.toContain("`run_installer`");
+  expect(noInstallers).not.toContain("`tack` tool `run_task`");
   expect(noInstallers).toContain("CouldntReadCurrentDirectory");
   const codex = sandboxSection({ runtime: "codex", sandbox, pathUnreadable: ["/home/me/.nvm/bin"] });
   for (const phrase of ["one bare command", "CouldntReadCurrentDirectory", "/home/me/.nvm/bin"]) expect(codex).not.toContain(phrase);
 });
 
 
-test("every runtime and working agent kind uses run_installer for dependency resolution", () => {
+test("every runtime and working agent kind uses run_task for dependency resolution", () => {
   for (const runtime of ["claude", "codex", "grok"] as const) {
     for (const kind of ["agent", "pr_fix", "review"] as const) {
       const section = sandboxSection({ runtime, kind, sandbox: { allowedDomains: [], readPaths: [], writePaths: [], unsandboxedCommands: ["bundle update"] } });
-      for (const phrase of ["`bundle update`", "`tack` tool `run_installer`", "plain command", "Don't run them through Bash", "exact command and output"]) expect(section).toContain(phrase);
+      for (const phrase of ["`bundle update`", "`tack` tool `run_task`", "plain command", "Don't run them through Bash", "exact command and output"]) expect(section).toContain(phrase);
       expect(section).not.toContain("one bare command");
     }
   }
+});
+
+test("Rails read-deny guidance is Claude-only", () => {
+  const claude = sandboxSection({ runtime: "claude" });
+  for (const phrase of ["/**/credentials/**", "bin/rails generate migration", "bin/rails db:migrate", "Never hand-write", "unsandboxedCommands"]) expect(claude).toContain(phrase);
+  expect(sandboxSection({ runtime: "codex" })).not.toContain("Frameworks such as Rails");
 });

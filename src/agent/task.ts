@@ -1,40 +1,42 @@
 import { prependPath, resolveNvmNodeBin } from "./node-toolchain";
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve, isAbsolute } from "node:path";
 import { effectiveAgentSandbox } from "../config/load";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
 import type { TackConfig } from "../config/schema";
 import { getAgent } from "../db";
 import { LOGS_DIR } from "../paths";
 
-export function validateInstallerCommand(command: string, allowed: string[]): string[] {
-  const reject = () => { throw new Error(`Invalid installer command. Allowed entries: ${allowed.join(", ") || "(none)"}`); };
+export function validateTaskCommand(command: string, allowed: string[]): string[] {
+  const reject = () => { throw new Error(`Invalid task command. Allowed entries: ${allowed.join(", ") || "(none)"}`); };
   if (/[\x00-\x1f\x7f-\x9f;&|<>$`(){}\\'"*?~]/.test(command)) reject();
   const argv = command.trim().split(/\s+/).filter(Boolean);
-  if (!argv.length || argv[0]!.includes("/")) reject();
+  if (!argv.length) reject();
+  const pathCommand = argv[0]!.includes("/");
+  if (pathCommand && (isAbsolute(argv[0]!) || argv[0]!.split("/").some((part) => !part || part === "." || part === ".."))) reject();
   const joined = argv.join(" ");
   if (!allowed.some((entry) => {
     // Command globs span slashes in arguments; the stand-in cannot occur in input.
-    if (/[*?\[\]{}]/.test(entry)) return new Bun.Glob(entry.replaceAll("/", "\x01")).match(joined.replaceAll("/", "\x01"));
+    if (/[*?\[\]{}]/.test(entry)) return !pathCommand && new Bun.Glob(entry.replaceAll("/", "\x01")).match(joined.replaceAll("/", "\x01"));
     const prefix = entry.trim().split(/\s+/).filter(Boolean);
     return prefix.length > 0 && prefix.every((word, i) => word === argv[i]);
   })) reject();
   return argv;
 }
 
-export interface InstallerExit {
+export interface TaskExit {
   exitCode: number | null;
   signal?: string;
 }
 
-export type InstallerSpawner = (argv: string[], options: {
+export type TaskSpawner = (argv: string[], options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   onOutput: (text: string) => void;
-}) => { exited: Promise<InstallerExit>; kill: () => void };
+}) => { exited: Promise<TaskExit>; kill: () => void };
 
-const spawnInstaller: InstallerSpawner = (argv, options) => {
+const spawnTask: TaskSpawner = (argv, options) => {
   const child = spawn(argv[0]!, argv.slice(1), {
     cwd: options.cwd, env: options.env, shell: false, detached: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -54,31 +56,44 @@ const spawnInstaller: InstallerSpawner = (argv, options) => {
   };
 };
 
-export interface InstallerDeps {
+export interface TaskDeps {
   loadConfig: () => Promise<TackConfig>;
-  spawn?: InstallerSpawner;
+  spawn?: TaskSpawner;
   timeoutMs?: number;
 }
 
 const active = new Map<string, () => void>();
-export function stopInstaller(agentId: string): void { active.get(agentId)?.(); }
+export function stopTask(agentId: string): void { active.get(agentId)?.(); }
 
-export async function runAgentInstaller(sessionId: string, agentId: string, command: string, deps: InstallerDeps) {
-  if (active.has(agentId)) throw new Error("An installer is already running for this agent.");
+export async function runAgentTask(sessionId: string, agentId: string, command: string, deps: TaskDeps) {
+  if (active.has(agentId)) throw new Error("A task is already running for this agent.");
   let cancelled = false;
   active.set(agentId, () => { cancelled = true; });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const agent = getAgent(agentId);
-    if (!agent || agent.session_id !== sessionId || agent.kind === "screenshot") throw new Error("Installer requires a worktree agent in this session.");
-    if (!agent.worktree_path) throw new Error("Agent has no worktree_path for the installer.");
+    if (!agent || agent.session_id !== sessionId || agent.kind === "screenshot") throw new Error("Task requires a worktree agent in this session.");
+    if (!agent.worktree_path) throw new Error("Agent has no worktree_path for the task.");
     const config = await deps.loadConfig();
-    if (cancelled) throw new Error("Installer cancelled during shutdown.");
+    if (cancelled) throw new Error("Task cancelled during shutdown.");
     const { sandbox } = resolveSandboxPaths(effectiveAgentSandbox(config, agent.project_name));
-    const argv = validateInstallerCommand(command, sandbox?.unsandboxedCommands ?? []);
+    const argv = validateTaskCommand(command, sandbox?.unsandboxedCommands ?? []);
+    const loggedCommand = argv.join(" ");
+    if (argv[0]!.includes("/")) {
+      const executable = argv[0]!;
+      try {
+        const root = realpathSync(agent.worktree_path);
+        const target = realpathSync(resolve(agent.worktree_path, executable));
+        const rel = relative(root, target);
+        if (!rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel) || !statSync(target).isFile()) throw new Error();
+        argv[0] = target;
+      } catch {
+        throw new Error(`Executable ${executable} is not a file inside this agent's worktree`);
+      }
+    }
     const logPath = join(LOGS_DIR, sessionId, `${agentId}.log`);
     mkdirSync(dirname(logPath), { recursive: true });
-    appendFileSync(logPath, `\n$ run_installer ${argv.join(" ")}\n`);
+    appendFileSync(logPath, `\n$ run_task ${loggedCommand}\n`);
     const started = Date.now();
     const limit = 30_000;
     const marker = "[output truncated; full output in agent log]\n";
@@ -86,7 +101,7 @@ export async function runAgentInstaller(sessionId: string, agentId: string, comm
     let truncated = false;
     let timedOut = false;
     const nodeToolchain = resolveNvmNodeBin(agent.worktree_path);
-    const proc = (deps.spawn ?? spawnInstaller)(argv, {
+    const proc = (deps.spawn ?? spawnTask)(argv, {
       cwd: agent.worktree_path, env: nodeToolchain ? prependPath(process.env, nodeToolchain.bin) : process.env,
       onOutput: (text) => {
         appendFileSync(logPath, text);

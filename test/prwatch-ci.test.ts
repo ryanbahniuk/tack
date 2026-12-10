@@ -61,7 +61,7 @@ describe("CI prompt and replies", () => {
     expect(prompt).toContain("sourceId `ci:abc:CI/unit`");
     expect(prompt).toContain("> Tests failed");
     expect(prompt).toContain("run them locally");
-    expect(prompt).toContain("`run_installer`");
+    expect(prompt).toContain("`run_task`");
     expect(prompt).toContain("Never commit a speculative");
     expect(prompt).toContain("`declined`");
     expect(prompt).not.toContain("Read the log excerpt");

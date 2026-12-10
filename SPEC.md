@@ -1391,20 +1391,20 @@ supervisor never uses them to change an existing one.
   `RunOptions.env`, records the version and bin in the Sandbox context, and includes
   it in Claude's unreadable-PATH diagnostic. No resolution leaves PATH unchanged.
   Interactive and read-only runtime paths do not gain toolchain resolution.
-  All worktree agent runtimes expose `run_installer` on the coordination MCP
+  All worktree agent runtimes expose `run_task` on the coordination MCP
   server, except screenshot agents. It lazily loads config and resolves the same
   effective per-project sandbox as agent execution. The command must match an
   `unsandboxedCommands` whole-word prefix or full-command glob; shell metacharacters,
-  control characters and executable paths are rejected. It spawns argv without a
+  control characters and unsafe executable paths are rejected. Repo-relative scripts require a matching plain entry and must resolve to a regular file inside the real worktree; globs cannot authorize executable paths. Defaults include `bin/rails generate`, `bin/rails db:migrate`, and `bin/rails db:rollback`. It spawns argv without a
   shell from the agent's DB worktree, inheriting Tack's environment with that
   worktree's resolved nvm Node bin first on PATH when available, with one call
   per agent and a 20-minute process-tree timeout. Results contain exitCode, optional
   signal, timedOut, durationMs and a combined 30k-character output tail; full output
-  goes to the agent log. Install scripts run with full disk and network access
+  goes to the agent log. Listed tasks, including migrations, generators, initializers and Gemfiles, run with full disk and network access
   outside the sandbox, preserving the excluded-installer trade-off accepted in
   #166. No CA files or TLS settings are modified. Claude's
-  `sandbox.excludedCommands` remains unchanged, but guidance directs all runtimes
-  to `run_installer` rather than Bash for dependable installer execution.
+  `sandbox.excludedCommands` includes the configured entries, and guidance directs all runtimes
+  to `run_task` rather than Bash for dependable task execution.
   Grok writes these into the `tack-agent` profile (`extends = "workspace"`). It
   uses the shared Git write grant and `writePaths` as `read_write`. Its `deny` covers
   credential paths plus Tack's home except the worktree, the context file and the

@@ -297,6 +297,8 @@ test("Claude expands only plain subcommands and retains all hard gates", () => {
   expect(settings.sandbox.excludedCommands).toEqual(["bundle install", "bundle install *", "npm ci *"]);
   expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
   expect(settings.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
+  for (const command of ["bin/rails generate", "bin/rails db:migrate", "bin/rails db:rollback"]) expect(DEFAULT_UNSANDBOXED_COMMANDS).toContain(command);
   const defaults = (agentSandboxSettings({ ...empty, unsandboxedCommands: DEFAULT_UNSANDBOXED_COMMANDS }) as any).sandbox.excludedCommands as string[];
+  for (const command of ["bin/rails generate", "bin/rails db:migrate", "bin/rails db:rollback"]) expect(defaults).toContain(command);
   expect(defaults.every((c) => !/^(bundle exec|npm run|bun test|bun run)( |$)/.test(c) && c.includes(" "))).toBe(true);
 });
