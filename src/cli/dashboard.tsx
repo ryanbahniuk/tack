@@ -302,15 +302,6 @@ interface PrPick {
   cursor: number;
 }
 
-/** One target-step row: `#12 Title · project · state`, flagged when its own auto-fix is off. */
-function prTargetLabel(pr: SessionPrRow): string {
-  const live = pr.state === "open" || pr.state === "draft";
-  const ci = live ? prCiDisplay(pr.ci_status) : null;
-  const review = live ? prReviewDisplay(pr.review_status) : null;
-  return `#${pr.number ?? "?"} ${pr.title ?? ""} · ${pr.project_name ?? "?"} · ${prStateDisplay(pr.state).label}` +
-    `${ci ? ` · CI ${ci.label}` : ""}${review ? ` · ${review.label}` : ""}${pr.pr_fix_enabled ? "" : " · pr-fix off"}`;
-}
-
 /** What the human asked for by leaving the dashboard: open the highlighted session,
  *  create a new one, page through output, or edit an agent's worktree. */
 type Launch =
@@ -1733,7 +1724,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     const disabled = (a.key === "w" && !frontendCount) || (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h" || a.key === "f") && sessionPickView.session.status === "archived");
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={disabled}>{current ? "❯ " : "  "}{a.key}  {label}</Text>;
   })}</Picker>;
-  if (ticketPick) return <Picker hint="j/k move · enter select · o/t/p · esc/q cancel"><Text bold>Ticket actions{selected ? ` · ${selected.session.id}` : ""}</Text>{TICKET_ACTIONS.map((a, i) => {
+  if (ticketPick) return <Picker hint="j/k move · enter select · o/t/c · esc/q cancel"><Text bold>Ticket actions{selected ? ` · ${selected.session.id}` : ""}</Text>{(selected?.tickets ?? []).slice(0, Math.max(1, size.rows - 10)).map((t) => {
+    const { glyph, color } = ticketStatusDisplay(t.status_category);
+    return <Text key={t.id} wrap="truncate">{"  "}{t.key} <Text color={color}>{glyph} {t.status ?? "?"}</Text>{t.title ? <Text dimColor>{"  "}{oneLine(t.title, 60)}</Text> : null}</Text>;
+  })}{(selected?.tickets.length ?? 0) > Math.max(1, size.rows - 10) ? <Text dimColor>{"  "}+{selected!.tickets.length - Math.max(1, size.rows - 10)} more</Text> : null}{TICKET_ACTIONS.map((a, i) => {
     const current = i === ticketPick.cursor;
     return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.key === "o" && !selected?.tickets.length}>{current ? "❯ " : "  "}{a.key}  {a.label}{a.key === "o" ? ` (${selected?.tickets.length ?? 0})` : ""}</Text>;
   })}</Picker>;
@@ -1794,11 +1788,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const prPickView = prPick ? rows.find((r) => r.session.id === prPick.sessionId) : undefined;
   if (prPick && prPickView) {
     if (prPick.step === "target") {
-      const labels = [`All PRs (${prPickView.prs.length})`, ...prPickView.prs.map(prTargetLabel)];
-      return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>PR actions · {prPickView.session.id} · choose a target</Text>{labels.map((l, i) => {
-        const current = i === prPick.cursor;
-        return <Text key={i} color={current ? "cyan" : undefined}>{current ? "❯ " : "  "}{l}</Text>;
-      })}</Picker>;
+      return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>PR actions · {prPickView.session.id} · choose a target</Text>
+        <Text color={prPick.cursor === 0 ? "cyan" : undefined} wrap="truncate">{prPick.cursor === 0 ? "❯ " : "  "}All PRs ({prPickView.prs.length})</Text>
+        {prPickView.prs.map((pr, i) => {
+          const current = i + 1 === prPick.cursor;
+          return <Text key={pr.id} color={current ? "cyan" : undefined} wrap="truncate">{current ? "❯ " : "  "}#{pr.number ?? "?"} <PrBadges pr={pr} watch={prPickView.prWatch[pr.id]} /> · {pr.project_name ?? "?"} · {pr.title ?? ""}</Text>;
+        })}
+      </Picker>;
     }
     const pr = prPick.target === "all" ? null : prPickView.prs.find((p) => p.id === prPick.target) ?? null;
     const fixOn = pr ? !!pr.pr_fix_enabled : !!prPickView.session.pr_fix_enabled;
