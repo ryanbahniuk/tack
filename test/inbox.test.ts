@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
-import { cleanCapture, inboxBody, inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
+import { cleanCapture, parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
+import { inboxBody, inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
 import { createAgent, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan, setSessionAwaitingSummary } from "../src/db";
 
 test("hook details reject malformed input and preserve valid prompt shapes", () => {

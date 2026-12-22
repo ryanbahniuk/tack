@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { cleanCapture } from "../cli/inbox";
+import { cleanCapture } from "./inbox";
 import { tmuxCapturePane } from "./tmux";
 import { spawn } from "node:child_process";
 import { mkdirSync, openSync } from "node:fs";

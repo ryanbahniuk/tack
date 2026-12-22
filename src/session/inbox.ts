@@ -28,3 +28,7 @@ export function turnErrorMessage(raw: string): string {
   } catch {}
   return "Supervisor turn ended with an API error";
 }
+
+export function cleanCapture(text: string): string {
+  return text.split("\n").filter(line => !/^[\s\u2500-\u257f\-= _|]+$/u.test(line) || !line.trim()).join("\n").replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n").trim();
+}

@@ -1,3 +1,4 @@
+import { cleanCapture } from "../session/inbox";
 import React from "react";
 import { Box, Text } from "ink";
 import { selectAgentsToRevive } from "../session/restart";
@@ -90,10 +91,6 @@ function bodyText(detail: AwaitingDetail | null): string {
   if (detail?.kind === "text" || detail?.kind === "permission" || detail?.kind === "error" || detail?.kind === "screenshot") return detail.message;
   if (detail?.kind === "ask") return detail.questions.map(q => `${q.question}\n${q.options.map((o, i) => `${i + 1}. ${o.label}${o.description ? ` — ${o.description}` : ""}`).join("\n")}`).join("\n");
   return "";
-}
-
-export function cleanCapture(text: string): string {
-  return text.split("\n").filter(line => !/^[\s\u2500-\u257f\-= _|]+$/u.test(line) || !line.trim()).join("\n").replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n").trim();
 }
 
 export function inboxBody(detail: AwaitingDetail | null, capture: string, columns: number, rows: number, scroll: number): string[] {
