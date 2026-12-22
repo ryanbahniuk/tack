@@ -102,6 +102,22 @@ test("turn failure payloads produce bounded API messages or a generic fallback",
   expect(turnErrorMessage(JSON.stringify({ error: "x", error_details: "a".repeat(21000) })).length).toBe(20000);
 });
 
+test("login failures show recovery guidance and the rendered Claude message", () => {
+  const guidance = "Login expired: run `claude` and type /login, then press r to restart.";
+  expect(turnErrorMessage(JSON.stringify({ error: "authentication_failed", last_assistant_message: "∷ Login expired · Please run /login" }))).toBe(`${guidance}\n\nLogin expired · Please run /login`);
+  expect(turnErrorMessage(JSON.stringify({ error: "unknown", error_details: "unrelated", last_assistant_message: "Not logged in" }))).toBe(`${guidance}\n\nNot logged in`);
+  expect(turnErrorMessage(JSON.stringify({ error_details: "Invalid API key" }))).toBe(`${guidance}\n\nInvalid API key`);
+  expect(turnErrorMessage(JSON.stringify({ error: "authentication_failed" }))).toBe(guidance);
+  expect(turnErrorMessage(JSON.stringify({ error: "authentication_failed", last_assistant_message: "x".repeat(21000) })).length).toBe(20000);
+});
+
+test("turn failures retain available text and strip leading decorative glyphs", () => {
+  expect(turnErrorMessage(JSON.stringify({ error: "server_error", last_assistant_message: "∷  Try again  " }))).toBe("API error (server_error): Try again");
+  expect(turnErrorMessage(JSON.stringify({ last_assistant_message: "  ∷  Last message  " }))).toBe("Last message");
+  expect(turnErrorMessage(JSON.stringify({ error_details: "  • Details  " }))).toBe("Details");
+  expect(turnErrorMessage(JSON.stringify({ error: 42, error_details: null, last_assistant_message: "∷ " }))).toBe("Supervisor turn ended with an API error");
+});
+
 test("inbox derives recoverable agent errors after the orphan grace period and preserves stored input", () => {
   const session = createSession({});
   try {
