@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { TackConfig } from "../config/schema";
 import { modelForRole } from "../config/load";
-import { resolveRuntime, selectRuntime } from "../runtimes";
+import { resolveModelRuntime, selectRuntime } from "../runtimes";
 import { getSession, latestSharedContext, setSessionTitle } from "../db";
 import { readArtifact } from "../artifacts/store";
 import { selfInvocation } from "../process/self";
@@ -91,7 +91,7 @@ export async function generateSessionTitle(config: TackConfig, sessionId: string
   const source = titleSource(sessionId).slice(0, MAX_SOURCE_CHARS);
   const model = modelForRole(config, "summary");
   const runtime = selectRuntime(model.runtime);
-  const resolved = resolveRuntime(config, model.runtime); // verifies the version pin
+  const resolved = resolveModelRuntime(config, model); // verifies the version pin
 
   const cwd = join(LOGS_DIR, sessionId);
   mkdirSync(cwd, { recursive: true });

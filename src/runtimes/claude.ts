@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { gatewayCommand, checkGatewayLauncher } from "./gateway";
+import { costFromPricing } from "./pricing";
 import { isHttpMcpServer } from "../config/schema";
 import type {
   AgentEvent,
@@ -83,12 +85,14 @@ export class ClaudeRuntime implements Runtime {
   constructor(private readonly helpSpawn: typeof spawnSync = spawnSync) {}
 
   async *run(opts: RunOptions): AsyncIterable<AgentEvent> {
-    const cmd = this.buildCmd(opts);
     let sawSession = false;
     let ok = true;
     let summary = "";
+    let routedModel: string | undefined;
 
     try {
+      checkGatewayLauncher(opts.model);
+      const cmd = this.buildCmd(opts);
       for await (const raw of streamJson(cmd, {
         cwd: opts.cwd,
         env: opts.env,
@@ -107,6 +111,11 @@ export class ClaudeRuntime implements Runtime {
 
         switch (ev?.type) {
           case "assistant": {
+            const model = ev.message?.model;
+            if (opts.model.gateway && typeof model === "string" && model && model !== routedModel) {
+              routedModel = model;
+              yield { type: "log", message: `routed to ${model}` };
+            }
             for (const block of ev.message?.content ?? []) {
               if (block.type === "text" && block.text) yield { type: "text", text: block.text };
               else if (block.type === "tool_use")
@@ -129,14 +138,18 @@ export class ClaudeRuntime implements Runtime {
           }
           case "result": {
             const u = ev.usage ?? {};
-            yield {
-              type: "usage",
+            const usage = {
+              type: "usage" as const,
               input: u.input_tokens ?? 0,
               output: u.output_tokens ?? 0,
               cacheRead: u.cache_read_input_tokens ?? 0,
               cacheWrite: u.cache_creation_input_tokens ?? 0,
             };
-            if (typeof ev.total_cost_usd === "number")
+            yield usage;
+            if (opts.model.gateway) {
+              const usd = costFromPricing(opts.model.pricing, usage);
+              if (usd !== null) yield { type: "cost", usd, source: "pricing" };
+            } else if (typeof ev.total_cost_usd === "number")
               yield { type: "cost", usd: ev.total_cost_usd, source: "runtime" };
             ok = ev.subtype === "success" && ev.is_error !== true;
             summary = typeof ev.result === "string" ? ev.result : "";
@@ -171,7 +184,7 @@ export class ClaudeRuntime implements Runtime {
     if (writableDirs.length && !opts.writeGuard)
       throw new Error("Read-only writableDirs require a writeGuard command.");
     const m = opts.model;
-    const args = ["--model", m.id];
+    const args: string[] = m.launcher ? [] : ["--model", m.id];
     // A single --settings blob carrying the session's edit block and human gates.
     const settings: {
       permissions?: { deny?: string[]; allow?: string[]; ask?: string[] };
@@ -199,7 +212,7 @@ export class ClaudeRuntime implements Runtime {
       // Layer (a) of four; see `supervisorAllowRules` for the remaining safeguards.
       for (const rule of supervisorAllowRules(opts)) args.push("--allowedTools", rule);
     }
-    if (m.effort) args.push("--effort", m.effort);
+    if (m.effort && !m.launcher) args.push("--effort", m.effort);
     if (opts.enableChrome) args.push(CHROME_FLAG);
     else if (supportsNoChrome(opts.bin, this.helpSpawn)) args.push("--no-chrome");
     if (opts.resume && opts.sessionRef) args.push("--resume", opts.sessionRef);
@@ -322,7 +335,8 @@ export class ClaudeRuntime implements Runtime {
     // A non-empty prompt seeds the first turn; an empty one drops the user straight
     // into an idle TUI to type their own opener.
     if (opts.prompt.trim()) args.push(opts.prompt);
-    return { command: opts.bin, args };
+    const [command, ...launchedArgs] = gatewayCommand(m, opts.bin, args);
+    return { command: command!, args: launchedArgs };
   }
 
   /**
@@ -384,7 +398,7 @@ export class ClaudeRuntime implements Runtime {
 
   private buildCmd(opts: RunOptions): string[] {
     const m = opts.model;
-    const cmd = [opts.bin, "-p", "--output-format", "stream-json", "--verbose", "--model", m.id];
+    const cmd = [opts.bin, "-p", "--output-format", "stream-json", "--verbose", ...(m.launcher ? [] : ["--model", m.id])];
     // Read-only supervisor vs autonomous worktree agent. Read-only runs also
     // forbid the native subagent tool (named "Task" or "Agent" across CLI
     // versions): investigation delegates through Tack's own coordination MCP, so
@@ -407,7 +421,7 @@ export class ClaudeRuntime implements Runtime {
     }
     if (opts.enableChrome) cmd.push(CHROME_FLAG);
     else if (supportsNoChrome(opts.bin, this.helpSpawn)) cmd.push("--no-chrome");
-    if (m.effort) cmd.push("--effort", m.effort);
+    if (m.effort && !m.launcher) cmd.push("--effort", m.effort);
     if (opts.resume && opts.sessionRef) cmd.push("--resume", opts.sessionRef);
     if (opts.resume && opts.sessionRef && opts.fork && supportsFork(opts.bin)) cmd.push("--fork-session");
     else if (!opts.resume && opts.sessionRef) cmd.push("--session-id", opts.sessionRef);
@@ -422,7 +436,7 @@ export class ClaudeRuntime implements Runtime {
     cmd.push("--mcp-config", JSON.stringify({ mcpServers: mcpConfig(opts) }));
     if (!opts.inheritUserMcp) cmd.push("--strict-mcp-config");
     // The prompt is fed via stdin (see run()), not as a positional arg.
-    return cmd;
+    return gatewayCommand(m, opts.bin, cmd.slice(1));
   }
 }
 

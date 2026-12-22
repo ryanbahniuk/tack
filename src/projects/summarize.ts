@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import { ProjectMetadataSchema, type ProjectMetadata, type TackConfig } from "../config/schema";
 import { modelForRole } from "../config/load";
-import { resolveRuntime, selectRuntime } from "../runtimes";
+import { resolveModelRuntime, selectRuntime } from "../runtimes";
 import { trackOperational } from "../ops/cost";
 
 const PROMPT =
@@ -62,7 +62,7 @@ export async function summarizeProject(
 ): Promise<{ description: string; metadata: ProjectMetadata }> {
   const model = modelForRole(config, "summary");
   const runtime = selectRuntime(model.runtime);
-  const resolved = resolveRuntime(config, model.runtime); // verifies the version pin
+  const resolved = resolveModelRuntime(config, model); // verifies the version pin
 
   const logDir = join(LOGS_DIR, "summarize");
   mkdirSync(logDir, { recursive: true });

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { gatewayAuth } from "../src/runtimes/gateway";
 import { openUrl } from "../src/cli/open-url";
 import { readmePublishedDecision } from "../src/supervisor/readme-link-hook";
 import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
@@ -401,6 +402,8 @@ const doctor = defineCommand({
         console.log(`${pc.cyan(kind.padEnd(7))} ${pc.red((err as Error).message)}`);
       }
     }
+
+    if (config.gateways?.openrouter || config.models.some(m => m.gateway === "openrouter")) console.log(`openrouter auth  ${gatewayAuth()}`);
 
     // Role pins vs. what each login actually offers. A connected binary at the right
     // version can still reject a pinned model (a ChatGPT codex login doesn't offer
@@ -874,7 +877,7 @@ async function syncModels(opts: { allPricing: boolean }): Promise<void> {
   // the user is told to re-pin by hand rather than leaving the role dangling.
   let current = await requireConfig();
   const stale = current.models.filter(
-    (m) => offered.has(m.runtime) && !offered.get(m.runtime)!.some((o) => o.id === m.id),
+    (m) => !m.gateway && offered.has(m.runtime) && !offered.get(m.runtime)!.some((o) => o.id === m.id),
   );
   const staleKeys = new Set(stale.map((m) => m.key));
   // Retained stale keys still cannot serve as replacements for other candidates.

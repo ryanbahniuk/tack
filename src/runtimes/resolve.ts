@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { checkGatewayLauncher } from "./gateway";
 import pc from "picocolors";
 import { TACK_HOME } from "../paths";
-import type { RuntimeKind, TackConfig, VersionPolicy } from "../config/schema";
+import type { Model, RuntimeKind, TackConfig, VersionPolicy } from "../config/schema";
 
 export interface ResolvedRuntime {
   kind: RuntimeKind;
@@ -125,4 +126,9 @@ export function resolveRuntime(config: TackConfig, kind: RuntimeKind): ResolvedR
   }
 
   return { kind, bin, version, pinned, policy, satisfied };
+}
+
+export function resolveModelRuntime(config: TackConfig, model: Model): ResolvedRuntime {
+  checkGatewayLauncher(model);
+  return resolveRuntime(config, model.runtime);
 }

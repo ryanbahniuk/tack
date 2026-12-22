@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { modelForRole, resolveModel } from '../config/load';
 import type { TackConfig } from '../config/schema';
 import { LOGS_DIR, opsDir, TACK_HOME } from '../paths';
-import { selectRuntime, resolveRuntime, pricingFor } from '../runtimes';
+import { selectRuntime, resolveModelRuntime, pricingFor } from '../runtimes';
 import { costFromPricing } from '../runtimes/pricing';
 import { upsertOperationalConversation } from '../db';
 import type { RunOptions } from '../runtimes/types';
@@ -78,7 +78,7 @@ export async function launchOps(config: TackConfig, restart = false): Promise<{ 
     const contextFile = join(cwd, 'context.md');
     writeFileSync(contextFile, opsContext());
     const runtime = selectRuntime(model.runtime), mcp = selfCommand(['__ops-mcp']);
-    const opts = opsRunOptions({ prompt: plan.notify ? OPS_RESTART_MESSAGE : '', cwd, model, bin: resolveRuntime(config, model.runtime).bin, resume: decision === 'resume', sessionRef: resumeRef, contextFile, mcp });
+    const opts = opsRunOptions({ prompt: plan.notify ? OPS_RESTART_MESSAGE : '', cwd, model, bin: resolveModelRuntime(config, model).bin, resume: decision === 'resume', sessionRef: resumeRef, contextFile, mcp });
     spec = runtime.interactiveCommand(opts);
     runtime.prepareInteractive?.(opts);
     useTmux = available && tmuxEnsureSession('ops', cwd, spec, 'tack ops');

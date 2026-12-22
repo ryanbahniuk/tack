@@ -32,7 +32,7 @@ import { getDb } from "../db";
 import { appendAgentArtifact, readArtifact, writeAgentArtifact } from "../artifacts/store";
 import { buildAgentContext } from "../context/build";
 import { ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, sessionWorktreesRoot, worktreeDiff, type Worktree } from "../worktree/worktree";
-import { resolveRuntime, selectRuntime, type AgentEvent } from "../runtimes";
+import { resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
 import { selfCommand } from "../process/self";
 import { uuid } from "../util/id";
@@ -174,7 +174,7 @@ export async function* runAgent(
   });
 
   const runtime = selectRuntime(model.runtime);
-  const resolved = preflight ?? resolveRuntime(config, model.runtime); // verifies the version pin
+  const resolved = preflight ?? resolveModelRuntime(config, model); // verifies the version pin
   const coordination = selfCommand(["__mcp", session.id, agent.id]);
   const logPath = join(LOGS_DIR, session.id, `${agent.id}.log`);
   // Both runtime adapters support headless resume. Pending agents that never
