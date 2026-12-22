@@ -685,6 +685,52 @@ tack roles set agent opus-5               # back to a single model
   and `tack runtimes doctor` warns about it. The fix is `tack models sync`. If the
   login's model list can't be read, the check is skipped.
 
+### Gateways / OpenRouter
+
+Set `gateway: "openrouter"` on a Claude or Codex model to route it through
+OpenRouter's `ori` CLI. Install `ori` and run `ori login` first. Keep the real
+Claude or Codex CLI installed: Tack still checks its version and capabilities.
+OpenRouter is a per-model gateway; runtime kinds stay `claude | codex | grok`.
+
+```ts
+models: [
+  {
+    key: "router-claude", provider: "openrouter", name: "Auto Code", version: "auto",
+    runtime: "claude", gateway: "openrouter", id: "openrouter/auto-code",
+  },
+  {
+    key: "router-codex", provider: "openrouter", name: "Routed Codex", version: "custom",
+    runtime: "codex", gateway: "openrouter", id: "openai/x", effort: "high",
+  },
+],
+```
+
+Use an OpenRouter model ID available to your account (`openai/x` is a placeholder).
+These models can serve headless roles, reviews and PR fixes. Supervisor and README
+authoring roles require models without a gateway. Connectors, artifact publishing
+and screenshot sessions also require Claude without a gateway. Grok cannot use
+this gateway.
+
+The default launchers are `ori claude` and `ori codex`. Each runtime independently
+defaults `bin` to `"ori"` and `args` to `[runtime]`. Override either launcher with a
+generic wrapper that forwards OpenRouter flags:
+
+```ts
+gateways: { openrouter: { claude: { bin: "<your-wrapper>", args: [] } } },
+```
+
+`bin` supports `~/` expansion; an explicit `args: []` stays empty. Tack constructs
+`<bin> ...args --model <id> [--reasoning-effort <effort>] -- <runtime args>`.
+Model and effort flags belong to the gateway; all other runtime flags retain their
+order. Launcher preflight checks executability without invoking the wrapper.
+
+Claude gateway runs show `routed to <model>` when the reported model changes.
+They ignore Claude's Anthropic dollar total and use the configured model's
+`pricing` rates (USD per million tokens); without rates the cost stays unknown.
+Codex continues to use pricing-based costs. `tack runtimes doctor` reports the
+gateway as signed in when `OPENROUTER_API_KEY` is nonblank; otherwise auth is
+unknown and it suggests `ori login`. Tack never reads ori token files.
+
 ### Runtimes
 
 ```bash

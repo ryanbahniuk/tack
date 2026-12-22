@@ -37,12 +37,13 @@ export const SCREENSHOT_ATTACH_NOTE =
 export function screenshotModel(config: TackConfig, explicit?: string): Model {
   if (explicit) {
     const model = resolveModel(config, explicit);
+    if (model.gateway) throw new Error(`Screenshots need Claude in Chrome without a gateway; "${model.key}" uses the openrouter gateway.`);
     if (model.runtime !== "claude")
       throw new Error(`Screenshots use Claude in Chrome, which only Claude Code offers; ${model.key} runs on ${model.runtime}. Pick a claude model.`);
     return model;
   }
-  const fromRole = roleModelKeys(config, "agent").map((k) => resolveModel(config, k)).find((m) => m.runtime === "claude");
-  const model = fromRole ?? config.models.find((m) => m.runtime === "claude");
+  const fromRole = roleModelKeys(config, "agent").map((k) => resolveModel(config, k)).find((m) => m.runtime === "claude" && !m.gateway);
+  const model = fromRole ?? config.models.find((m) => m.runtime === "claude" && !m.gateway);
   if (!model) throw new Error("Screenshots use Claude in Chrome, which only Claude Code offers, and no claude model is configured. Add one to `models`.");
   return model;
 }

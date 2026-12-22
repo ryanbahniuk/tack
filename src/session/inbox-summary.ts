@@ -8,14 +8,14 @@ import type { AwaitingDetail } from "../db/repositories";
 import { LOGS_DIR } from "../paths";
 import { selfInvocation } from "../process/self";
 import { tidy } from "../projects/summarize";
-import { resolveRuntime, selectRuntime } from "../runtimes";
+import { resolveModelRuntime, selectRuntime } from "../runtimes";
 import { trackOperational } from "../ops/cost";
 
 export async function generateInboxSummary(
   config: TackConfig,
   sessionId: string,
   resolve = (config: TackConfig, model: ReturnType<typeof modelForRole>) => ({
-    runtime: selectRuntime(model.runtime), bin: resolveRuntime(config, model.runtime).bin,
+    runtime: selectRuntime(model.runtime), bin: resolveModelRuntime(config, model).bin,
   }),
 ): Promise<void> {
   const session = getSession(sessionId);

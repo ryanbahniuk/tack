@@ -1,4 +1,5 @@
 import { dirname } from "node:path";
+import { resolveModel } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { resolveRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
@@ -7,8 +8,13 @@ import { trackOperational } from "../ops/cost";
 export type PublishRunner = (opts: RunOptions) => AsyncIterable<AgentEvent>;
 
 /** The claude model for headless publish runs; any configured claude model works. */
-export function publishModel(config: TackConfig) {
-  return config.models.find(m => m.runtime === "claude") ?? { key: "artifact-publisher", provider: "anthropic", name: "Claude", version: "default", runtime: "claude" as const, id: "sonnet" };
+export function publishModel(config: TackConfig, key?: string) {
+  if (key) {
+    const model = resolveModel(config, key);
+    if (model.gateway || model.runtime !== "claude") throw new Error(`Publishing needs a claude model without a gateway; "${key}" uses ${model.gateway ? "the openrouter gateway" : model.runtime}.`);
+    return model;
+  }
+  return config.models.find(m => m.runtime === "claude" && !m.gateway) ?? { key: "artifact-publisher", provider: "anthropic", name: "Claude", version: "default", runtime: "claude" as const, id: "sonnet" };
 }
 
 /** Run a read-only, shell-less claude publish turn and return its final text. */

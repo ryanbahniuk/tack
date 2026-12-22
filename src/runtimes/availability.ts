@@ -55,6 +55,7 @@ export function checkModelOffered(
   model: Model,
   opts: { role?: string; lister?: ModelLister } = {},
 ): ModelAvailability {
+  if (model.gateway) return { ok: "unknown" };
   const kind = model.runtime;
   let offered: string[] | null;
   if (offeredCache.has(kind)) {

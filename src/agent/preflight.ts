@@ -1,12 +1,12 @@
 import { RuntimeKind, type Model, type TackConfig } from "../config/schema";
-import { resolveRuntime } from "../runtimes/resolve";
+import { resolveModelRuntime } from "../runtimes/resolve";
 import { checkModelOffered } from "../runtimes/availability";
 
 export interface RunnerPreflight { modelKey: string; runtime: RuntimeKind; bin: string; version: string; modelOffered: true | "unknown" }
 export function computePreflight(config: TackConfig, model: Model, role?: string): RunnerPreflight {
   const offered = checkModelOffered(config, model, { role });
   if (offered.ok === false) throw new Error(offered.message);
-  const resolved = resolveRuntime(config, model.runtime);
+  const resolved = resolveModelRuntime(config, model);
   return { modelKey: model.key, runtime: model.runtime, bin: resolved.bin, version: resolved.version, modelOffered: offered.ok };
 }
 export const encodePreflight = (v: RunnerPreflight): string => Buffer.from(JSON.stringify(v)).toString("base64");

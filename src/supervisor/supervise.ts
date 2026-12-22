@@ -21,7 +21,7 @@ import {
 import {
   costFromPricing,
   pricingFor,
-  resolveRuntime,
+  resolveModelRuntime,
   selectRuntime,
   type AgentEvent,
 } from "../runtimes";
@@ -142,7 +142,7 @@ async function* runSupervisor(opts: {
   const contextFile = buildSupervisorContext(session.id, config);
   const supervisorMcp = selfCommand(["__supervisor-mcp", session.id]);
   const runtime = selectRuntime(model.runtime);
-  const resolved = resolveRuntime(config, model.runtime); // verifies version pin
+  const resolved = resolveModelRuntime(config, model); // verifies version pin
 
   const cwd = supervisorCwd(session.id);
   mkdirSync(cwd, { recursive: true });
@@ -278,7 +278,7 @@ export async function superviseInteractive(opts: {
   const contextFile = buildSupervisorContext(session.id, config, { artifactsDir });
   const supervisorMcp = selfCommand(["__supervisor-mcp", session.id]);
   const runtime = selectRuntime(model.runtime);
-  const resolved = resolveRuntime(config, model.runtime); // verifies version pin
+  const resolved = resolveModelRuntime(config, model); // verifies version pin
   // Runtimes with a prompt hook auto-link PR URLs there (including the seed, which
   // is submitted like any prompt), so only hookless ones link the seed up front.
   const prompt = !runtime.supportsUserPromptHook && opts.prompt.trim()

@@ -145,7 +145,7 @@ export function replacementFor(
   rank: (m: Model) => number = () => 0,
 ): Model | undefined {
   const eligible = candidates
-    .filter((m) => m.key !== stale.key && m.provider === stale.provider && runtimeServesRole(m.runtime, role))
+    .filter((m) => m.key !== stale.key && m.provider === stale.provider && runtimeServesRole(m, role))
     .sort((a, b) => rank(a) - rank(b));
   const sameRuntime = eligible.filter((m) => m.runtime === stale.runtime);
   return pickReplacement(stale, sameRuntime.length ? sameRuntime : eligible);

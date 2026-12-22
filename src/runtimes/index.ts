@@ -10,6 +10,7 @@ export { MODEL_CATALOG, pickReplacement, pricingFor, replacementFor } from "./ca
 export { fetchPricingCatalog, pricingForModel, MODELS_DEV_URL } from "./pricing-sync";
 export {
   resolveRuntime,
+  resolveModelRuntime,
   runtimeBin,
   runtimeVersion,
   managedRuntimeBin,

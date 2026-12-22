@@ -26,7 +26,13 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   const roles = Object.fromEntries(
     Object.entries({ ...parsed.roles, readme: parsed.roles.readme ?? parsed.roles.supervisor }).map(([role, value]) => [role, [...new Set(Array.isArray(value) ? value : [value])]]),
   ) as ResolvedRoles;
-  const byKey = new Map(parsed.models.map((m) => [m.key, m]));
+  const models: Model[] = parsed.models.map((model) => {
+    if (!model.gateway) return model;
+    if (model.runtime === "grok") throw new Error(`Model "${model.key}" uses the openrouter gateway, which has no launcher for the grok runtime.`);
+    const settings = parsed.gateways?.[model.gateway]?.[model.runtime];
+    return { ...model, launcher: { bin: expandHome(settings?.bin ?? "ori"), args: settings?.args ?? [model.runtime] } };
+  });
+  const byKey = new Map(models.map((m) => [m.key, m]));
   for (const [role, keys] of Object.entries(roles)) {
     for (const key of keys) {
       if (!byKey.has(key)) {
@@ -36,10 +42,11 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     }
   }
   for (const role of ATTENDED_ROLES) {
-    const grok = roles[role].find((key) => !runtimeServesRole(byKey.get(key)!.runtime, role));
-    if (grok) {
+    const incompatible = roles[role].find((key) => !runtimeServesRole(byKey.get(key)!, role));
+    if (incompatible) {
+      if (byKey.get(incompatible)!.gateway) throw new Error(`roles.${role} = "${incompatible}" uses the openrouter gateway; the ${role} role needs attended hooks. Pick a model without a gateway.`);
       throw new Error(
-        `roles.${role} = "${grok}" uses the grok runtime, which Tack supports for headless runs only (agent, summary, reviews, PR fixes). ` +
+        `roles.${role} = "${incompatible}" uses the grok runtime, which Tack supports for headless runs only (agent, summary, reviews, PR fixes). ` +
           `The ${role} role needs the attended hooks (plan approval, prompt and permission notifications) that only claude implements — pin it to a claude or codex model.` +
           (role === "readme" && !parsed.roles.readme ? " (roles.readme defaults to roles.supervisor when unset.)" : ""),
       );
@@ -115,10 +122,11 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
       ...(p.agentSandbox ? { agentSandbox: expandSandbox(p.agentSandbox) } : {}),
     })),
     ...(parsed.projectsDir ? { projectsDir: expandHome(parsed.projectsDir) } : {}),
-    models: parsed.models,
+    models,
+    gateways: parsed.gateways,
     roles,
     readme: {
-      publisher: parsed.readme?.publisher ?? (parsed.runtimes.claude || parsed.models.some(m => m.runtime === "claude") || Bun.which("claude") ? "claude-artifact" : "local"),
+      publisher: parsed.readme?.publisher ?? (parsed.runtimes.claude || models.some(m => m.runtime === "claude" && !m.gateway) || Bun.which("claude") ? "claude-artifact" : "local"),
       ...(parsed.readme?.confluence ? { confluence: parsed.readme.confluence } : {}),
       ...(parsed.readme?.googleDoc ? { googleDoc: parsed.readme.googleDoc } : {}),
     },
