@@ -7,7 +7,7 @@ import { DEFAULT_UNSANDBOXED_COMMANDS } from "../src/config/schema";
 import { loadConfig } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { createConfigReloader } from "../src/mcp/supervisor-server";
-import { configUpdateMessage, readConfigView, requestConfigUpdate } from "../src/mcp/config-tools";
+import { configUpdateForm, readConfigView, requestConfigUpdate } from "../src/mcp/config-tools";
 
 const dirs: string[] = [];
 function configFile(src = STARTER_CONFIG): string {
@@ -111,10 +111,13 @@ test("update_config writes only on accept, after showing the diff", async () => 
   expect(result.note).toContain("tack session restart");
   expect(result.note).toContain("next time it is opened with `tack ops` or dashboard `O`");
   expect(result.note).toContain("`tack ops --restart` forces a reload now");
-  const [[request]] = c.elicitInput.mock.calls as unknown as [[{ message: string }]];
-  expect(request.message).toContain("Reason: Human asked for more effort");
-  expect(request.message).toContain('- models["gpt-6.1-sol"].effort');
-  expect(request.message).toContain('+      effort: "high"');
+  const [[request]] = c.elicitInput.mock.calls as unknown as [[ReturnType<typeof configUpdateForm>]];
+  const body = request.requestedSchema.properties.confirm.description;
+  expect(body).toContain("Reason: Human asked for more effort");
+  expect(body).toContain('- models["gpt-6.1-sol"].effort');
+  expect(body).toContain('+      effort: "high"');
+  expect(request.message).not.toContain("\n");
+  expect(request.message).not.toContain('effort: "high"');
   const config = await loadConfig(path);
   expect(config.models.find((m) => m.key === "gpt-6.1-sol")!.effort).toBe("high");
 });
@@ -159,8 +162,9 @@ test("access changes prompt with a warning and are written", async () => {
   const c = client({ action: "accept", content: { confirm: true } });
   const result = await requestConfigUpdate(c, [{ op: "set", path: ["readAllowlist"], value: ["/"] }], "why", path);
   expect(result.written).toBe(true);
-  expect(c.elicitInput.mock.calls[0]![0].message).toContain("readAllowlist");
-  expect(c.elicitInput.mock.calls[0]![0].message).toContain("review carefully");
+  const [[request]] = c.elicitInput.mock.calls as unknown as [[ReturnType<typeof configUpdateForm>]];
+  expect(request.requestedSchema.properties.confirm.description).toContain("readAllowlist");
+  expect(request.requestedSchema.properties.confirm.description).toContain("review carefully");
 });
 
 test("no diff is returned to the agent when elicitation is unavailable", async () => {
@@ -231,8 +235,14 @@ test("read_config reports the explicit installer opt-out and project additions",
 
 test("confirmation warns about shell commands only when boot changes", () => {
   const warning = "This change sets shell commands Tack runs when booting session apps, so review them before accepting.";
-  expect(configUpdateMessage("reason", ["projects.new"], "DIFF", true)).toContain(warning + "\n\nDIFF");
-  expect(configUpdateMessage(warning, ["draftPrs"], "DIFF", false)).not.toContain(warning + "\n\nDIFF");
+  const body = (...args: Parameters<typeof configUpdateForm>) => configUpdateForm(...args).requestedSchema.properties.confirm.description;
+  expect(body("reason", ["projects.new"], "DIFF", true)).toContain(warning + "\n\nDIFF");
+  expect(body(warning, ["draftPrs"], "DIFF", false)).not.toContain(warning + "\n\nDIFF");
+});
+
+test("confirmation body normalizes line endings, trailing whitespace and outer blank lines", () => {
+  const form = configUpdateForm("first  \r\nsecond\t", ["draftPrs"], "-a  \r\n+b\t\r\n \r\n\r\n", false);
+  expect(form.requestedSchema.properties.confirm.description).toBe("Reason: first\nsecond\n\nChanges:\n- draftPrs\n\n-a\n+b");
 });
 
 test("read_config reports unreadable PATH directories for each project's effective access", async () => {
