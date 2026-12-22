@@ -114,7 +114,7 @@ export class ClaudeRuntime implements Runtime {
             const model = ev.message?.model;
             if (opts.model.gateway && typeof model === "string" && model && model !== routedModel) {
               routedModel = model;
-              yield { type: "log", message: `routed to ${model}` };
+              yield { type: "routed", model };
             }
             for (const block of ev.message?.content ?? []) {
               if (block.type === "text" && block.text) yield { type: "text", text: block.text };

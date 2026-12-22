@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { TackConfig } from "../src/config/schema";
 import { createSupervisorServer } from "../src/mcp/supervisor-server";
 import { DIFF_PAGE_LINES, pageDiff, pathMatches, splitDiffByFile } from "../src/mcp/diff-pages";
-import { createAgent, createSession, deleteSession, setAgentRefs } from "../src/db";
+import { createAgent, createSession, deleteSession, setAgentRefs, setAgentRoutedModel } from "../src/db";
 import { writeAgentArtifact } from "../src/artifacts/store";
 
 const READ_ONLY_TOOLS = [
@@ -166,4 +166,33 @@ describe("read_agent_output paging", () => {
   test("an agent with no diff keeps the (no diff) preview", async () => {
     expect(await (await readOutput(""))()).toMatchObject({ diffPreview: "(no diff)", diffFiles: [], diffLines: 0, truncated: false });
   });
+});
+
+
+test("agent summaries and output include the routed model only when set", async () => {
+  const session = createSession({});
+  const agent = createAgent({ sessionId: session.id, projectName: "app", model: "gateway", runtime: "claude" });
+  const config = { projects: [], personas: [], autoOpenPrs: false, prWatch: { enabled: false } } as unknown as TackConfig;
+  const server = createSupervisorServer(session.id, config, join(tmpdir(), "tack-missing-config.ts"));
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const res = await client.callTool({ name, arguments: args });
+      return JSON.parse((res.content as { text: string }[])[0]!.text);
+    };
+    for (const model of [null, "provider/model", null]) {
+      setAgentRoutedModel(agent.id, model);
+      const summary = (await call("check_agents", {}))[0];
+      const output = await call("read_agent_output", { agentId: agent.id });
+      for (const result of [summary, output]) {
+        expect(Object.hasOwn(result, "routedModel")).toBe(model !== null);
+        if (model) expect(result.routedModel).toBe(model);
+      }
+    }
+  } finally {
+    await client.close();
+    deleteSession(session.id);
+  }
 });

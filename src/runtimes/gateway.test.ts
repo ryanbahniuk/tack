@@ -88,7 +88,7 @@ for (const gateway of [false, true]) {
       for await (const ev of new ClaudeRuntime().run({ ...options(m), cwd: dir, bin, logPath: join(dir, "run.log") })) output.push(ev);
       expect(output.filter(e => e.type === "usage")).toEqual([{ type: "usage", input: 100, output: 200, cacheRead: 0, cacheWrite: 0 }]);
       expect(output.filter(e => e.type === "cost")).toEqual(gateway ? priced ? [{ type: "cost", usd: 0.0005, source: "pricing" }] : [] : [{ type: "cost", usd: 99, source: "runtime" }]);
-      expect(output.filter(e => e.type === "log")).toEqual(gateway ? [{ type: "log", message: "routed to first" }, { type: "log", message: "routed to second" }] : []);
+      expect(output.filter(e => e.type === "routed")).toEqual(gateway ? [{ type: "routed", model: "first" }, { type: "routed", model: "second" }] : []);
     });
   }
 }

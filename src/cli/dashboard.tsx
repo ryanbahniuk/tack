@@ -231,7 +231,7 @@ function signature(views: View[]): string {
       (v) =>
         `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
-          .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}/${a.runtime ?? ""}/${a.model ?? ""}`)
+          .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}/${a.runtime ?? ""}/${a.model ?? ""}/${a.routed_model ?? ""}`)
           .join(",") +
         ";" +
         Object.entries(v.fixRuns).map(([pr, n]) => `${pr}=${n}`).join(",") +
@@ -475,7 +475,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
                 {a.runtime ? (
                   <Text dimColor>
                     {" "}
-                    {a.runtime}:{a.model}
+                    {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                   </Text>
                 ) : null}
                 {a.cost_source != null ? <Text color="green"> {usd(a.cost)}</Text> : null}
@@ -2063,7 +2063,7 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
               {a.runtime ? (
                 <Text dimColor>
                   {" "}
-                  {a.runtime}:{a.model}
+                  {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                 </Text>
               ) : null}
               {a.cost_source != null ? <Text color="green"> {usd(a.cost)}</Text> : null}

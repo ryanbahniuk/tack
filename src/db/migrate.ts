@@ -510,6 +510,7 @@ const migrations: Migration[] = [
     { table: "session_jira_tickets", column: "start_reason", type: "TEXT" },
     { table: "session_jira_tickets", column: "start_at", type: "TEXT" },
   ] },
+  { version: 38, name: "agent_routed_model", sql: ``, addColumns: [{ table: "agents", column: "routed_model", type: "TEXT" }] },
 ];
 
 /** Applies any pending migrations in a single transaction. */

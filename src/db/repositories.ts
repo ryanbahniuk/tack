@@ -104,6 +104,7 @@ export interface AgentRow {
   branch: string | null;
   status: AgentStatus;
   model: string | null;
+  routed_model: string | null;
   runtime: RuntimeKind | null;
   resume_ref: string | null;
   /** Work interrupted by archive, awaiting restoration. */
@@ -719,6 +720,12 @@ export function setAgentActivity(id: string, activity: string): void {
   getDb()
     .prepare(`UPDATE agents SET activity = ?, activity_at = ?, updated_at = ? WHERE id = ?`)
     .run(activity.slice(0, 200), now, now, id);
+}
+
+export function setAgentRoutedModel(id: string, model: string | null): void {
+  getDb()
+    .prepare(`UPDATE agents SET routed_model = ?, updated_at = ? WHERE id = ?`)
+    .run(model, nowIso(), id);
 }
 
 /** Records (or clears) the agent's last error message, shown inline on failure. */

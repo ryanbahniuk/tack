@@ -727,7 +727,7 @@ gateways: { openrouter: { claude: { bin: "<your-wrapper>", args: [] } } },
 Model and effort flags belong to the gateway; all other runtime flags retain their
 order. Launcher preflight checks executability without invoking the wrapper.
 
-Claude gateway runs show `routed to <model>` when the reported model changes.
+Claude gateway runs record the model OpenRouter routed to on the agent, shown as `routedModel` in `check_agents`, `read_agent_output`, and `check_prs` and next to the model in the dashboard, and note each change in the agent transcript.
 They ignore Claude's Anthropic dollar total and use the configured model's
 `pricing` rates (USD per million tokens); without rates the cost stays unknown.
 Codex continues to use pricing-based costs. `tack runtimes doctor` reports the

@@ -15,6 +15,7 @@ import {
   getSession,
   latestSharedContext,
   setAgentActivity,
+  setAgentRoutedModel,
   setAgentCost,
   setAgentError,
   setAgentPid,
@@ -206,6 +207,7 @@ export async function* runAgent(
 
   setPhase(`starting ${model.runtime}`);
   let firstEvent = true, firstResponse = false;
+  setAgentRoutedModel(agent.id, null);
   for await (const ev of runtime.run({
     prompt,
     cwd: worktree.path,
@@ -250,6 +252,10 @@ export async function* runAgent(
       case "text":
         transcript += ev.text;
         appendAgentArtifact(session.id, agent.id, "transcript", ev.text);
+        break;
+      case "routed":
+        setAgentRoutedModel(agent.id, ev.model);
+        appendAgentArtifact(session.id, agent.id, "transcript", `\n→ routed to ${ev.model}\n`);
         break;
       case "tool_call":
         // Live "what is this agent doing right now" for the dashboard.
