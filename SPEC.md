@@ -393,8 +393,9 @@ Adapter specifics, hidden behind the interface:
   without clobbering existing or corrupt files), and wires a PreToolUse hook
   on `mcp__tack-supervisor__request_plan_approval` that runs `tack __await-plan <id>`
   — marking the session as awaiting input. The supervisor writes the full plan in chat
-  before calling the tool with it; the dialog shows a prompt line and the full plan. The auto-allowed tool
-  handler presents an MCP elicitation form with no fields, only Accept and Decline.
+  before calling the tool with it; the dialog shows a short prompt, with the full plan in a read-only field's
+  description (Claude Code truncates the form message). The auto-allowed tool
+  handler presents an MCP elicitation form whose only decision is Accept or Decline.
   Accept approves and opens the `spawn_agent` gate. Decline opens a second form with a
   required "What would you change?" field; its answer returns keep-planning with that
   feedback for revision and another approval request. Clients send no content on
