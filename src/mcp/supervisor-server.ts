@@ -163,16 +163,11 @@ export const SUPERVISOR_PLAN_APPROVAL_TOOL = `mcp__${SUPERVISOR_MCP_NAME}__reque
 // Give humans time to review a plan without hitting the SDK's short default timeout.
 const PLAN_ELICITATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
-export function planApprovalForm(summary: string) {
-  // Claude Code truncates `message` after a few lines, so the plan rides in a field description.
-  const message = "Review the plan below. Accept to approve it, or Decline to say what to change.";
-  const lines = summary.replace(/\r\n/g, "\n").split("\n").map((line) => line.trimEnd());
-  while (lines.length && !lines[0]) lines.shift();
-  while (lines.length && !lines[lines.length - 1]) lines.pop();
-  const plan = lines.join("\n");
-  const properties: Record<string, { type: "boolean"; title: string; description: string; default: boolean }> =
-    plan ? { plan: { type: "boolean", title: "Plan", description: plan, default: true } } : {};
-  return { message, requestedSchema: { type: "object" as const, properties } };
+export function planApprovalForm() {
+  return {
+    message: "Review the plan above. Accept to approve it, or Decline to say what to change.",
+    requestedSchema: { type: "object" as const, properties: {} },
+  };
 }
 
 /**
@@ -223,7 +218,7 @@ export async function requestPlanApproval(
   let decision: Awaited<ReturnType<typeof client.elicitInput>>;
   try {
     if (!client.getClientCapabilities()?.elicitation) return nonApproval(unavailable, false);
-    const first = await elicit(planApprovalForm(summary));
+    const first = await elicit(planApprovalForm());
     if ("external" in first) return first.external === "approved" ? approved : nonApproval(revise(typeof first.feedback === "string" ? first.feedback : ""), true);
     decision = first;
   } catch {
@@ -504,7 +499,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         summary: z
           .string()
           .describe(
-            "The full plan for the human, shown in the approval dialog: the goal in one sentence on the first line, " +
+            "The full plan, which you also write in chat right before this call: the goal in one sentence on the first line, " +
               "then for each agent its project, scope, files/functions to change, key findings from investigation, " +
               "the bar for done and any dependsOn/ordering; plus cross-project contracts and conventions and " +
               "any risk, trade-off or irreversible step.",
