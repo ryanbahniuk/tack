@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClaudeRuntime } from "./claude";
 import { CodexRuntime } from "./codex";
-import { checkGatewayLauncher, gatewayAuth } from "./gateway";
+import { checkGatewayLauncher, checkGatewaySupervisor, gatewayAuth } from "./gateway";
 import { checkModelOffered } from "./availability";
 import type { AgentEvent, RunOptions } from "./types";
 import type { Model, TackConfig } from "../config/schema";
@@ -120,3 +120,42 @@ for (const kind of ["claude", "codex"] as const) {
     expect(existsSync(logPath)).toBe(false);
   });
 }
+
+const oriSupervisor = (bin = "ori"): Model => ({ ...model("claude"), gateway: "openrouter", launcher: { bin, args: ["claude"] } });
+const reports = (version: string) => () => ({ status: 0, stdout: JSON.stringify({ ok: true, command: "version", data: { version } }) });
+
+for (const version of ["0.15.6", "0.20.2-alpha+a8aa173", "1.0.0"]) {
+  test(`gateway supervisor accepts ori ${version}`, () => {
+    const calls: unknown[] = [];
+    checkGatewaySupervisor(oriSupervisor("/opt/bin/ori"), (bin, args) => { calls.push([bin, args]); return reports(version)(); });
+    expect(calls).toEqual([["/opt/bin/ori", ["--version"]]]);
+  });
+}
+
+for (const version of ["0.15.5", "0.9.20"]) {
+  test(`gateway supervisor rejects ori ${version}`, () => {
+    expect(() => checkGatewaySupervisor(oriSupervisor(), reports(version)))
+      .toThrow(`Supervisor model "gateway" uses the openrouter gateway, which needs ori ≥ 0.15.6 so Tack's --settings (hooks and permissions) reach Claude; found ${version}. Run \`ori update\`.`);
+  });
+}
+
+for (const [name, result] of [
+  ["failed command", { status: 1, stdout: "" }],
+  ["missing binary or timeout", { status: null, stdout: "" }],
+  ["non-JSON output", { status: 0, stdout: "ori 0.20.2" }],
+  ["JSON without a version", { status: 0, stdout: "null" }],
+  ["non-numeric version", { status: 0, stdout: '{"data":{"version":"dev"}}' }],
+] as const) {
+  test(`gateway supervisor version check explains a ${name}`, () => {
+    expect(() => checkGatewaySupervisor(oriSupervisor(), () => result)).toThrow(/`ori --version`.*`ori update`/);
+  });
+}
+
+test("gateway supervisor version check never invokes custom launchers or runs for other models", () => {
+  let calls = 0;
+  const run = () => { calls++; return { status: 1, stdout: "" }; };
+  checkGatewaySupervisor(model("claude"), run);
+  checkGatewaySupervisor({ ...oriSupervisor(), runtime: "codex" }, run);
+  checkGatewaySupervisor(oriSupervisor("/custom/wrapper"), run);
+  expect(calls).toBe(0);
+});

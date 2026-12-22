@@ -706,10 +706,13 @@ models: [
 ```
 
 Use an OpenRouter model ID available to your account (`openai/x` is a placeholder).
-These models can serve headless roles, reviews and PR fixes. Supervisor and README
-authoring roles require models without a gateway. Connectors, artifact publishing
-and screenshot sessions also require Claude without a gateway. Grok cannot use
-this gateway.
+These models can serve every role, including supervisor and README authoring, as
+well as reviews and PR fixes. A Claude supervisor on a gateway needs ori ≥ 0.15.6,
+so that Tack's `--settings` (permissions and hooks) reach Claude; Tack checks this
+at launch for the default `ori` launcher and never invokes a custom wrapper to do
+so. A gateway supervisor has no Artifact tool, so it can't publish pages in-session
+(use `tack session readme`). Connectors, artifact publishing and screenshot
+sessions still use a Claude model without a gateway. Grok cannot use this gateway.
 
 The default launchers are `ori claude` and `ori codex`. Each runtime independently
 defaults `bin` to `"ori"` and `args` to `[runtime]`. Override either launcher with a

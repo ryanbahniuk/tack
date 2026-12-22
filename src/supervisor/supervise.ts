@@ -25,6 +25,7 @@ import {
   selectRuntime,
   type AgentEvent,
 } from "../runtimes";
+import { checkGatewaySupervisor } from "../runtimes/gateway";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
 import { selfCommand } from "../process/self";
 import { uuid } from "../util/id";
@@ -275,10 +276,12 @@ export async function superviseInteractive(opts: {
 
   const artifactsDir = supervisorArtifactsDir(session.id);
   mkdirSync(artifactsDir, { recursive: true });
-  const contextFile = buildSupervisorContext(session.id, config, { artifactsDir });
+  const pagesUnavailable = Boolean(model.gateway);
+  const contextFile = buildSupervisorContext(session.id, config, pagesUnavailable ? { pagesUnavailable } : { artifactsDir });
   const supervisorMcp = selfCommand(["__supervisor-mcp", session.id]);
   const runtime = selectRuntime(model.runtime);
   const resolved = resolveModelRuntime(config, model); // verifies version pin
+  checkGatewaySupervisor(model);
   // Runtimes with a prompt hook auto-link PR URLs there (including the seed, which
   // is submitted like any prompt), so only hookless ones link the seed up front.
   const prompt = !runtime.supportsUserPromptHook && opts.prompt.trim()
@@ -321,8 +324,7 @@ export async function superviseInteractive(opts: {
     disallowShell: true,
     addDirs,
     trustedDirs,
-    writableDirs: [artifactsDir],
-    writeGuard: selfCommand(["__guard-write", artifactsDir]),
+    ...(pagesUnavailable ? {} : { writableDirs: [artifactsDir], writeGuard: selfCommand(["__guard-write", artifactsDir]) }),
     resume,
     sessionRef,
     contextFile,
@@ -337,7 +339,7 @@ export async function superviseInteractive(opts: {
     // Claude only (like the plan hook): flag native questions as needing input.
     onQuestionAsked: usesPlanHook ? selfCommand(awaitQuestionHookArgs(session.id)) : undefined,
     onQuestionAnswered: usesPlanHook ? selfCommand(answeredQuestionHookArgs(session.id)) : undefined,
-    onPagePublished: usesPlanHook ? selfCommand(["__readme-published", session.id, artifactsDir]) : undefined,
+    onPagePublished: usesPlanHook && !pagesUnavailable ? selfCommand(["__readme-published", session.id, artifactsDir]) : undefined,
     onPermissionPrompt: usesPlanHook ? selfCommand(permissionPromptHookArgs(session.id)) : undefined,
     onPermissionResolved: usesPlanHook
       ? guardOnPermissionMarker(session.id, selfCommand(permissionResolvedHookArgs(session.id)))

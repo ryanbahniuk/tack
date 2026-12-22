@@ -59,6 +59,15 @@ describe("supervisor context: publishable pages", () => {
     expect(written).toBe(body);
   });
 
+  test("a session without a page tool is told to offer `tack session readme` instead", () => {
+    buildSupervisorContext("ses_test", { projects: [], autoOpenPrs: true } as unknown as TackConfig, { pagesUnavailable: true });
+    expect(written).toContain("You investigate read-only and never touch the filesystem yourself.");
+    expect(written).toContain("This session has no page/Artifact tool");
+    expect(written).toContain("`tack session readme ses_test`");
+    expect(written).not.toContain("publish it with your page/Artifact tool");
+    expect(context(true)).not.toContain("This session has no page/Artifact tool");
+  });
+
   test("with an artifacts dir grants only requested pages and keeps delegation guidance", () => {
     buildSupervisorContext("ses_test", { projects: [], autoOpenPrs: true } as unknown as TackConfig,
       { artifactsDir: "/tmp/tack/supervisor/ses_test/artifacts" });
