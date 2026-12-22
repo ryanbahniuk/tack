@@ -92,8 +92,12 @@ function bodyText(detail: AwaitingDetail | null): string {
   return "";
 }
 
+export function cleanCapture(text: string): string {
+  return text.split("\n").filter(line => !/^[\s\u2500-\u257f\-= _|]+$/u.test(line) || !line.trim()).join("\n").replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n").trim();
+}
+
 export function inboxBody(detail: AwaitingDetail | null, capture: string, columns: number, rows: number, scroll: number): string[] {
-  const text = !detail || detail.kind === "permission" ? [bodyText(detail), capture].filter(Boolean).join("\n") : bodyText(detail);
+  const text = !detail || detail.kind === "permission" ? [bodyText(detail), detail?.kind === "permission" && detail.tool ? `${detail.tool}: ${detail.input ?? ""}` : "", cleanCapture(capture)].filter(Boolean).join("\n") : bodyText(detail);
   const lines = wrapText(text.replace(/\s+$/, ""), columns - BODY_INDENT.length);
   const budget = Math.max(1, rows);
   if (detail?.kind === "text") return lines.slice(-budget);
@@ -102,7 +106,7 @@ export function inboxBody(detail: AwaitingDetail | null, capture: string, column
 }
 
 export function inboxPreview(detail: AwaitingDetail | null, capture: string, columns: number, summary?: string | null): string[] {
-  if (summary && detail?.kind !== "permission") {
+  if (summary) {
     const lines = wrapText(summary, columns - BODY_INDENT.length).slice(0, 3);
     if (detail?.kind === "ask") {
       const options = detail.questions.flatMap(q => q.options.map((option, i) => `${i + 1}. ${option.label}`));
@@ -176,7 +180,7 @@ export function Inbox({ items, selectedId, width, height, capture, scroll, statu
       const age = Math.max(0, Math.floor((Date.now() - Date.parse(session.awaiting_input_at!)) / 60000));
       const header = ` · ${age}m · ${session.id}${session.title ? ` ${session.title}` : ""}`;
       const lines = selected && expanded ? inboxBody(detail, capture, inner, bodyRows, scroll)
-        : selected && previews[i]!.length > bodyRows ? (session.awaiting_summary && detail?.kind !== "permission" ? previews[i]!.slice(0, bodyRows) : inboxBody(detail, capture, inner, bodyRows, 0))
+        : selected && previews[i]!.length > bodyRows ? (session.awaiting_summary ? previews[i]!.slice(0, bodyRows) : inboxBody(detail, capture, inner, bodyRows, 0))
         : previews[i]!;
       const borderColor = inboxBorderColor(selected, answeredIds.has(session.id));
       return <Box key={session.id} flexDirection="column" flexShrink={0} borderStyle="round" borderColor={borderColor} borderDimColor={borderColor === "gray"}>

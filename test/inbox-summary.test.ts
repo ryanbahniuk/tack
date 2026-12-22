@@ -6,7 +6,7 @@ import { generateInboxSummary } from "../src/session/inbox-summary";
 
 const config = { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { summary: ["a"] } } as TackConfig;
 
-test("summarizer selects prompt sources, skips permissions, and cleans output", async () => {
+test("summarizer selects prompt sources including permissions and cleans output", async () => {
   const { id } = createSession({});
   const prompts: string[] = [];
   const runtime = { async *run(opts: { prompt: string }) { prompts.push(opts.prompt); yield { type: "text", text: '  "Choose\n an option."  ' }; } } as unknown as Runtime;
@@ -27,9 +27,18 @@ test("summarizer selects prompt sources, skips permissions, and cleans output", 
     await generateInboxSummary(config, id, resolve);
     expect(prompts[2]).toContain("Which?");
     expect(prompts[2]).not.toContain("excluded");
-    setSessionAwaitingInput(id, "permission", { kind: "permission", message: "Allow?" });
+    setSessionAwaitingInput(id, "permission", { kind: "permission", message: "Allow?", tool: "Bash", input: "git push" });
     await generateInboxSummary(config, id, resolve);
-    expect(prompts).toHaveLength(3);
+    expect(prompts[3]).toContain("Tool: Bash\nInput: git push");
+    expect(prompts[3]).toContain("one short imperative sentence");
+    expect(prompts[0]).not.toContain("one short imperative sentence");
+    setSessionAwaitingInput(id, "permission", { kind: "permission", message: "Allow?" });
+    await generateInboxSummary(config, id, resolve, () => "\u001b[31m────\u001b[0m\nrun git push\n────");
+    expect(prompts[4]).toContain("run git push");
+    expect(prompts[4]).not.toContain("────");
+    setSessionAwaitingInput(id, "permission", { kind: "permission", message: "" });
+    await generateInboxSummary(config, id, resolve, () => "────");
+    expect(prompts).toHaveLength(5);
     expect(getSession(id)!.awaiting_summary).toBeNull();
   } finally { deleteSession(id); }
 });

@@ -1,3 +1,6 @@
+import { stripVTControlCharacters } from "node:util";
+import { cleanCapture } from "../cli/inbox";
+import { tmuxCapturePane } from "./tmux";
 import { spawn } from "node:child_process";
 import { mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
@@ -17,6 +20,7 @@ export async function generateInboxSummary(
   resolve = (config: TackConfig, model: ReturnType<typeof modelForRole>) => ({
     runtime: selectRuntime(model.runtime), bin: resolveModelRuntime(config, model).bin,
   }),
+  capture: typeof tmuxCapturePane = tmuxCapturePane,
 ): Promise<void> {
   const session = getSession(sessionId);
   if (!session?.awaiting_input_at || session.awaiting_summary) return;
@@ -24,7 +28,8 @@ export async function generateInboxSummary(
   try { detail = session.awaiting_detail ? JSON.parse(session.awaiting_detail) : null; } catch { return; }
   const source = detail?.kind === "plan" ? detail.summary.slice(0, 12000)
     : detail?.kind === "text" ? detail.message.slice(-12000)
-    : detail?.kind === "ask" ? detail.questions.map(q => q.question).join("\n") : "";
+    : detail?.kind === "ask" ? detail.questions.map(q => q.question).join("\n")
+    : detail?.kind === "permission" ? [detail.message, detail.tool ? `Tool: ${detail.tool}` : "", detail.input ? `Input: ${detail.input}` : "", !detail.tool ? cleanCapture(stripVTControlCharacters(capture(sessionId, 40))).slice(-4000) : ""].filter(Boolean).join("\n") : "";
   if (!source.trim()) return;
   const model = modelForRole(config, "summary");
   const { runtime, bin } = resolve(config, model);
@@ -33,7 +38,7 @@ export async function generateInboxSummary(
   let output = "";
   let fallback = "";
   for await (const event of trackOperational(runtime.run({
-    prompt: "Tell the human, in one or two short sentences (≤200 chars), what decision or action this prompt needs from them, in imperative voice (e.g. 'Approve plan to …', 'Choose whether to …'). No preamble, no markdown.\n\nThe prompt is between the markers below.\n\n<<<PROMPT\n" + source + "\nPROMPT>>>",
+    prompt: (detail?.kind === "permission" ? "In one short imperative sentence (≤160 chars), say what Claude is asking permission to do so the human can approve or deny it, naming the tool and the concrete target (command, file, or MCP tool and its key argument), e.g. 'Allow Bash to run `git push origin feat/x`'. No preamble, no markdown." : "Tell the human, in one or two short sentences (≤200 chars), what decision or action this prompt needs from them, in imperative voice (e.g. 'Approve plan to …', 'Choose whether to …'). No preamble, no markdown.") + "\n\nThe prompt is between the markers below.\n\n<<<PROMPT\n" + source + "\nPROMPT>>>",
     cwd, model, bin, readOnly: true, disallowShell: true, logPath: join(cwd, "inbox-summary.log"),
   }), { kind: "inbox_summary", sessionId, model })) {
     if (event.type === "text") output += event.text;

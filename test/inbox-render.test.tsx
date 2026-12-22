@@ -231,3 +231,16 @@ test("a screenshot item renders its label, message and attach hint", async () =>
   expect(lines.join(" ")).toContain("Screenshot session for PR #12 is waiting for you");
   expect(lines.at(-1)).toBe("  enter/a attach · space expand");
 });
+
+test("permission summaries and expanded fallback show actionable details", async () => {
+  const item = session("permission", "permission", { kind: "permission", message: "Allow?", tool: "Bash", input: "git push" });
+  const summary = await frame([{ ...item, awaiting_summary: "Allow Bash to run git push" }], { capture: "────\nCaptured" });
+  expect(summary).toContain("  Allow Bash to run git push");
+  expect(summary).not.toContain("  Allow?");
+  unmount?.(); unmount = null;
+  const fallback = await frame([item], { expanded: true, capture: "────\nCaptured\n────" });
+  expect(fallback).toContain("  Allow?");
+  expect(fallback).toContain("  Bash: git push");
+  expect(fallback).toContain("  Captured");
+  expect(fallback).not.toContain("  ────");
+});

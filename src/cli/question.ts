@@ -88,3 +88,27 @@ export function finalAssistantText(input: unknown): string | null {
   if (typeof path === "string" && path) return lastAssistantText(path);
   return null;
 }
+
+export function pendingToolUse(transcriptPath: string): { tool: string; input: string } | null {
+  let lines: string[];
+  try { lines = readFileSync(transcriptPath, "utf8").split("\n"); } catch { return null; }
+  const resolved = new Set<string>();
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const entry = JSON.parse(lines[i]!);
+      const content = entry?.message?.content;
+      if (!Array.isArray(content)) continue;
+      for (let j = content.length - 1; j >= 0; j--) {
+        const block = content[j];
+        if (entry.type === "user" && block?.type === "tool_result" && typeof block.tool_use_id === "string") resolved.add(block.tool_use_id);
+        if (entry.type !== "assistant" || block?.type !== "tool_use" || typeof block.id !== "string" || resolved.has(block.id) || typeof block.name !== "string") continue;
+        const input = block.input;
+        const formatted = block.name === "Bash" && typeof input?.command === "string"
+          ? input.command + (typeof input.description === "string" && input.description ? ` — ${input.description}` : "")
+          : typeof input?.file_path === "string" ? input.file_path : JSON.stringify(input) ?? "";
+        return { tool: block.name, input: formatted.slice(0, 4000) };
+      }
+    } catch {}
+  }
+  return null;
+}
