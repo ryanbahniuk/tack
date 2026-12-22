@@ -1,7 +1,7 @@
 import { afterEach, expect, test, mock } from "bun:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { approveSessionPlan, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionPlanFeedback } from "../src/db";
-import { planApprovalMessage, requestPlanApproval } from "../src/mcp/supervisor-server";
+import { planApprovalForm, requestPlanApproval } from "../src/mcp/supervisor-server";
 import { answeredQuestionHookArgs, awaitPlanHookArgs, awaitQuestionHookArgs } from "../src/supervisor/supervise";
 
 const sessions: string[] = [];
@@ -35,20 +35,41 @@ function incapableClient() {
 const PROMPT = "Review the plan below. Accept to approve it, or Decline to say what to change.";
 const TIMEOUT = { timeout: 24 * 60 * 60 * 1000, signal: expect.any(AbortSignal) };
 
-test("plan approval message shows the full plan", () => {
-  expect(planApprovalMessage("\r\n  \r\nGoal sentence  \r\n\r\n  - tack: do X  \r\n- penny: do Y\r\n \r\n"))
-    .toBe(`${PROMPT}\n\nGoal sentence\n\n  - tack: do X\n- penny: do Y`);
-  expect(planApprovalMessage(" \n\t\n ")).toBe(PROMPT);
+test("plan approval form carries the normalised full plan in an optional defaulted field description", () => {
+  expect(planApprovalForm("\r\n  \r\nGoal sentence  \r\n\r\n  - tack: do X  \r\n- penny: do Y\r\n \r\n")).toEqual({
+    message: PROMPT,
+    requestedSchema: {
+      type: "object",
+      properties: { plan: { type: "boolean", title: "Plan", description: "Goal sentence\n\n  - tack: do X\n- penny: do Y", default: true } },
+    },
+  });
 });
 
-test("accept on the field-less decision form approves without a second form", async () => {
+test("plan approval form for a blank plan has only the prompt and no fields", () => {
+  expect(planApprovalForm(" \n\t\n ")).toEqual({ message: PROMPT, requestedSchema: { type: "object", properties: {} } });
+});
+
+for (const [label, content] of [["content plan false", { plan: false }], ["no content", undefined]] as const) {
+  test(`accept with ${label} approves regardless of the plan field`, async () => {
+    const id = fixture();
+    const c = client(content ? { action: "accept", content } : { action: "accept" });
+    expect(await requestPlanApproval(c, id, "Build it")).toEqual({ approved: true, note: expect.any(String) });
+    expect(c.elicitInput).toHaveBeenCalledTimes(1);
+    expect(getSession(id)?.plan_approved_at).toBeTruthy();
+  });
+}
+
+test("accept on the decision form approves without a second form", async () => {
   const id = fixture();
   const c = client({ action: "accept", content: { feedback: "ignored" } });
   expect(await requestPlanApproval(c, id, "Build it")).toEqual({ approved: true, note: expect.any(String) });
   expect(c.elicitInput).toHaveBeenCalledTimes(1);
   expect(c.elicitInput).toHaveBeenCalledWith({
-    message: `${PROMPT}\n\nBuild it`,
-    requestedSchema: { type: "object", properties: {} },
+    message: PROMPT,
+    requestedSchema: {
+      type: "object",
+      properties: { plan: { type: "boolean", title: "Plan", description: "Build it", default: true } },
+    },
   }, TIMEOUT);
   expect(getSession(id)?.plan_approved_at).toBeTruthy();
   expect(getSession(id)?.awaiting_input_at).toBeNull();
