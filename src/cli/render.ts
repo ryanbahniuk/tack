@@ -63,6 +63,10 @@ export function renderStreamEvent(ev: AgentEvent, pending: Pending): void {
       console.log(pc.dim(`\n· ${ev.tool}${detail ? ` ${detail}` : ""}`));
       break;
     }
+    case "routed":
+      takeOver();
+      console.log(pc.dim(`\n→ routed to ${ev.model}`));
+      break;
     case "cost":
       takeOver();
       console.log(pc.dim(`\n[cost ${ev.usd.toFixed(4)} ${ev.source}]`));

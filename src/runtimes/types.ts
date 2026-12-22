@@ -194,7 +194,7 @@ export type AgentEvent =
       cacheWrite: number;
     }
   | { type: "cost"; usd: number; source: "runtime" | "pricing" } // cumulative; read latest
-  | { type: "log"; message: string }
+  | { type: "routed"; model: string }
   | { type: "done"; ok: boolean; summary?: string }
   | { type: "error"; message: string };
 

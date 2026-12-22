@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import { agentArtifactPath } from "../src/artifacts/store";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { Model, TackConfig } from "../src/config/schema";
-import { createSession, deleteSession, setAgentResumeRef } from "../src/db";
+import { createSession, deleteSession, getAgent, setAgentResumeRef } from "../src/db";
 import { prepareAgent, runAgent } from "../src/agent/execute";
 import { runAgentToCompletion } from "../src/agent/detached";
 import * as availability from "../src/runtimes/availability";
@@ -53,3 +55,31 @@ for (const kind of ["claude", "codex"] as const) {
     });
   }
 }
+
+
+test("routed model is saved with transcript changes and cleared before the next run", async () => {
+  const session = createSession({});
+  sessions.push(session.id);
+  const model: Model = { key: "test", id: "test-model", runtime: "claude", provider: "test", name: "Test", version: "1" };
+  const project = { name: "test", path: "/tmp", description: "Test" };
+  const config = { models: [model], projects: [project], roles: { agent: model.key } } as TackConfig;
+  const agent = prepareAgent({ session, project, model, prompt: "Task" });
+  mocks.push(spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }));
+  mocks.push(spyOn(resolution, "resolveRuntime").mockReturnValue({ kind: "claude", bin: "claude", version: "test", policy: "off", satisfied: true }));
+  mocks.push(spyOn(worktrees, "ensureWorktree").mockReturnValue({ repo: "/tmp", path: "/tmp", branch: "test", base: "HEAD" }));
+  mocks.push(spyOn(worktrees, "worktreeDiff").mockReturnValue(""));
+  let run = 0;
+  mocks.push(spyOn(ClaudeRuntime.prototype, "run").mockImplementation(async function* (): AsyncGenerator<AgentEvent> {
+    expect(getAgent(agent.id)?.routed_model).toBeNull();
+    if (run++ === 0) {
+      yield { type: "routed", model: "first" };
+      yield { type: "routed", model: "second" };
+    }
+    yield { type: "done", ok: true };
+  }));
+  for await (const _ of runAgent(agent.id, config)) { /* drain */ }
+  expect(getAgent(agent.id)?.routed_model).toBe("second");
+  expect(readFileSync(agentArtifactPath(session.id, agent.id, "transcript"), "utf8")).toContain("\n→ routed to first\n\n→ routed to second\n");
+  for await (const _ of runAgent(agent.id, config)) { /* drain */ }
+  expect(getAgent(agent.id)?.routed_model).toBeNull();
+});
