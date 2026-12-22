@@ -13,8 +13,9 @@ export type RuntimeKind = z.infer<typeof RuntimeKind>;
 export const ATTENDED_ROLES = ["supervisor", "readme"] as const;
 const HEADLESS_ONLY_RUNTIMES: readonly RuntimeKind[] = ["grok"];
 
-export function runtimeServesRole(runtime: RuntimeKind, role: string): boolean {
-  return !(HEADLESS_ONLY_RUNTIMES.includes(runtime) && (ATTENDED_ROLES as readonly string[]).includes(role));
+export function runtimeServesRole(model: Pick<Model, "runtime" | "gateway"> | RuntimeKind, role: string): boolean {
+  const { runtime, gateway } = typeof model === "string" ? { runtime: model, gateway: undefined } : model;
+  return !((gateway || HEADLESS_ONLY_RUNTIMES.includes(runtime)) && (ATTENDED_ROLES as readonly string[]).includes(role));
 }
 
 /**
@@ -112,11 +113,18 @@ export const ModelSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   runtime: RuntimeKind,
+  gateway: z.enum(["openrouter"]).optional(),
   id: z.string().min(1),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   pricing: PricingSchema.optional(),
 });
-export type Model = z.infer<typeof ModelSchema>;
+export type Launcher = { bin: string; args: string[] };
+export type Model = z.infer<typeof ModelSchema> & { launcher?: Launcher };
+
+const GatewayLauncherSchema = z.object({ bin: z.string().min(1).optional(), args: z.array(z.string()).optional() });
+export const GatewaysSchema = z.object({
+  openrouter: z.object({ claude: GatewayLauncherSchema.optional(), codex: GatewayLauncherSchema.optional() }).optional(),
+});
 
 /** A reviewer lens: description gives reviewer instructions. */
 export const PersonaSchema = z.object({
@@ -320,6 +328,7 @@ export const ConfigSchema = z.object({
   personas: z.array(PersonaSchema).default([]),
   /** Per-runtime binary path + pinned version. */
   runtimes: RuntimesSchema,
+  gateways: GatewaysSchema.optional(),
   /** Extra read-only paths the supervisor may investigate beyond project roots. */
   readAllowlist: z.array(z.string()).default([]),
   /** Sandbox allowances for every worktree agent (see `AgentSandboxSchema`). */
@@ -380,6 +389,7 @@ export interface TackConfig {
   };
   personas: ResolvedPersona[];
   runtimes: Runtimes;
+  gateways?: z.infer<typeof GatewaysSchema>;
   readAllowlist: string[];
   agentSandbox?: AgentSandbox;
   supervisorMcpServers: McpServer[];

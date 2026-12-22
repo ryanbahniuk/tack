@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { TackConfig } from "../config/schema";
 import { modelForRole, resolveModel } from "../config/load";
-import { resolveRuntime, selectRuntime } from "../runtimes";
+import { resolveModelRuntime, selectRuntime } from "../runtimes";
 import { LOGS_DIR } from "../paths";
 import { trackOperational } from "../ops/cost";
 import { latestSharedContext, listAgents, listOtherSessionIdsForJiraTicket, listOtherSessionPrsForJiraTicket, listSessionPrs, setJiraCheckResult, upsertSessionJiraTicket, type SessionPrRow, type SessionJiraTicketRow } from "../db";
@@ -32,7 +32,7 @@ export function parseCompletionVerdict(raw: string, key: string): CompletionVerd
 
 async function runModel(config: TackConfig, sessionId: string, prompt: string, signal?: AbortSignal): Promise<string> {
   const model = config.jira?.watch.model ? resolveModel(config, config.jira.watch.model) : modelForRole(config, "summary");
-  const runtime = selectRuntime(model.runtime), resolved = resolveRuntime(config, model.runtime);
+  const runtime = selectRuntime(model.runtime), resolved = resolveModelRuntime(config, model);
   const cwd = join(LOGS_DIR, sessionId);
   mkdirSync(cwd, { recursive: true });
   let out = "", summary = "";

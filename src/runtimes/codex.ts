@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { gatewayCommand, checkGatewayLauncher } from "./gateway";
 import { isHttpMcpServer, ModelSchema, type Model } from "../config/schema";
 import { versionFromId } from "./catalog";
 import type {
@@ -66,6 +67,7 @@ export class CodexRuntime implements Runtime {
     let lastFatal = "";
 
     try {
+      checkGatewayLauncher(opts.model);
       const cmd = this.buildCmd(opts);
       const stream = streamJson(cmd, {
         cwd: opts.cwd,
@@ -163,8 +165,7 @@ export class CodexRuntime implements Runtime {
    */
   interactiveCommand(opts: RunOptions): InteractiveSpec {
     const flags = [
-      "-m",
-      opts.model.id,
+      ...(opts.model.launcher ? [] : ["-m", opts.model.id]),
       "-s",
       opts.readOnly ? "read-only" : "workspace-write",
       ...sharedFlags(opts),
@@ -173,9 +174,11 @@ export class CodexRuntime implements Runtime {
     // `codex resume <id>` continues a prior session; a fresh run omits it. Codex
     // can't pre-assign an id, so a fresh interactive run has no sessionRef.
     if (opts.resume && opts.sessionRef) {
-      return { command: opts.bin, args: ["resume", opts.sessionRef, ...flags, ...prompt] };
+      const [command, ...args] = gatewayCommand(opts.model, opts.bin, ["resume", opts.sessionRef, ...flags, ...prompt]);
+      return { command: command!, args };
     }
-    return { command: opts.bin, args: [...flags, ...prompt] };
+    const [command, ...args] = gatewayCommand(opts.model, opts.bin, [...flags, ...prompt]);
+    return { command: command!, args };
   }
 
   /**
@@ -281,14 +284,14 @@ export class CodexRuntime implements Runtime {
     const posture = opts.readOnly
       ? ["-s", "read-only", "-c", 'approval_policy="on-request"', "-c", 'approvals_reviewer="auto_review"']
       : ["--approve-for-me", ...codexSandboxFlags(opts.sandbox)];
-    const flags = ["--json", "--skip-git-repo-check", "-m", opts.model.id, ...posture, ...sharedFlags(opts)];
+    const flags = ["--json", "--skip-git-repo-check", ...(opts.model.launcher ? [] : ["-m", opts.model.id]), ...posture, ...sharedFlags(opts)];
     // Continuation: `codex exec resume <id>` accepts only a subset of exec's flags
     // (no `--approve-for-me`, `-s` or `--add-dir` — it exits 2 on them), but exec's
     // own options may precede the subcommand, so the posture is identical either way.
     if (opts.resume && opts.sessionRef) {
-      return [opts.bin, "exec", ...flags, "resume", opts.sessionRef, opts.prompt];
+      return gatewayCommand(opts.model, opts.bin, ["exec", ...flags, "resume", opts.sessionRef, opts.prompt]);
     }
-    return [opts.bin, "exec", ...flags, opts.prompt];
+    return gatewayCommand(opts.model, opts.bin, ["exec", ...flags, opts.prompt]);
   }
 }
 
@@ -310,7 +313,7 @@ export function codexSandboxFlags(sandbox?: RunOptions["sandbox"]): string[] {
 /** Flags common to `exec` and the TUI: effort, add-dirs, context, MCP servers. */
 function sharedFlags(opts: RunOptions): string[] {
   const flags: string[] = [];
-  if (opts.model.effort) flags.push("-c", `model_reasoning_effort=${tomlString(opts.model.effort)}`);
+  if (opts.model.effort && !opts.model.launcher) flags.push("-c", `model_reasoning_effort=${tomlString(opts.model.effort)}`);
   for (const dir of opts.addDirs ?? []) flags.push("--add-dir", dir);
   flags.push(...contextFlags(opts.contextFile));
   for (const s of opts.mcpServers ?? []) {

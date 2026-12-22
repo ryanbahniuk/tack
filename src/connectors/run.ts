@@ -12,8 +12,9 @@ import { costFromPricing } from "../runtimes/pricing";
 import type { PublishRunner } from "../publish/connector";
 
 export function resolveConnectorModel(config: TackConfig, key?: string) {
-  const model = key ? resolveModel(config, key) : config.roles.connector?.length ? modelForRole(config, "connector") : config.models.find(m => m.runtime === "claude");
+  const model = key ? resolveModel(config, key) : config.roles.connector?.length ? modelForRole(config, "connector") : config.models.find(m => m.runtime === "claude" && !m.gateway);
   if (!model) throw new Error("use_connector needs a configured claude model.");
+  if (model.gateway) throw new Error(`use_connector needs a claude model without a gateway; "${model.key}" uses the openrouter gateway.`);
   if (model.runtime !== "claude") throw new Error(`use_connector needs a claude model: claude.ai connectors are only available to the claude runtime, and "${model.key}" runs on ${model.runtime}. Pick a claude model (model arg or roles.connector).`);
   return model;
 }
