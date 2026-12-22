@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
-import { inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
+import { cleanCapture, parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
+import { inboxBody, inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
 import { createAgent, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan, setSessionAwaitingSummary } from "../src/db";
 
 test("hook details reject malformed input and preserve valid prompt shapes", () => {
@@ -67,7 +67,7 @@ test("summary previews retain ask labels and preserve raw fallback", () => {
   const ask = { kind: "ask" as const, questions: [{ question: "Raw question?", options: [{ label: "First", description: "Details" }, { label: "Second" }] }] };
   expect(inboxPreview(ask, "", 40, "Choose an option.")).toEqual(["Choose an option.", "1. First", "2. Second"]);
   expect(inboxPreview(ask, "", 40)).toEqual(["Raw question?", "1. First — Details", "2. Second"]);
-  expect(inboxPreview({ kind: "permission", message: "Allow?" }, "capture", 40, "ignored")).toEqual(["Allow?", "capture"]);
+  expect(inboxPreview({ kind: "permission", message: "Allow?" }, "capture", 40, "ignored")).toEqual(["ignored"]);
 });
 
 test("summaries follow awaiting writes and reject stale timestamps", () => {
@@ -165,4 +165,10 @@ test("waiting screenshots take precedence over lost connections and retain real 
     expect(inboxHint("plan", null, false, { prNumber: 12 })).toBe("y approve · n feedback · space expand · o open · a screenshot #12");
     expect(inboxHint("question", null, false, { prNumber: null })).toBe("space expand · o open · a screenshot #?");
   } finally { deleteSession(session.id); }
+});
+
+test("permission fallback cleans separators and retains tool details", () => {
+  expect(cleanCapture("\n────\n  \nHello\n---\n\n\nworld\n|||\n")).toBe("Hello\n\nworld");
+  expect(cleanCapture("  ── | ==  ")).toBe("");
+  expect(inboxBody({ kind: "permission", message: "Allow?", tool: "Bash", input: "git push" }, "────\nYes\n────", 80, 10, 0)).toEqual(["Allow?", "Bash: git push", "Yes"]);
 });
