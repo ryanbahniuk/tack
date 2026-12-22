@@ -13,9 +13,9 @@ export type RuntimeKind = z.infer<typeof RuntimeKind>;
 export const ATTENDED_ROLES = ["supervisor", "readme"] as const;
 const HEADLESS_ONLY_RUNTIMES: readonly RuntimeKind[] = ["grok"];
 
-export function runtimeServesRole(model: Pick<Model, "runtime" | "gateway"> | RuntimeKind, role: string): boolean {
-  const { runtime, gateway } = typeof model === "string" ? { runtime: model, gateway: undefined } : model;
-  return !((gateway || HEADLESS_ONLY_RUNTIMES.includes(runtime)) && (ATTENDED_ROLES as readonly string[]).includes(role));
+export function runtimeServesRole(model: Pick<Model, "runtime"> | RuntimeKind, role: string): boolean {
+  const runtime = typeof model === "string" ? model : model.runtime;
+  return !(HEADLESS_ONLY_RUNTIMES.includes(runtime) && (ATTENDED_ROLES as readonly string[]).includes(role));
 }
 
 /**

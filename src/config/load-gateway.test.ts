@@ -40,9 +40,14 @@ test("gateway bins expand home and empty wrapper args remain empty", async () =>
 test("grok gateway configurations fail load", async () => {
   await expect(load({ models: [{ ...claude, runtime: "grok" }, direct], roles: { supervisor: "direct", agent: "gateway", summary: "direct" } })).rejects.toThrow(/openrouter gateway.*grok/);
 });
-for (const role of ["supervisor", "readme"]) {
-  test(`gateway models cannot serve the attended ${role} role`, async () => {
-    await expect(load({ roles: { supervisor: "direct", agent: "direct", summary: "direct", [role]: "gateway" } })).rejects.toThrow(new RegExp(`roles\\.${role}.*openrouter gateway.*attended hooks`));
+for (const role of ["supervisor", "readme"] as const) {
+  test(`gateway models can serve the ${role} role`, async () => {
+    const config = await load({ roles: { supervisor: "direct", agent: "direct", summary: "direct", [role]: "gateway" } });
+    expect(config.roles[role]).toEqual(["gateway"]);
+  });
+  test(`grok models cannot serve the ${role} role`, async () => {
+    await expect(load({ models: [{ ...direct, key: "grok", runtime: "grok" }, direct], roles: { supervisor: "direct", agent: "direct", summary: "direct", [role]: "grok" } }))
+      .rejects.toThrow(new RegExp(`roles\\.${role}.*grok runtime`));
   });
 }
 

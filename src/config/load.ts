@@ -44,7 +44,6 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   for (const role of ATTENDED_ROLES) {
     const incompatible = roles[role].find((key) => !runtimeServesRole(byKey.get(key)!, role));
     if (incompatible) {
-      if (byKey.get(incompatible)!.gateway) throw new Error(`roles.${role} = "${incompatible}" uses the openrouter gateway; the ${role} role needs attended hooks. Pick a model without a gateway.`);
       throw new Error(
         `roles.${role} = "${incompatible}" uses the grok runtime, which Tack supports for headless runs only (agent, summary, reviews, PR fixes). ` +
           `The ${role} role needs the attended hooks (plan approval, prompt and permission notifications) that only claude implements — pin it to a claude or codex model.` +

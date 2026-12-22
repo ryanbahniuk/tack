@@ -5,6 +5,7 @@ import { modelForRole, resolveModel } from '../config/load';
 import type { TackConfig } from '../config/schema';
 import { LOGS_DIR, opsDir, TACK_HOME } from '../paths';
 import { selectRuntime, resolveModelRuntime, pricingFor } from '../runtimes';
+import { checkGatewaySupervisor } from '../runtimes/gateway';
 import { costFromPricing } from '../runtimes/pricing';
 import { upsertOperationalConversation } from '../db';
 import type { RunOptions } from '../runtimes/types';
@@ -72,6 +73,7 @@ export async function launchOps(config: TackConfig, restart = false): Promise<{ 
   let spec: ReturnType<ReturnType<typeof selectRuntime>['interactiveCommand']> | undefined;
   if (!useTmux) {
     const model = state ? resolveModel(config, state.model) : modelForRole(config, 'supervisor');
+    checkGatewaySupervisor(model);
     const resumeRef = decision === 'resume' ? state?.resumeRef : model.runtime === 'claude' ? uuid() : undefined;
     state = { ...opsState(model.key, resumeRef), ...(resumeRef ? {} : { costRef: uuid() }) };
     writeFileSync(statePath, JSON.stringify(state));

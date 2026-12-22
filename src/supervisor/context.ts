@@ -7,7 +7,7 @@ import { userGuidanceSection } from "../context/user-guidance";
  * It frames the supervisor as a read-only planner that delegates everything to
  * agents through its `tack-supervisor` tools — never editing code itself.
  */
-export function buildSupervisorContext(sessionId: string, config: TackConfig, opts?: { artifactsDir?: string; guidancePath?: string }): string {
+export function buildSupervisorContext(sessionId: string, config: TackConfig, opts?: { artifactsDir?: string; pagesUnavailable?: boolean; guidancePath?: string }): string {
   const projects = config.projects.map((p) => `- ${p.name}: ${p.description}`).join("\n");
   const body = [
     "# Tack supervisor",
@@ -41,6 +41,9 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
           "`set_shared_context`, and your plan, status, and summaries live in the",
           "conversation. That is simply how you work — it is not a limitation to explain.",
         ]),
+    ...(opts?.pagesUnavailable
+      ? [`This session has no page/Artifact tool, so you can't publish pages yourself; offer the human \`tack session readme ${sessionId}\` to generate and publish the session README.`]
+      : []),
     "Never tell the human you \"can't write a file\", \"don't have permission\", or are",
     "\"posting to the chat instead\"; just use your tools and state your plan directly.",
     "",
