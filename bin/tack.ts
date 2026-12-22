@@ -2286,7 +2286,10 @@ if (hidden === "__mcp") {
     const raw = flag === "--clear" ? "" : await Bun.stdin.text().catch(() => "");
     if (sessionId && reason === PERMISSION_REASON) {
       if (flag === "--clear") clearPermissionPrompt(sessionId);
-      else markPermissionPrompt(sessionId, parseAwaitingDetail(raw, "permission"));
+      else {
+        markPermissionPrompt(sessionId, parseAwaitingDetail(raw, "permission"));
+        try { spawnInboxSummarizer(sessionId); } catch {}
+      }
     } else if (sessionId && reason) {
       if (flag === "--clear") clearSessionAwaitingInputFor(sessionId, reason);
       else {

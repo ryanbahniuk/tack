@@ -396,13 +396,10 @@ Adapter specifics, hidden behind the interface:
   before calling the tool with it; the dialog shows a short prompt, with the full plan in a read-only field's
   description (Claude Code truncates the form message). The auto-allowed tool
   handler presents an MCP elicitation form whose only decision is Accept or Decline.
-  Accept approves and opens the `spawn_agent` gate. Decline opens a second form with a
-  required "What would you change?" field; its answer returns keep-planning with that
-  feedback for revision and another approval request. Clients send no content on
-  decline/dismiss, so feedback never shares a form with the Decline button. A dismissed
-  first form, or a Decline whose second form yields no changes, has the supervisor ask
-  the human in chat, never claiming they left no feedback. All of these leave the plan
-  unapproved.
+  Accept approves and opens the `spawn_agent` gate. Decline returns to chat, where the
+  supervisor asks what to change, because the client's form text field is single-line
+  and does not wrap. A dismissed form also has the supervisor ask in chat, never
+  claiming they left no feedback. Both leave the plan unapproved.
   If the prompt never appears, the human can type `/approve` in the session or run
   `tack session approve <session>` themselves, then return to the session. Tack
   refreshes `.claude/commands/approve.md` on every attended Claude launch (including
@@ -536,9 +533,9 @@ stdout/stderr to the log, and yields parsed JSON lines.
    session flips that gate when the human accepts the plan: the supervisor writes a
    full plan in chat before calling `request_plan_approval` with it. The
    dialog shows a prompt line and the full plan. A hook marks it awaiting input,
-   and the handler elicits Accept/Decline — Accept approves; Decline opens a second
-   form asking what to change, and that feedback keeps planning. A dismiss, or a
-   Decline with no changes given, has the supervisor ask the human in chat. Neither
+   and the handler elicits Accept/Decline — Accept approves; Decline returns to chat
+   for the supervisor to ask what to change, because the client's form text field is
+   single-line and does not wrap. A dismiss also prompts a question in chat. Neither
    approves. Background runs (no human) and codex interactive sessions
    (which keep native per-tool approvals) are pre-approved up front. Once approved,
    each `spawn_agent` `prepareAgent`s (creates the row + prompt artifact) and launches
@@ -775,7 +772,7 @@ Projects marked `frontend: true` must specify `boot.url` or a URL on their refer
   header. Pending prompts show needs-input; finished agent work not yet viewed is shown separately as unread once no agent is pending or live. The spinner ticks only
   while a session is working. Session keys: `j/k enter/o v m O p J c b B x a d z q`.
   At ≥140 columns it defaults to a 55% session list / 45% **Insights** split.
-  `s` cycles inbox (beside the list) → board → split (list + Insights) → list-only → full-screen Insights. The dashboard opens on board in wide terminals. Inbox lists pending prompts and errors oldest first; waiting screenshot sessions also appear there, and Enter attaches the terminal; wide terminals show it beside the session list, and narrow terminals show it full-width. In the wide inbox split, Tab or the current tmux prefix and left/right pane-navigation keys change focus; the footer shows shortcuts for the focused pane. The keys are read on each dashboard mount. Inside tmux, pane-scoped markers forward those bindings to the dashboard while other panes retain their original behavior. Narrow inboxes always focus the inbox. The inbox can approve plans, send plan feedback, select permission or single-question options, and reply to text through the live session. The `error` awaiting reason records supervisor API failures through Claude Code’s `StopFailure` hook; a successful Stop, submitted prompt, or restart clears it. Sessions without stored awaiting input also surface recoverable failed agents and orphaned agents after 60 seconds as derived error items, excluding archived and on-hold sessions. Press `r` on an error to restart the session. Stale or offline prompts are refused. Permission prompts and missing details show a captured pane tail.
+  `s` cycles inbox (beside the list) → board → split (list + Insights) → list-only → full-screen Insights. The dashboard opens on board in wide terminals. Inbox lists pending prompts and errors oldest first; waiting screenshot sessions also appear there, and Enter attaches the terminal; wide terminals show it beside the session list, and narrow terminals show it full-width. In the wide inbox split, Tab or the current tmux prefix and left/right pane-navigation keys change focus; the footer shows shortcuts for the focused pane. The keys are read on each dashboard mount. Inside tmux, pane-scoped markers forward those bindings to the dashboard while other panes retain their original behavior. Narrow inboxes always focus the inbox. The inbox can approve plans, send plan feedback, select permission or single-question options, and reply to text through the live session. The `error` awaiting reason records supervisor API failures through Claude Code’s `StopFailure` hook; authentication failures show login and restart guidance with the available source text. Otherwise, the message prefers error details over the last assistant message, prefixes either with the error type when present, and falls back to a generic API error when neither is available. Messages are trimmed, stripped of leading decorative glyphs, and capped at 20,000 characters. A successful Stop, submitted prompt, or restart clears it. Sessions without stored awaiting input also surface recoverable failed agents and orphaned agents after 60 seconds as derived error items, excluding archived and on-hold sessions. Press `r` on an error to restart the session. Stale or offline prompts are refused. Permission prompts and missing details show a captured pane tail.
   Narrow terminals start with
   the list and retain access to full-screen Insights. `[` / `]` select
   7d / 30d / 90d / 1y / all (default 30d). Resizes update the layout.

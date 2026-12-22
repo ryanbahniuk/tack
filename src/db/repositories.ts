@@ -31,7 +31,7 @@ export type AwaitingDetail =
   | { kind: "plan"; summary: string }
   | { kind: "ask"; questions: Array<{ question: string; header?: string; multiSelect?: boolean; options: Array<{ label: string; description?: string }> }> }
   | { kind: "text"; message: string }
-  | { kind: "permission"; message: string }
+  | { kind: "permission"; message: string; tool?: string; input?: string }
   | { kind: "error"; message: string }
   | { kind: "screenshot"; agentId: string; prNumber: number | null; message: string };
 

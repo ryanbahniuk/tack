@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
-import { inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
+import { cleanCapture, parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
+import { inboxBody, inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
 import { createAgent, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan, setSessionAwaitingSummary } from "../src/db";
 
 test("hook details reject malformed input and preserve valid prompt shapes", () => {
@@ -67,7 +67,7 @@ test("summary previews retain ask labels and preserve raw fallback", () => {
   const ask = { kind: "ask" as const, questions: [{ question: "Raw question?", options: [{ label: "First", description: "Details" }, { label: "Second" }] }] };
   expect(inboxPreview(ask, "", 40, "Choose an option.")).toEqual(["Choose an option.", "1. First", "2. Second"]);
   expect(inboxPreview(ask, "", 40)).toEqual(["Raw question?", "1. First — Details", "2. Second"]);
-  expect(inboxPreview({ kind: "permission", message: "Allow?" }, "capture", 40, "ignored")).toEqual(["Allow?", "capture"]);
+  expect(inboxPreview({ kind: "permission", message: "Allow?" }, "capture", 40, "ignored")).toEqual(["ignored"]);
 });
 
 test("summaries follow awaiting writes and reject stale timestamps", () => {
@@ -100,6 +100,22 @@ test("turn failure payloads produce bounded API messages or a generic fallback",
   expect(turnErrorMessage('{"error":"server_error"}')).toBe("Supervisor turn ended with an API error");
   expect(turnErrorMessage("{")).toBe("Supervisor turn ended with an API error");
   expect(turnErrorMessage(JSON.stringify({ error: "x", error_details: "a".repeat(21000) })).length).toBe(20000);
+});
+
+test("login failures show recovery guidance and the rendered Claude message", () => {
+  const guidance = "Login expired: run `claude` and type /login, then press r to restart.";
+  expect(turnErrorMessage(JSON.stringify({ error: "authentication_failed", last_assistant_message: "∷ Login expired · Please run /login" }))).toBe(`${guidance}\n\nLogin expired · Please run /login`);
+  expect(turnErrorMessage(JSON.stringify({ error: "unknown", error_details: "unrelated", last_assistant_message: "Not logged in" }))).toBe(`${guidance}\n\nNot logged in`);
+  expect(turnErrorMessage(JSON.stringify({ error_details: "Invalid API key" }))).toBe(`${guidance}\n\nInvalid API key`);
+  expect(turnErrorMessage(JSON.stringify({ error: "authentication_failed" }))).toBe(guidance);
+  expect(turnErrorMessage(JSON.stringify({ error: "authentication_failed", last_assistant_message: "x".repeat(21000) })).length).toBe(20000);
+});
+
+test("turn failures retain available text and strip leading decorative glyphs", () => {
+  expect(turnErrorMessage(JSON.stringify({ error: "server_error", last_assistant_message: "∷  Try again  " }))).toBe("API error (server_error): Try again");
+  expect(turnErrorMessage(JSON.stringify({ last_assistant_message: "  ∷  Last message  " }))).toBe("Last message");
+  expect(turnErrorMessage(JSON.stringify({ error_details: "  • Details  " }))).toBe("Details");
+  expect(turnErrorMessage(JSON.stringify({ error: 42, error_details: null, last_assistant_message: "∷ " }))).toBe("Supervisor turn ended with an API error");
 });
 
 test("inbox derives recoverable agent errors after the orphan grace period and preserves stored input", () => {
@@ -149,4 +165,10 @@ test("waiting screenshots take precedence over lost connections and retain real 
     expect(inboxHint("plan", null, false, { prNumber: 12 })).toBe("y approve · n feedback · space expand · o open · a screenshot #12");
     expect(inboxHint("question", null, false, { prNumber: null })).toBe("space expand · o open · a screenshot #?");
   } finally { deleteSession(session.id); }
+});
+
+test("permission fallback cleans separators and retains tool details", () => {
+  expect(cleanCapture("\n────\n  \nHello\n---\n\n\nworld\n|||\n")).toBe("Hello\n\nworld");
+  expect(cleanCapture("  ── | ==  ")).toBe("");
+  expect(inboxBody({ kind: "permission", message: "Allow?", tool: "Bash", input: "git push" }, "────\nYes\n────", 80, 10, 0)).toEqual(["Allow?", "Bash: git push", "Yes"]);
 });

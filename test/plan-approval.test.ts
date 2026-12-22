@@ -34,16 +34,6 @@ function incapableClient() {
 }
 const PROMPT = "Review the plan below. Accept to approve it, or Decline to say what to change.";
 const TIMEOUT = { timeout: 24 * 60 * 60 * 1000, signal: expect.any(AbortSignal) };
-const FEEDBACK_FORM = {
-  message: "What would you change in the plan?",
-  requestedSchema: {
-    type: "object",
-    properties: {
-      feedback: { type: "string", title: "What would you change?" },
-    },
-    required: ["feedback"],
-  },
-};
 
 test("plan approval form carries the normalised full plan in an optional defaulted field description", () => {
   expect(planApprovalForm("\r\n  \r\nGoal sentence  \r\n\r\n  - tack: do X  \r\n- penny: do Y\r\n \r\n")).toEqual({
@@ -85,42 +75,33 @@ test("accept on the decision form approves without a second form", async () => {
   expect(getSession(id)?.awaiting_input_at).toBeNull();
 });
 
-test("decline opens a required feedback form whose answer keeps planning", async () => {
+test("decline returns to chat without a second form", async () => {
   const id = fixture();
-  const c = client({ action: "decline" }, { action: "accept", content: { feedback: "  Change scope " } });
-  expect(await requestPlanApproval(c, id, "Plan")).toMatchObject({
-    approved: false, keepPlanning: true, feedback: "Change scope", note: expect.stringContaining("Revise the plan"),
-  });
-  expect(c.elicitInput).toHaveBeenCalledTimes(2);
-  expect(c.elicitInput).toHaveBeenLastCalledWith(FEEDBACK_FORM, TIMEOUT);
+  const c = client({ action: "decline" });
+  const result = await requestPlanApproval(c, id, "Plan");
+  expect(result).toMatchObject({ approved: false, action: "decline" });
+  expect(result).not.toHaveProperty("keepPlanning");
+  const { note } = result as { note: string };
+  expect(note).toContain("Ask them in chat");
+  expect(note).toContain("Do NOT say they left no feedback");
+  expect(c.elicitInput).toHaveBeenCalledTimes(1);
   expect(getSession(id)?.plan_approved_at).toBeNull();
   expect(getSession(id)?.awaiting_input_at).toBeNull();
 });
 
-for (const [label, second] of [
-  ["blank accept", { action: "accept", content: { feedback: "   " } }],
-  ["accept without content", { action: "accept" }],
-  ["decline", { action: "decline" }],
-  ["cancel", { action: "cancel" }],
-  ["error", new Error("unavailable")],
-] as const) {
-  test(`decline then ${label} on the feedback form tells the supervisor to ask in chat`, async () => {
-    const id = fixture();
-    const c = client({ action: "decline" }, second);
-    const result = await requestPlanApproval(c, id, "Plan");
-    expect(result).toMatchObject({ approved: false, action: "decline" });
-    expect(result).not.toHaveProperty("keepPlanning");
-    const { note } = result as { note: string };
-    expect(note).toContain("declined the plan but gave no changes");
-    expect(note).toContain("Ask them in chat");
-    expect(note).toContain("Do NOT say they left no feedback");
-    expect(c.elicitInput).toHaveBeenCalledTimes(2);
-    expect(getSession(id)?.plan_approved_at).toBeNull();
-    expect(getSession(id)?.awaiting_input_at).toBeNull();
+test("dashboard feedback written as the human declines keeps planning with it", async () => {
+  const id = fixture();
+  const c = client();
+  c.elicitInput = mock(async () => {
+    setSessionPlanFeedback(id, "revise it");
+    return { action: "decline" as const };
   });
-}
+  expect(await requestPlanApproval(c, id, "Plan")).toMatchObject({ approved: false, keepPlanning: true, feedback: "revise it" });
+  expect(getSession(id)?.plan_feedback).toBeNull();
+  expect(c.elicitInput).toHaveBeenCalledTimes(1);
+});
 
-test("cancel on the decision form skips the feedback form and asks in chat", async () => {
+test("cancel on the decision form asks in chat", async () => {
   const id = fixture();
   const c = client({ action: "cancel" });
   const result = await requestPlanApproval(c, id, "Plan");
@@ -170,23 +151,6 @@ for (const outcome of ["cancel", "decline", "error"] as const) {
   });
 }
 
-for (const outcome of ["feedback", "decline", "error"] as const) {
-  test(`out-of-band approval during the feedback form wins over ${outcome}`, async () => {
-    const id = fixture();
-    const c = client();
-    c.elicitInput = mock(async (params: { requestedSchema: { properties: object } }) => {
-      if (!("feedback" in params.requestedSchema.properties)) return { action: "decline" as const };
-      approveSessionPlan(id);
-      if (outcome === "error") throw new Error("unavailable");
-      if (outcome === "decline") return { action: "decline" as const };
-      return { action: "accept" as const, content: { feedback: "revise" } };
-    });
-    expect(await requestPlanApproval(c, id, "Plan")).toMatchObject({ approved: true });
-    expect(c.elicitInput).toHaveBeenCalledTimes(2);
-    expect(getSession(id)?.awaiting_input_at).toBeNull();
-  });
-}
-
 test("supervisor plan hook has no reason argument", () => {
   expect(awaitPlanHookArgs("ses_x")).toEqual(["__await-plan", "ses_x"]);
 });
@@ -219,20 +183,3 @@ for (const decision of ["approval", "feedback"] as const) {
     }
   });
 }
-
-test("out-of-band feedback aborts the follow-up feedback form", async () => {
-  const id = fixture();
-  let signal: AbortSignal | undefined;
-  let count = 0;
-  const c = {
-    getClientCapabilities: () => ({ elicitation: {} }),
-    elicitInput: (_params: unknown, options: { signal: AbortSignal }) => {
-      if (++count === 1) return Promise.resolve({ action: "decline" });
-      signal = options.signal;
-      setSessionPlanFeedback(id, "revise it");
-      return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(new Error("aborted"))));
-    },
-  } as unknown as Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">;
-  expect(await requestPlanApproval(c, id, "Plan")).toMatchObject({ keepPlanning: true, feedback: "revise it" });
-  expect(signal?.aborted).toBe(true);
-});

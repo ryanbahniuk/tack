@@ -176,16 +176,12 @@ export function planApprovalForm(summary: string) {
 
 /**
  * Only the human client's accepted elicitation can open an unapproved gate: the
- * response comes from the human, not the model. Approval is two forms because
- * clients (Claude Code included) send no content on decline/cancel, so a text field
- * beside the Decline button silently loses whatever was typed. The first form is
- * Accept/Decline only; a Decline opens a second form whose required field asks what
- * to change, returned as keep-planning feedback. A dismiss, or a Decline with no
- * changes given, has the supervisor ask in chat — never report that they left no
- * feedback. An already-approved session is safe to short-circuit because its gate
- * was opened through an existing human or pre-approval path. No capability or an
- * error on the first form fails closed, and an approval made out of band during
- * either prompt always wins.
+ * response comes from the human, not the model. The form is Accept/Decline only.
+ * Decline returns to chat because Claude Code's form text
+ * field is a single non-wrapping line and clients send no content on decline.
+ * The dashboard Inbox can still send feedback out of band, and out-of-band
+ * approval always wins. An already-approved session short-circuits; no capability
+ * or an error on the first form fails closed.
  */
 export async function requestPlanApproval(
   client: Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">,
@@ -245,32 +241,16 @@ export async function requestPlanApproval(
     }, true);
   }
   if (getSession(sessionId)?.plan_approved_at) return approved;
-  let feedback = "";
-  try {
-    const result = await elicit({
-      message: "What would you change in the plan?",
-      requestedSchema: {
-        type: "object",
-        properties: {
-          feedback: { type: "string", title: "What would you change?" },
-        },
-        required: ["feedback"],
-      },
-    });
-    if ("external" in result) return result.external === "approved" ? approved : nonApproval(revise(typeof result.feedback === "string" ? result.feedback : ""), true);
-    if (result.action === "accept" && typeof result.content?.feedback === "string") {
-      feedback = result.content.feedback.trim();
-    }
-  } catch {}
-  if (feedback) {
-    const revise = "Human wants to keep planning. Revise the plan (and shared contract if needed) per the feedback, then call request_plan_approval again.";
-    return nonApproval({ approved: false, keepPlanning: true, feedback, note: revise }, true);
+  const feedback = getSession(sessionId)?.plan_feedback;
+  if (feedback != null) {
+    clearSessionPlanFeedback(sessionId);
+    return nonApproval(revise(feedback), true);
   }
   return nonApproval({
     approved: false,
     action: "decline",
-    note: "The human declined the plan but gave no changes. Do NOT say they left no feedback. " +
-      "Ask them in chat what they want changed, then call request_plan_approval again.",
+    note: "The human declined the plan. Ask them in chat what they want changed, in one short question, and end your turn so they can type it in the chat box. " +
+      "Then revise the plan (and shared contract if needed) and call request_plan_approval again. Do NOT say they left no feedback.",
   }, true);
 }
 
@@ -515,9 +495,9 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Request plan approval",
       description:
-        "Present your full plan in an Accept/Decline form. Accept approves. Decline prompts the human for the " +
-        "changes they want, which come back as feedback: revise the plan and call this again. If they dismiss the " +
-        "form, or decline without giving changes, ask in chat (never claim they left no feedback). " +
+        "Present your full plan in an Accept/Decline form. Accept approves. Decline returns to you: ask the human " +
+        "in chat what to change, revise the plan and call this again. If they dismiss the form, ask in chat too " +
+        "(never claim they left no feedback). " +
         "`spawn_agent` is blocked until the plan is approved.",
       inputSchema: {
         summary: z
