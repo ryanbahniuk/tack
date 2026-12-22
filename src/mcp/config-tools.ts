@@ -54,10 +54,10 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
 
 const CONFIG_ELICITATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
-export function configUpdateMessage(reason: string, changedPaths: string[], diff: string, changesBoot: boolean, changesAccess: string[] = []): string {
-  return [
-    "The Tack ops agent wants to change your Tack config. Accept to write it; decline to leave the config as it is.",
-    "",
+export function configUpdateForm(reason: string, changedPaths: string[], diff: string, changesBoot: boolean, changesAccess: string[] = []) {
+  // Claude Code truncates `message` after a few lines, so the change rides in a field description.
+  const message = "The Tack ops agent wants to change your Tack config. Review the change below. Accept to write it; decline to leave the config as it is.";
+  const lines = [
     `Reason: ${reason.trim() || "(none given)"}`,
     "",
     "Changes:",
@@ -67,7 +67,11 @@ export function configUpdateMessage(reason: string, changedPaths: string[], diff
       ? ["This change sets shell commands Tack runs when booting session apps, so review them before accepting.", ""] : []),
     ...(changesAccess.length ? [`This change affects ${changesAccess.join(", ")}; these settings run commands or widen what agents, supervisors or the sandbox can reach, so review carefully.`, ""] : []),
     diff,
-  ].join("\n");
+  ].join("\n").replace(/\r\n/g, "\n").split("\n").map((line) => line.trimEnd());
+  while (lines.length && !lines[0]) lines.shift();
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  const properties = { confirm: { type: "boolean" as const, title: "Write this change to config.ts", description: lines.join("\n"), default: true } };
+  return { message, requestedSchema: { type: "object" as const, properties } };
 }
 
 const CONFIG_WRITTEN_NOTE =
@@ -94,15 +98,8 @@ export async function requestConfigUpdate(
     if (!client.getClientCapabilities()?.elicitation) {
       return { written: false, changedPaths, note: `Confirmation prompt unavailable in this session. ${fallback}` };
     }
-    const result = await client.elicitInput({
-      message: configUpdateMessage(reason, changedPaths, diff, prepared.changesBoot, prepared.changesAccess),
-      requestedSchema: {
-        type: "object",
-        properties: {
-          confirm: { type: "boolean", title: "Write this change to config.ts", default: true },
-        },
-      },
-    }, { timeout: CONFIG_ELICITATION_TIMEOUT_MS });
+    const form = configUpdateForm(reason, changedPaths, diff, prepared.changesBoot, prepared.changesAccess);
+    const result = await client.elicitInput(form, { timeout: CONFIG_ELICITATION_TIMEOUT_MS });
     if (result.action !== "accept" || result.content?.confirm === false) {
       return { written: false, action: result.action, changedPaths, note: `The human did not confirm the change. ${fallback}` };
     }

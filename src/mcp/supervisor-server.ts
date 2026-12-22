@@ -170,7 +170,8 @@ export function planApprovalForm(summary: string) {
   while (lines.length && !lines[0]) lines.shift();
   while (lines.length && !lines[lines.length - 1]) lines.pop();
   const plan = lines.join("\n");
-  const properties = plan ? { plan: { type: "boolean" as const, title: "Plan", description: plan, default: true } } : {};
+  const properties: Record<string, { type: "boolean"; title: string; description: string; default: boolean }> =
+    plan ? { plan: { type: "boolean", title: "Plan", description: plan, default: true } } : {};
   return { message, requestedSchema: { type: "object" as const, properties } };
 }
 
