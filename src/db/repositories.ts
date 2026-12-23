@@ -25,7 +25,7 @@ export type PrCiStatus = "passing" | "failing" | "pending" | "none";
 /** Last-polled review signal; "none" means no decision and no approving/blocking reviews. */
 export type PrReviewStatus = "approved" | "changes_requested" | "review_required" | "none";
 export type PrFeedbackKind = "review_thread" | "review" | "issue_comment" | "ci_check" | "dependency_release";
-export type PrFeedbackDecision = "pending" | "fixed" | "declined" | "not_applicable" | "failed";
+export type PrFeedbackDecision = "pending" | "fixed" | "declined" | "not_applicable" | "blocked" | "failed";
 
 export type AwaitingDetail =
   | { kind: "plan"; summary: string }
@@ -1272,13 +1272,15 @@ export function insertBaselinePrFeedback(input: Parameters<typeof insertPrFeedba
   return r.changes > 0;
 }
 
-/** Reopen only untouched link baselines; retain their origin for display and rollback. */
+/** Reopen untouched link baselines and blocked feedback. */
 export function reopenBaselinedPrFeedback(sessionPrId: string, sourceIds: string[]): string[] {
   const db = getDb();
-  const update = db.prepare(`UPDATE pr_feedback SET decision = 'pending', handled_at = NULL
-    WHERE session_pr_id = ? AND source_id = ? AND baselined_at IS NOT NULL
+  const update = db.prepare(`UPDATE pr_feedback SET reply_ref = CASE WHEN decision = 'blocked' THEN NULL ELSE reply_ref END,
+    reply_url = CASE WHEN decision = 'blocked' THEN NULL ELSE reply_url END,
+    decision = 'pending', handled_at = NULL, fix_agent_id = NULL
+    WHERE session_pr_id = ? AND source_id = ? AND ((baselined_at IS NOT NULL
       AND decision = 'not_applicable' AND handled_at IS NOT NULL AND fix_agent_id IS NULL
-      AND reply_ref IS NULL AND reply_url IS NULL RETURNING id`);
+      AND reply_ref IS NULL AND reply_url IS NULL) OR decision = 'blocked') RETURNING id`);
   return sourceIds.flatMap(id => {
     const row = update.get(sessionPrId, id) as { id: string } | null;
     return row ? [row.id] : [];

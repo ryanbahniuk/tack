@@ -194,7 +194,7 @@ export function readyToPromote(input: {
   return input.enabled && input.autoReady && !!input.isDraft && !input.readyPromotedAt &&
     input.mergeable === "MERGEABLE" && !input.prFixBusy && !input.unresolvedDependencies &&
     input.freshCount === 0 && input.releasedCount === 0 &&
-    input.feedback.every((row) => row.decision !== "pending" && row.decision !== "failed" &&
+    input.feedback.every((row) => row.decision !== "pending" && row.decision !== "failed" && row.decision !== "blocked" &&
       (row.source_kind === "ci_check" ||
         (!!row.handled_at && row.decision === "not_applicable" && row.source_kind !== "dependency_release" && !anyAllowedAuthor(row.author, input.allowedAuthors)) ||
         (!!row.handled_at && ["fixed", "declined", "not_applicable"].includes(row.decision) && !!row.reply_ref))) &&
@@ -786,8 +786,9 @@ export async function spawnPrFixAgent(
         bodyRef: writePrFeedbackArtifact(session.id, pr.id, item.sourceId, "body", item.body),
       });
     }
+    const blockedBefore = listPrFeedback(pr.id).filter(r => r.decision === "blocked" && (opts.reopen ?? []).includes(r.source_id));
     const reopened = reopenBaselinedPrFeedback(pr.id, opts.origin === "supervisor" ? opts.reopen ?? [] : []);
-    const rows = listUnassignedPrFeedback(pr.id).filter(r => opts.origin === "dependency" ? r.source_kind === "dependency_release" : r.source_kind !== "dependency_release");
+    const rows = listUnassignedPrFeedback(pr.id).filter(r => opts.origin === "dependency" ? r.source_kind === "dependency_release" : (r.source_kind !== "dependency_release" || blockedBefore.some(b => b.id === r.id)));
     const prompt = buildPrFixPrompt({
       pr: { number: pr.number, title: opts.title ?? pr.title, url: pr.url, head_branch: pr.head_branch },
       conflict: opts.conflict,
@@ -827,7 +828,7 @@ export async function spawnPrFixAgent(
     // The launcher owns this pending row during the bounded fetch. Watchers use
     // this pid to distinguish preparation from a dead detached runner.
     setAgentPid(agentId, process.pid);
-    return { agentId, rows, reopened, requeued };
+    return { agentId, rows, reopened, requeued, blockedBefore };
   }).immediate();
 
   const agentId = first.agentId;
@@ -859,6 +860,7 @@ export async function spawnPrFixAgent(
     } catch (err) {
       getDb().transaction(() => {
         unassignPrFeedback(first.rows.map(r => r.id), agentId);
+        restoreBlockedFeedback(first.blockedBefore);
         rebaselinePrFeedback(first.reopened);
       }).immediate();
       setAgentError(agentId, (err as Error).message);
@@ -908,11 +910,17 @@ export async function spawnPrFixAgent(
     getDb().transaction(() => {
       restorePrFixAgent(snapshot);
       unassignPrFeedback(first.rows.map((r) => r.id), snapshot.id);
+      restoreBlockedFeedback(first.blockedBefore);
       rebaselinePrFeedback(first.reopened);
       deletePrFixRun(runId);
     }).immediate();
     throw err;
   }
+}
+
+function restoreBlockedFeedback(rows: PrFeedbackRow[]): void {
+  const update = getDb().prepare(`UPDATE pr_feedback SET decision = 'blocked', handled_at = ?, fix_agent_id = ?, reply_ref = ?, reply_url = ? WHERE id = ? AND decision = 'pending' AND fix_agent_id IS NULL`);
+  for (const row of rows) update.run(row.handled_at, row.fix_agent_id, row.reply_ref, row.reply_url, row.id);
 }
 
 /** Rehydrates a stored feedback row (body from disk) into the prompt's item shape. */
@@ -1093,7 +1101,7 @@ export async function postFix(
     // Bots don't read replies; a "nothing to do here" answer is pure noise. This
     // backstops summary-like bot posts that `isBotPrSummary` didn't filter at ingest.
     // reply_ref stays set, so readiness still counts the row as an explicit verdict.
-    if (!config.prWatch.reply || (f.source_kind === "ci_check" && f.decision !== "fixed") || (f.decision === "not_applicable" && f.author_is_bot === 1)) {
+    if (!config.prWatch.reply || f.decision === "blocked" || (f.source_kind === "ci_check" && f.decision !== "fixed") || (f.decision === "not_applicable" && f.author_is_bot === 1)) {
       markPrFeedbackHandled(f.id);
       continue;
     }

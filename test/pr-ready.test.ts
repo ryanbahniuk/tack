@@ -29,6 +29,8 @@ describe("readyToPromote", () => {
     { checks: null }, { checks: [{ state: "IN_PROGRESS" }] }, { checks: [{ state: "FAILURE" }] },
     { feedback: [{ ...addressed, decision: "pending" }] },
     { feedback: [{ ...addressed, decision: "failed" }] },
+    { feedback: [{ ...addressed, decision: "blocked" }] },
+    { feedback: [{ ...addressed, source_kind: "ci_check", decision: "blocked" }] },
     { feedback: [{ ...addressed, handled_at: null }] },
     { feedback: [{ ...addressed, reply_ref: null }] },
     { feedback: [{ ...addressed, decision: "declined", reply_ref: null }] },

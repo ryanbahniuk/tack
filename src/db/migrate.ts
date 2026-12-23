@@ -232,7 +232,7 @@ const migrations: Migration[] = [
         in_reply_to   TEXT,                 -- review_thread: the thread's root comment id
         body_ref      TEXT,                 -- file: the comment body
         fix_agent_id  TEXT,                 -- the pr_fix agent handling it (NULL = unassigned)
-        decision      TEXT NOT NULL DEFAULT 'pending', -- pending | fixed | declined | not_applicable | failed
+        decision      TEXT NOT NULL DEFAULT 'pending', -- pending | fixed | declined | not_applicable | blocked | failed
         reply_ref     TEXT,                 -- file: the agent's reply text
         reply_url     TEXT,                 -- the posted reply on GitHub
         created_at    TEXT NOT NULL,
