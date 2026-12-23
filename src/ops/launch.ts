@@ -50,9 +50,11 @@ export function recoverOpsCost(config: TackConfig, state: State | undefined, cwd
 export function opsRunOptions({ cwd, model, bin, prompt, resume, sessionRef, contextFile, mcp }: { cwd: string; model: RunOptions['model']; bin: string; prompt: string; resume: boolean; sessionRef?: string; contextFile: string; mcp: { command: string; args: string[] } }): RunOptions {
   return { prompt, cwd, model, bin, readOnly: true, disallowShell: true, addDirs: [TACK_HOME], trustedDirs: [cwd, TACK_HOME], resume, sessionRef, contextFile, mcpServers: [{ name: OPS_MCP_NAME, ...mcp, ...(model.runtime === 'codex' ? { env: { TACK_OPS_GATED_DISABLED: '1' } } : {}) }], approvalTools: OPS_APPROVAL_TOOLS, approvalPrompt: 'Run this Tack action?', logPath: join(LOGS_DIR, 'ops', 'ops.log') };
 }
-export function opsAttachEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const result: NodeJS.ProcessEnv = { ...env, TACK_ATTACHED_OPS: '1' };
+export function opsAttachEnv(env: NodeJS.ProcessEnv, tmux: boolean): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = { ...env };
   delete result.TACK_ATTACHED_SESSION;
+  if (tmux) result.TACK_ATTACHED_OPS = '1';
+  else delete result.TACK_ATTACHED_OPS;
   return result;
 }
 export async function launchOps(config: TackConfig, restart = false): Promise<{ code: number; detached: boolean }> {
@@ -92,7 +94,7 @@ export async function launchOps(config: TackConfig, restart = false): Promise<{ 
   }
   if (useTmux) tmuxSetStatusHint('ops', 'tack ops');
   const command = useTmux ? ['tmux', ...tmuxAttachArgs(name)] : launchArgv(spec!);
-  const env = opsAttachEnv(useTmux ? tmuxClientEnv() : { ...process.env, ...spec!.env });
+  const env = opsAttachEnv(useTmux ? tmuxClientEnv() : { ...process.env, ...spec!.env }, useTmux);
   const proc = Bun.spawn(command, { cwd, env, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' });
   const code = await proc.exited;
   recoverOpsCost(config, state, cwd);

@@ -85,7 +85,8 @@ test('ops can read the Tack home while Claude retains its write restrictions', (
 });
 
 test('ops attach marks the client and clears the session marker', () => {
-  expect(opsAttachEnv({ TACK_ATTACHED_SESSION: 'old', OTHER: 'value' })).toEqual({ TACK_ATTACHED_OPS: '1', OTHER: 'value' });
+  expect(opsAttachEnv({ TACK_ATTACHED_SESSION: 'old', OTHER: 'value' }, true)).toEqual({ TACK_ATTACHED_OPS: '1', OTHER: 'value' });
+  expect(opsAttachEnv({ TACK_ATTACHED_SESSION: 'old', TACK_ATTACHED_OPS: '1', OTHER: 'value' }, false)).toEqual({ OTHER: 'value' });
   expect(statusHintText('ops', 'C-b', false, 'tack ops')).toContain('tack bug: C-b B');
   expect(statusHintText('ops', 'C-b', false, 'tack ops')).not.toContain('C-b R');
 });
