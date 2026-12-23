@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import { resolveModel } from "../config/load";
 import type { TackConfig } from "../config/schema";
-import { resolveRuntime, selectRuntime } from "../runtimes";
+import { routedPricing, resolveRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
 import { trackOperational } from "../ops/cost";
 
@@ -23,7 +23,9 @@ export async function runPublishTurn(config: TackConfig, file: string, prompt: s
   const bin = opts.runner ? "claude" : resolveRuntime(config, "claude").bin;
   const model = publishModel(config);
   let text = "", summary = "";
-  for await (const ev of trackOperational((opts.runner ?? ((o) => runtime.run(o)))({ prompt, cwd: dirname(file), model, bin, readOnly: true, disallowShell: true, addDirs: [dirname(file)], logPath: `${file}.publish.log`, allowTools: opts.allowTools, ...(opts.inheritUserMcp ? { inheritUserMcp: true } : {}) }), { kind: "publish", sessionId: opts.sessionId, model })) {
+  for await (const ev of trackOperational((opts.runner ?? ((o) => runtime.run(o)))({
+    routedPricing: (id) => routedPricing(id, config.models),
+    prompt, cwd: dirname(file), model, bin, readOnly: true, disallowShell: true, addDirs: [dirname(file)], logPath: `${file}.publish.log`, allowTools: opts.allowTools, ...(opts.inheritUserMcp ? { inheritUserMcp: true } : {}) }), { kind: "publish", sessionId: opts.sessionId, model })) {
     if (ev.type === "text") text += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";
     else if (ev.type === "error") throw new Error(ev.message);

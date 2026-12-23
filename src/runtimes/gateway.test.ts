@@ -159,3 +159,30 @@ test("gateway supervisor version check never invokes custom launchers or runs fo
   checkGatewaySupervisor(oriSupervisor("/custom/wrapper"), run);
   expect(calls).toBe(0);
 });
+
+test("claude gateway prices unique message shares at routed rates", async () => {
+  const dir = temp(), bin = join(dir, "stream");
+  const message = (id: string, model: string, input: number) => ({ type: "assistant", message: { id, model, usage: { input_tokens: input, output_tokens: 1 }, content: [] } });
+  const events = [message("a", "first", 1), message("a", "first", 1), message("b", "second", 3), { type: "result", subtype: "success", usage: { input_tokens: 1000000, output_tokens: 1000000 } }];
+  writeFileSync(bin, `#!/bin/sh\ncat <<'EVENTS'\n${events.map(e => JSON.stringify(e)).join("\n")}\nEVENTS\n`);
+  chmodSync(bin, 0o755);
+  const m: Model = { ...model("claude"), gateway: "openrouter", launcher: { bin, args: [] } };
+  const output: AgentEvent[] = [];
+  for await (const ev of new ClaudeRuntime().run({ ...options(m), cwd: dir, bin, logPath: join(dir, "run.log"), routedPricing: id => id === "first" ? { inputPer1M: 1, outputPer1M: 2 } : { inputPer1M: 4, outputPer1M: 4 } })) output.push(ev);
+  expect(output.filter(e => e.type === "cost")).toEqual([{ type: "cost", usd: 6.25, source: "routed" }]);
+});
+
+test("claude gateway emits no cost when the routed and configured models lack rates", async () => {
+  const dir = temp(), bin = join(dir, "stream");
+  const events = [
+    { type: "assistant", message: { id: "one", model: "unpriced-model", usage: { input_tokens: 100 }, content: [] } },
+    { type: "result", subtype: "success", usage: { input_tokens: 100 } },
+  ];
+  writeFileSync(bin, `#!/bin/sh\ncat <<'EVENTS'\n${events.map(e => JSON.stringify(e)).join("\n")}\nEVENTS\n`);
+  chmodSync(bin, 0o755);
+  const m: Model = { ...model("claude"), gateway: "openrouter", launcher: { bin, args: [] } };
+  const output: AgentEvent[] = [];
+  for await (const ev of new ClaudeRuntime().run({ ...options(m), cwd: dir, bin, logPath: join(dir, "run.log"), routedPricing: () => undefined })) output.push(ev);
+  expect(output.filter(e => e.type === "usage")).toHaveLength(1);
+  expect(output.filter(e => e.type === "cost")).toEqual([]);
+});

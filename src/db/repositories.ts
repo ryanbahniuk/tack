@@ -9,7 +9,7 @@ import type { RuntimeKind } from "../config/schema";
 
 export type SessionStatus = "active" | "on_hold" | "archived";
 export type AgentStatus = "pending" | "running" | "done" | "failed" | "stopped";
-export type CostSource = "runtime" | "pricing";
+export type CostSource = "runtime" | "pricing" | "routed";
 /** NULL = a normal worker; PR-fix agents update an open PR, while review agents
  * inspect another worker through a configured persona and only report findings.
  * `manual` is a human's hand-edited workspace: a worker-shaped row (own worktree,

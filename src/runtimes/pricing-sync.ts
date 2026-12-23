@@ -45,10 +45,10 @@ function toPricing(cost: ModelsDevEntry["cost"]): Pricing | null {
 
 /** Normalizes a model id for matching: lowercased, and the bare name after any
  * `provider/` prefix (models.dev ids look like `openai/gpt-5-codex`). */
-function idKeys(id: string): string[] {
+export function idKeys(id: string): string[] {
   const lower = id.toLowerCase();
   const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
-  return bare === lower ? [lower] : [lower, bare];
+  return [...new Set([lower, bare, bare.replace(/\./g, "-")])];
 }
 
 /**

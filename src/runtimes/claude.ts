@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { gatewayCommand, checkGatewayLauncher } from "./gateway";
-import { costFromPricing } from "./pricing";
+import { priceRoutedUsage, routedPricing, type RoutedMessage } from "./routed-pricing";
 import { isHttpMcpServer } from "../config/schema";
 import type {
   AgentEvent,
@@ -89,6 +89,7 @@ export class ClaudeRuntime implements Runtime {
     let ok = true;
     let summary = "";
     let routedModel: string | undefined;
+    const messages: RoutedMessage[] = [];
 
     try {
       checkGatewayLauncher(opts.model);
@@ -115,6 +116,10 @@ export class ClaudeRuntime implements Runtime {
             if (opts.model.gateway && typeof model === "string" && model && model !== routedModel) {
               routedModel = model;
               yield { type: "routed", model };
+            }
+            const u = ev.message?.usage;
+            if (opts.model.gateway && typeof model === "string" && model && typeof ev.message?.id === "string" && u) {
+              messages.push({ id: ev.message.id, model, usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 } });
             }
             for (const block of ev.message?.content ?? []) {
               if (block.type === "text" && block.text) yield { type: "text", text: block.text };
@@ -147,8 +152,8 @@ export class ClaudeRuntime implements Runtime {
             };
             yield usage;
             if (opts.model.gateway) {
-              const usd = costFromPricing(opts.model.pricing, usage);
-              if (usd !== null) yield { type: "cost", usd, source: "pricing" };
+              const cost = priceRoutedUsage(usage, messages, opts.routedPricing ?? routedPricing, opts.model.pricing);
+              if (cost) yield { type: "cost", ...cost };
             } else if (typeof ev.total_cost_usd === "number")
               yield { type: "cost", usd: ev.total_cost_usd, source: "runtime" };
             ok = ev.subtype === "success" && ev.is_error !== true;

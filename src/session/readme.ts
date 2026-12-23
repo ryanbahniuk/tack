@@ -8,7 +8,7 @@ import { clearSessionReadme, getSession, latestSharedContext, listAgents, listSe
 import { LOGS_DIR } from "../paths";
 import { trackOperational } from "../ops/cost";
 import { selfInvocation } from "../process/self";
-import { resolveModelRuntime, selectRuntime } from "../runtimes";
+import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
 import { selectReadmePublisher } from "../publish";
 import { parseArtifactUrl } from "../publish/claude-artifact";
@@ -109,7 +109,9 @@ export async function generateSessionReadme(config: TackConfig, sessionId: strin
   const bin = opts.runAuthor ? model.runtime : resolveModelRuntime(config, model).bin;
   mkdirSync(join(LOGS_DIR, sessionId), { recursive: true });
   let text = "", summary = "";
-  for await (const ev of trackOperational((opts.runAuthor ?? ((o) => runtime.run(o)))({ prompt: `${markdown ? README_DOC_SPEC : README_PAGE_SPEC}\n\n${digest}`, cwd: dirname(digestFile), model, bin, readOnly: true, disallowShell: true, logPath: join(LOGS_DIR, sessionId, "readme.log") }), { kind: "readme", sessionId, model })) {
+  for await (const ev of trackOperational((opts.runAuthor ?? ((o) => runtime.run(o)))({
+    routedPricing: (id) => routedPricing(id, config.models),
+    prompt: `${markdown ? README_DOC_SPEC : README_PAGE_SPEC}\n\n${digest}`, cwd: dirname(digestFile), model, bin, readOnly: true, disallowShell: true, logPath: join(LOGS_DIR, sessionId, "readme.log") }), { kind: "readme", sessionId, model })) {
     if (ev.type === "text") text += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";
     else if (ev.type === "error") throw new Error(ev.message);

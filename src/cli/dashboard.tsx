@@ -478,7 +478,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
                     {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                   </Text>
                 ) : null}
-                {a.cost_source != null ? <Text color="green"> {usd(a.cost)}</Text> : null}
+                {a.cost_source != null ? <Text color="green"> {usd(a.cost)}{a.cost_source === "routed" ? <Text dimColor> (routed rates)</Text> : null}</Text> : null}
                 {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
                 {a.attempt > 0 ? <Text color="yellow"> ↻{a.attempt}</Text> : null}
               </Text>
@@ -2066,7 +2066,7 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
                   {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                 </Text>
               ) : null}
-              {a.cost_source != null ? <Text color="green"> {usd(a.cost)}</Text> : null}
+              {a.cost_source != null ? <Text color="green"> {usd(a.cost)}{a.cost_source === "routed" ? <Text dimColor> (routed rates)</Text> : null}</Text> : null}
               {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
               <Text dimColor> {a.project_name}</Text>
               {target.kind !== "none" ? null : <Text dimColor> (no output)</Text>}

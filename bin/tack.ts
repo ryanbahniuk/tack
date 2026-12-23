@@ -129,6 +129,7 @@ import {
   syncRuntimePins,
   type EnsureResult,
 } from "../src/runtimes";
+import { fetchAndCachePricing } from "../src/runtimes/routed-pricing";
 import type { Pricing } from "../src/config/schema";
 import { costReport } from "../src/ops/cost";
 import { renderCostReport } from "../src/cli/cost";
@@ -734,24 +735,30 @@ const roles = defineCommand({
 });
 
 /**
- * Fill codex-model pricing from models.dev into the config, printing progress and
- * results. Shared by `models sync` (which runs it automatically after seeding the
- * catalog) and the hidden `sync-pricing` back-compat command. Only codex models need
- * this — claude reports `total_cost_usd` directly — so by default we fill the codex
- * models missing pricing; `all` re-fetches every codex model. Throws if the
- * models.dev fetch fails so the caller can decide how loudly to react.
+ * Fill missing codex/grok pricing (or refresh all with `all`) and cache rates
+ * for gateways. Shared by models sync and runtime install. Fetch failures propagate
+ * when models need pricing; a gateway-only cache refresh warns instead.
  */
 async function fillCodexPricing(config: TackConfig, all: boolean): Promise<void> {
   const targets = config.models.filter((m) => m.runtime !== "claude" && (all || !m.pricing));
-  if (targets.length === 0) {
+  if (targets.length === 0 && !config.models.some(m => m.gateway)) {
     console.log(
-      pc.dim("No codex or grok models need pricing. (Claude reports cost directly; pass --all to refresh anyway.)"),
+      pc.dim("No codex or grok models need pricing and no gateways are configured. Pass --all to refresh model pricing."),
     );
     return;
   }
 
   console.log(pc.dim(`Fetching pricing from ${MODELS_DEV_URL} …`));
-  const catalog = await fetchPricingCatalog();
+  let catalog: Awaited<ReturnType<typeof fetchPricingCatalog>>;
+  try {
+    catalog = await fetchAndCachePricing();
+  } catch (err) {
+    if (targets.length) throw err;
+    console.warn(pc.yellow(`Could not fetch models.dev pricing: ${(err as Error).message}`));
+    return;
+  }
+  console.log(pc.dim("Cached models.dev pricing for gateway runs."));
+  if (!targets.length) return;
 
   const updates = new Map<string, Pricing>();
   const misses: string[] = [];

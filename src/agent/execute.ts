@@ -33,7 +33,7 @@ import { getDb } from "../db";
 import { appendAgentArtifact, readArtifact, writeAgentArtifact } from "../artifacts/store";
 import { buildAgentContext } from "../context/build";
 import { ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, sessionWorktreesRoot, worktreeDiff, type Worktree } from "../worktree/worktree";
-import { resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
+import { routedPricing, resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
 import { selfCommand } from "../process/self";
 import { uuid } from "../util/id";
@@ -209,6 +209,7 @@ export async function* runAgent(
   let firstEvent = true, firstResponse = false;
   setAgentRoutedModel(agent.id, null);
   for await (const ev of runtime.run({
+    routedPricing: (id) => routedPricing(id, config.models),
     prompt,
     cwd: worktree.path,
     ...(env ? { env } : {}),
