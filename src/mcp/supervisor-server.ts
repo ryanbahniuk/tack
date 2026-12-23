@@ -1078,6 +1078,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
               id: a.id,
               status: a.status,
               cost: a.cost,
+              ...(a.cost_source != null ? { costSource: a.cost_source } : {}),
               ...(a.routed_model ? { routedModel: a.routed_model } : {}),
               error: a.error,
               postFixed: Boolean(a.post_fixed_at),
@@ -1425,6 +1426,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         ...(a.kind === "pr_fix" && !a.post_fixed_at && a.fix_outcome === "awaiting_signature" ? { note: "Tack’s signing is blocked; it retries every PR-watch pass. Ask the human to unlock their signing agent." } : a.kind === "pr_fix" && !a.post_fixed_at ? { note: "Tack commits staged or uncommitted changes with the human’s signing setup and pushes them; an agent-reported signing failure is not a blocker." } : {}),
         ...(a.kind ? { kind: a.kind } : {}),
         cost: a.cost,
+        ...(a.cost_source != null ? { costSource: a.cost_source } : {}),
         ...(a.routed_model ? { routedModel: a.routed_model } : {}),
         ...(a.kind === "manual" && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
         branch: a.branch,
@@ -1535,6 +1537,7 @@ function agentSummary(a: ReturnType<typeof listAgents>[number]) {
     runtime: a.runtime,
     ...(a.routed_model ? { routedModel: a.routed_model } : {}),
     cost: a.cost,
+    ...(a.cost_source != null ? { costSource: a.cost_source } : {}),
     branch: a.branch,
   };
 }

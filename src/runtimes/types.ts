@@ -1,4 +1,4 @@
-import type { McpServer, Model, RuntimeKind } from "../config/schema";
+import type { McpServer, Model, Pricing, RuntimeKind } from "../config/schema";
 
 /** What Tack hands a runtime to execute one agent turn in a worktree. */
 export interface RunOptions {
@@ -7,6 +7,7 @@ export interface RunOptions {
   cwd: string;
   env?: Record<string, string>;
   model: Model;
+  routedPricing?: (modelId: string) => Pricing | undefined;
   /** Resolved runtime binary (path or PATH name), honoring any config pin. */
   bin: string;
   /**
@@ -193,7 +194,7 @@ export type AgentEvent =
       cacheRead: number;
       cacheWrite: number;
     }
-  | { type: "cost"; usd: number; source: "runtime" | "pricing" } // cumulative; read latest
+  | { type: "cost"; usd: number; source: "runtime" | "pricing" | "routed" } // cumulative; read latest
   | { type: "routed"; model: string }
   | { type: "done"; ok: boolean; summary?: string }
   | { type: "error"; message: string };

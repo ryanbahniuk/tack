@@ -11,7 +11,7 @@ import type { AwaitingDetail } from "../db/repositories";
 import { LOGS_DIR } from "../paths";
 import { selfInvocation } from "../process/self";
 import { tidy } from "../projects/summarize";
-import { resolveModelRuntime, selectRuntime } from "../runtimes";
+import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import { trackOperational } from "../ops/cost";
 
 export async function generateInboxSummary(
@@ -38,6 +38,7 @@ export async function generateInboxSummary(
   let output = "";
   let fallback = "";
   for await (const event of trackOperational(runtime.run({
+    routedPricing: (id) => routedPricing(id, config.models),
     prompt: (detail?.kind === "permission" ? "In one short imperative sentence (≤160 chars), say what Claude is asking permission to do so the human can approve or deny it, naming the tool and the concrete target (command, file, or MCP tool and its key argument), e.g. 'Allow Bash to run `git push origin feat/x`'. No preamble, no markdown." : "Tell the human, in one or two short sentences (≤200 chars), what decision or action this prompt needs from them, in imperative voice (e.g. 'Approve plan to …', 'Choose whether to …'). No preamble, no markdown.") + "\n\nThe prompt is between the markers below.\n\n<<<PROMPT\n" + source + "\nPROMPT>>>",
     cwd, model, bin, readOnly: true, disallowShell: true, logPath: join(cwd, "inbox-summary.log"),
   }), { kind: "inbox_summary", sessionId, model })) {

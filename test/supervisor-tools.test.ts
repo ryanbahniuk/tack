@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { TackConfig } from "../src/config/schema";
 import { createSupervisorServer } from "../src/mcp/supervisor-server";
 import { DIFF_PAGE_LINES, pageDiff, pathMatches, splitDiffByFile } from "../src/mcp/diff-pages";
-import { createAgent, createSession, deleteSession, setAgentRefs, setAgentRoutedModel } from "../src/db";
+import { createAgent, createSession, deleteSession, setAgentRefs, setAgentRoutedModel, setAgentCost } from "../src/db";
 import { writeAgentArtifact } from "../src/artifacts/store";
 
 const READ_ONLY_TOOLS = [
@@ -182,11 +182,13 @@ test("agent summaries and output include the routed model only when set", async 
       const res = await client.callTool({ name, arguments: args });
       return JSON.parse((res.content as { text: string }[])[0]!.text);
     };
+    setAgentCost(agent.id, 1.25, "routed");
     for (const model of [null, "provider/model", null]) {
       setAgentRoutedModel(agent.id, model);
       const summary = (await call("check_agents", {}))[0];
       const output = await call("read_agent_output", { agentId: agent.id });
       for (const result of [summary, output]) {
+        expect(result.costSource).toBe("routed");
         expect(Object.hasOwn(result, "routedModel")).toBe(model !== null);
         if (model) expect(result.routedModel).toBe(model);
       }

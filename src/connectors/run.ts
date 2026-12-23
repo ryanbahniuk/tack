@@ -6,7 +6,7 @@ import { ARTIFACTS_DIR, SNAPSHOTS_DIR, TACK_HOME } from "../paths";
 import { connectorRunArtifactPath, writeConnectorRunArtifact } from "../artifacts/store";
 import { insertConnectorRun, finishConnectorRun } from "../db";
 import { shortId } from "../util/id";
-import { selectRuntime, resolveRuntime } from "../runtimes";
+import { routedPricing, selectRuntime, resolveRuntime } from "../runtimes";
 import { pricingFor } from "../runtimes/catalog";
 import { costFromPricing } from "../runtimes/pricing";
 import type { PublishRunner } from "../publish/connector";
@@ -54,13 +54,15 @@ export async function runConnector(config: TackConfig, input: { sessionId: strin
   const transcriptRef = connectorRunArtifactPath(input.sessionId, id, "transcript");
   insertConnectorRun({ id, sessionId: input.sessionId, connector: input.connector.name, mode: input.mode, model: model.key, taskRef, transcriptRef });
   const controller = new AbortController(), timeout = input.timeoutSeconds ?? 600;
-  let output = "", summary = "", error: string | undefined, cost: { usd: number; source: "runtime" | "pricing" } | undefined;
+  let output = "", summary = "", error: string | undefined, cost: { usd: number; source: "runtime" | "pricing" | "routed" } | undefined;
   let usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const timer = setTimeout(() => controller.abort(), timeout * 1000);
   try {
     const runtime = selectRuntime("claude");
     const runner = deps.runner ?? (opts => runtime.run(opts));
-    const iter = runner({ prompt: connectorPrompt(input.task, input.mode, tools, files), cwd: dir, model, bin: deps.runner ? "claude" : resolveRuntime(config, "claude").bin, readOnly: true, disallowShell: true, inheritUserMcp: true, allowTools: tools, addDirs: [dir, ...new Set(files.map(dirname))], logPath: transcriptRef, signal: controller.signal })[Symbol.asyncIterator]();
+    const iter = runner({
+      routedPricing: (id) => routedPricing(id, config.models),
+      prompt: connectorPrompt(input.task, input.mode, tools, files), cwd: dir, model, bin: deps.runner ? "claude" : resolveRuntime(config, "claude").bin, readOnly: true, disallowShell: true, inheritUserMcp: true, allowTools: tools, addDirs: [dir, ...new Set(files.map(dirname))], logPath: transcriptRef, signal: controller.signal })[Symbol.asyncIterator]();
     const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error(`timed out after ${timeout}s`)), { once: true }));
     while (true) {
       const next = await Promise.race([iter.next(), aborted]);

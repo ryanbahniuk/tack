@@ -20,6 +20,7 @@ import {
 } from "../db";
 import {
   costFromPricing,
+  routedPricing,
   pricingFor,
   resolveModelRuntime,
   selectRuntime,
@@ -163,6 +164,7 @@ async function* runSupervisor(opts: {
 
   let lastCost = 0;
   for await (const ev of runtime.run({
+    routedPricing: (id) => routedPricing(id, config.models),
     prompt: runPrompt,
     cwd,
     model,

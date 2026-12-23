@@ -20,7 +20,7 @@ export async function* trackOperational(
   record: typeof recordOperationalRun = recordOperationalRun,
 ): AsyncGenerator<AgentEvent> {
   let usage: OperationalUsage | null = null;
-  let cost: { usd: number; source: "runtime" | "pricing" } | null = null;
+  let cost: { usd: number; source: "runtime" | "pricing" | "routed" } | null = null;
   let ok = false;
   let failed = false;
   try {

@@ -728,9 +728,20 @@ Model and effort flags belong to the gateway; all other runtime flags retain the
 order. Launcher preflight checks executability without invoking the wrapper.
 
 Claude gateway runs record the model OpenRouter routed to on the agent, shown as `routedModel` in `check_agents`, `read_agent_output`, and `check_prs` and next to the model in the dashboard, and note each change in the agent transcript.
-They ignore Claude's Anthropic dollar total and use the configured model's
-`pricing` rates (USD per million tokens); without rates the cost stays unknown.
-Codex continues to use pricing-based costs. `tack runtimes doctor` reports the
+Headless Claude gateway runs look up routed-model rates in configured models,
+the built-in catalog, then the models.dev cache. `tack models sync` and
+`tack runtimes install` write that cache to `~/.tack/models-dev-pricing.json`
+(or under `TACK_HOME` when set).
+
+Tack splits result token totals among routed models using unique message usage.
+Output-token shares are estimates because streaming message counts are incomplete.
+A share without routed rates falls back to the configured model's pricing; if
+any share still has no rates, the cost remains unknown.
+
+A cost using at least one routed rate has source `routed`. The dashboard shows
+`(routed rates)` next to it, and agent tools expose it as `costSource`. Codex
+JSON events do not identify the routed model, so Codex uses configured pricing.
+Interactive gateway supervisor transcript recovery also uses configured pricing. `tack runtimes doctor` reports the
 gateway as signed in when `OPENROUTER_API_KEY` is nonblank; otherwise auth is
 unknown and it suggests `ori login`. Tack never reads ori token files.
 

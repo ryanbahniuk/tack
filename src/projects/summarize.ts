@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import { ProjectMetadataSchema, type ProjectMetadata, type TackConfig } from "../config/schema";
 import { modelForRole } from "../config/load";
-import { resolveModelRuntime, selectRuntime } from "../runtimes";
+import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import { trackOperational } from "../ops/cost";
 
 const PROMPT =
@@ -71,6 +71,7 @@ export async function summarizeProject(
   let out = "";
   let summary = "";
   for await (const ev of trackOperational(runtime.run({
+    routedPricing: (id) => routedPricing(id, config.models),
     // Run read-only inside the repo so the model reads the right files directly.
     prompt: PROMPT,
     cwd: projectPath,
