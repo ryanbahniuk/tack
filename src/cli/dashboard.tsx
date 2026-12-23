@@ -56,6 +56,7 @@ import { stopScreenshot } from "../session/screenshot";
 import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
 import { CONFIG_PATH, collapseHome } from "../paths";
 import { configEditorInvocation, editorInvocation } from "../util/editor";
+import { quietRuntimeDriftWarnings, withoutQuietRuntimeDrift } from "../runtimes/resolve";
 import { resolveEditTarget } from "../session/edit";
 import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, manualWorkspaceRisk, workspaceAtRisk } from "../session/manual";
 import { optionWorkspace, runWorkspaceShell, shellExitNotice, shellPickerOptions, workspaceLabel, workspaceMarker, type ShellOption } from "../session/shell";
@@ -336,6 +337,10 @@ export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "
   if (launch.kind === "screenshot") return selfCommand(["session", "screenshot", launch.sessionId, "--attach", launch.agentId]);
   if (launch.kind === "create") return selfCommand(["session", "create"]);
   return selfCommand(["session", "resume", launch.id, ...(launch.message ? ["--message", launch.message] : [])]);
+}
+
+export function dashboardChildEnv(kind: Exclude<Launch["kind"], "manual" | "shell">): NodeJS.ProcessEnv {
+  return kind === "config" || kind === "edit" || kind === "output" ? withoutQuietRuntimeDrift() : process.env;
 }
 
 /** A pending yes/no confirmation for stopping, deleting, or restoring work. */
@@ -2507,6 +2512,7 @@ function pagerInvocation(ref: string): { command: string; args: string[] } {
  * sessions onto the validated config.
  */
 export async function runDashboard(): Promise<void> {
+  quietRuntimeDriftWarnings();
   let config = await loadConfig().catch(() => null);
   let pendingNotice = "";
   for (;;) {
@@ -2547,7 +2553,7 @@ export async function runDashboard(): Promise<void> {
       ensureConfigExists();
       const before = currentConfigVersion();
       const { command, args } = configEditorInvocation(CONFIG_PATH);
-      await Bun.spawn([command, ...args], { env: process.env, stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
+      await Bun.spawn([command, ...args], { env: dashboardChildEnv(launch.kind), stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
       if (currentConfigVersion() === before) {
         pendingNotice = "config unchanged";
         continue;
@@ -2612,7 +2618,7 @@ export async function runDashboard(): Promise<void> {
         : dashboardLaunchCommand(launch);
     const proc = Bun.spawn([command, ...args], {
       cwd: launch.kind === "edit" ? launch.path : undefined,
-      env: process.env,
+      env: dashboardChildEnv(launch.kind),
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",

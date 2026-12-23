@@ -7,6 +7,7 @@ import { ClaudeRuntime } from "./claude";
 import { CodexRuntime } from "./codex";
 import { launchArgv, PRE_GATEWAY_ENV, preGatewayEnv, restorePreGatewayEnv } from "./gateway";
 import type { RunOptions } from "./types";
+import { withoutQuietRuntimeDrift } from "./resolve";
 import { tmuxEnsureWorkspaceSession } from "../session/tmux";
 import type { Model } from "../config/schema";
 
@@ -109,5 +110,5 @@ test("a tmux server started for a workspace gets the current environment, not th
     return { status: args.includes("has-session") ? 1 : 0 };
   }) as unknown as typeof spawnSync;
   tmuxEnsureWorkspaceSession("agt_env", "/work", {}, "/bin/sh", spawn);
-  expect(environments).toEqual([process.env]);
+  expect(environments).toEqual([withoutQuietRuntimeDrift()]);
 });

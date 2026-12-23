@@ -21,6 +21,19 @@ export interface ResolvedRuntime {
  * self-updating CLI doesn't brick every run the moment it bumps itself. */
 export const DEFAULT_VERSION_POLICY: VersionPolicy = "warn";
 
+export const QUIET_RUNTIME_DRIFT_ENV = "TACK_QUIET_RUNTIME_DRIFT";
+
+export function quietRuntimeDriftWarnings(): void {
+  process.env[QUIET_RUNTIME_DRIFT_ENV] = "1";
+}
+
+/** For shells and editors handed to the human, where `tack …` should warn as usual. */
+export function withoutQuietRuntimeDrift(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const copy = { ...env };
+  delete copy[QUIET_RUNTIME_DRIFT_ENV];
+  return copy;
+}
+
 /** Cache `<bin> --version` so we don't re-spawn it for every agent. */
 const versionCache = new Map<string, string>();
 
@@ -119,7 +132,7 @@ export function resolveRuntime(config: TackConfig, kind: RuntimeKind): ResolvedR
     const message = mismatchMessage(kind, bin, version, pinned);
     if (policy === "strict") throw new Error(message);
     const seen = `${kind}\u0000${version}\u0000${pinned}`;
-    if (!warnedMismatches.has(seen)) {
+    if (process.env[QUIET_RUNTIME_DRIFT_ENV] !== "1" && !warnedMismatches.has(seen)) {
       warnedMismatches.add(seen);
       console.warn(pc.yellow(`! ${message}`));
     }

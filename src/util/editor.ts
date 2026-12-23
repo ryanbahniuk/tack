@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { withoutQuietRuntimeDrift } from "../runtimes/resolve";
 
 /** The editor command to launch, honoring $VISUAL then $EDITOR, falling back to
  * a sensible default per platform. Split on whitespace so values like
@@ -27,7 +28,7 @@ function vimOnPath(): boolean {
  */
 export function openInEditor(path: string): void {
   const { command, args } = configEditorInvocation(path);
-  execFileSync(command, args, { env: process.env, stdio: "inherit" });
+  execFileSync(command, args, { env: withoutQuietRuntimeDrift(), stdio: "inherit" });
 }
 
 /** Shared by synchronous CLI launches and the dashboard's asynchronous TTY handoff. */
@@ -46,7 +47,7 @@ export function configEditorInvocation(target: string, env: NodeJS.ProcessEnv = 
  * operate on the same tree the human selected, regardless of Tack's own cwd. */
 export function openWorktreeInEditor(path: string): void {
   const { command, args } = editorInvocation(".");
-  execFileSync(command, args, { cwd: path, env: process.env, stdio: "inherit" });
+  execFileSync(command, args, { cwd: path, env: withoutQuietRuntimeDrift(), stdio: "inherit" });
 }
 
 /** A whole line that is nothing but an HTML comment, e.g. `<!-- help -->`. We use
@@ -69,7 +70,7 @@ export function captureViaEditor(template = ""): string {
   writeFileSync(file, template, "utf8");
   try {
     const { command, args } = editorInvocation(file);
-    execFileSync(command, args, { env: process.env, stdio: "inherit" });
+    execFileSync(command, args, { env: withoutQuietRuntimeDrift(), stdio: "inherit" });
     const raw = readFileSync(file, "utf8");
     return raw
       .split("\n")
