@@ -201,6 +201,7 @@ console.log("old\\n" + Array.from({ length: 250 }, (_, i) => "line " + i + " " +
 const ORG = "11111111-1111-4111-8111-111111111111";
 const PROJ = "22222222-2222-4222-8222-222222222222";
 const WF = "640196a0-dcfd-432f-83f5-9ddfc2689a19";
+const JOB = "513b4d7b-d1af-4086-8334-f9b76fb56f59";
 const appSlug = `circleci/${ORG}/${PROJ}`;
 
 async function withCircleToken<T>(token: string | undefined, run: () => Promise<T>): Promise<T> {
@@ -252,10 +253,22 @@ describe("CircleCI URL parsing", () => {
     ]) expect(parseCircleCiUrl(url)).toEqual({ kind: "workflow", workflowId: WF });
   });
 
+  test("singular workflow job URLs preserve the workflow and job UUIDs", () => {
+    for (const suffix of ["", "?x=1#log", "/", "/?x=1#log"]) {
+      expect(parseCircleCiUrl(`https://app.circleci.com/workflow/${WF}/job/${JOB}${suffix}`))
+        .toEqual({ kind: "workflow", workflowId: WF, jobId: JOB });
+    }
+  });
+
+  test("singular workflow-only URLs omit the job id", () => {
+    expect(parseCircleCiUrl(`https://app.circleci.com/workflow/${WF}`)).toEqual({ kind: "workflow", workflowId: WF });
+  });
+
   test("non-CircleCI hosts and unrelated CircleCI paths are rejected", () => {
     expect(parseCircleCiUrl(link)).toBeNull();
     expect(parseCircleCiUrl("https://example.com/gh/acme/app/42")).toBeNull();
     expect(parseCircleCiUrl(`https://evilcircleci.com/workflow-run/${WF}`)).toBeNull();
+    expect(parseCircleCiUrl(`https://evilcircleci.com/workflow/${WF}/job/${JOB}`)).toBeNull();
     expect(parseCircleCiUrl("https://circleci.com/dashboard")).toBeNull();
     expect(parseCircleCiUrl("not a url")).toBeNull();
   });
@@ -295,6 +308,38 @@ describe("CircleCI logs", () => {
   }
 
   const wfUrl = `https://app.circleci.com/pipelines/circleci/${ORG}/${PROJ}/9/workflows/${WF}`;
+
+  test("workflow job URL enriches logs by job UUID before matching the check name, ignoring UUID case", async () => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const jobs = [
+      { id: JOB.toUpperCase(), name: "lint", status: "failed", job_number: 5, project_slug: appSlug },
+      { id: PROJ, name: "unit", status: "failed", job_number: 6, project_slug: appSlug },
+    ];
+    await withCircleToken("token-xyz", async () => {
+      const [result] = await enrichCiLogs(".", [circleItem(`https://app.circleci.com/workflow/${WF}/job/${JOB}`)], workflowFetcher(jobs, calls));
+      expect(calls[1]![0]).toBe(`https://circleci.com/api/v1.1/project/${appSlug}/5`);
+      expect(calls).toHaveLength(3);
+      expect(result!.body).toContain("Failed job log (untrusted):");
+      expect(result!.body).toContain("error from 5 [redacted]");
+      expect(result!.body).not.toContain("error from 6");
+      expect(result!.body).not.toContain("unrecognised CircleCI URL");
+    });
+  });
+
+  test("workflow job URL falls back to the check name when no job UUID matches", async () => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const jobs = [
+      { id: ORG, name: "lint", status: "failed", job_number: 5, project_slug: appSlug },
+      { id: PROJ, name: "unit", status: "failed", job_number: 6, project_slug: appSlug },
+    ];
+    await withCircleToken("token-xyz", async () => {
+      const [result] = await enrichCiLogs(".", [circleItem(`https://app.circleci.com/workflow/${WF}/job/${JOB}`)], workflowFetcher(jobs, calls));
+      expect(calls[1]![0]).toBe(`https://circleci.com/api/v1.1/project/${appSlug}/6`);
+      expect(calls).toHaveLength(3);
+      expect(result!.body).toContain("error from 6 [redacted]");
+      expect(result!.body).not.toContain("error from 5");
+    });
+  });
 
   test("workflow URL resolves the job matching the check name and fetches its log via the circleci slug", async () => {
     const calls: Array<[string, RequestInit | undefined]> = [];
