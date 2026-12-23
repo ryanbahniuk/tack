@@ -5,8 +5,10 @@ import { blockedTlsTrust } from "../config/tls-trust";
 import { effectiveAgentSandbox, loadConfig } from "../config/load";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
 import { DEFAULT_UNSANDBOXED_COMMANDS, type AgentSandbox } from "../config/schema";
-import { commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConfig, type ConfigChange } from "../config/mutate";
+import { commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConfig, type ConfigChange, type PreparedConfigChange } from "../config/mutate";
 import { CONFIG_PATH } from "../paths";
+import { uuid } from "../util/id";
+import { APPROVAL_ELICITATION_TIMEOUT_MS, approvalForm } from "./approval-form";
 
 /** What agents actually get after glob expansion and pruning; `readable` includes `writable`. */
 function resolvedAgentSandbox(sandbox: AgentSandbox | undefined, env?: NodeJS.ProcessEnv) {
@@ -48,30 +50,12 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
     path: configPath,
     authored,
     effective,
-    note: opts.canWrite ? "Change any setting with update_config only when the human asks; the human confirms the diff." : "This session can't change the Tack config. To change a setting, the human asks the Tack ops agent (`tack ops`, dashboard `O`) or edits it with `tack config edit`.",
+    note: opts.canWrite ? "Change any setting only when the human asks: preview_config_update, show the change in chat, then update_config; the human accepts or declines it." : "This session can't change the Tack config. To change a setting, the human asks the Tack ops agent (`tack ops`, dashboard `O`) or edits it with `tack config edit`.",
   };
 }
 
-const CONFIG_ELICITATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-
-export function configUpdateForm(reason: string, changedPaths: string[], diff: string, changesBoot: boolean, changesAccess: string[] = []) {
-  // Claude Code truncates `message` after a few lines, so the change rides in a field description.
-  const message = "The Tack ops agent wants to change your Tack config. Review the change below. Accept to write it; decline to leave the config as it is.";
-  const lines = [
-    `Reason: ${reason.trim() || "(none given)"}`,
-    "",
-    "Changes:",
-    ...changedPaths.map((p) => `- ${p}`),
-    "",
-    ...(changesBoot
-      ? ["This change sets shell commands Tack runs when booting session apps, so review them before accepting.", ""] : []),
-    ...(changesAccess.length ? [`This change affects ${changesAccess.join(", ")}; these settings run commands or widen what agents, supervisors or the sandbox can reach, so review carefully.`, ""] : []),
-    diff,
-  ].join("\n").replace(/\r\n/g, "\n").split("\n").map((line) => line.trimEnd());
-  while (lines.length && !lines[0]) lines.shift();
-  while (lines.length && !lines[lines.length - 1]) lines.pop();
-  const properties = { confirm: { type: "boolean" as const, title: "Write this change to config.ts", description: lines.join("\n"), default: true } };
-  return { message, requestedSchema: { type: "object" as const, properties } };
+export function configUpdateForm() {
+  return approvalForm("Review the config change above. Accept to write it to config.ts, or Decline to leave the config as it is.");
 }
 
 const CONFIG_WRITTEN_NOTE =
@@ -80,28 +64,69 @@ const CONFIG_WRITTEN_NOTE =
   "`tack session restart <id>` (or `--all`, or dashboard `S` → `r`). roles.agent, projects and models apply " +
   "on a session's next tool call. Ops reloads onto the new config the next time it is opened with `tack ops` or dashboard `O`; `tack ops --restart` forces a reload now. Tell the human which of their changes need a restart.";
 
-export async function requestConfigUpdate(
-  client: Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">,
-  changes: ConfigChange[],
-  reason: string,
-  configPath = CONFIG_PATH,
-) {
-  const fallback = "Nothing was written. Ask the human to make this change themselves with `tack config edit`.";
-  let prepared;
+export function createConfigPreviews() {
+  const pending = new Map<string, PreparedConfigChange>();
+  return {
+    add(prepared: PreparedConfigChange): string {
+      const id = uuid();
+      pending.set(id, prepared);
+      return id;
+    },
+    take(id: string): PreparedConfigChange | undefined {
+      const prepared = pending.get(id);
+      pending.delete(id);
+      return prepared;
+    },
+  };
+}
+export type ConfigPreviews = ReturnType<typeof createConfigPreviews>;
+
+export async function previewConfigUpdate(previews: ConfigPreviews, changes: ConfigChange[], reason: string, configPath = CONFIG_PATH) {
+  let prepared: PreparedConfigChange;
   try {
     prepared = await prepareConfigChange(configPath, changes);
   } catch (err) {
-    return { written: false, error: (err as Error).message, note: "Nothing was written." };
+    return { error: (err as Error).message, note: "Nothing was written." };
   }
-  const { changedPaths, diff } = prepared;
+  const warnings = [
+    ...(prepared.changesBoot
+      ? ["This change sets shell commands Tack runs when booting session apps, so review them before accepting."] : []),
+    ...(prepared.changesAccess.length ? [`This change affects ${prepared.changesAccess.join(", ")}; these settings run commands or widen what agents, supervisors or the sandbox can reach, so review carefully.`] : []),
+  ];
+  return {
+    previewId: previews.add(prepared),
+    reason,
+    changedPaths: prepared.changedPaths,
+    warnings,
+    diff: prepared.redactedDiff,
+    note: "Nothing is written yet. Write the reason, the changed paths, every warning and the full diff verbatim in a ```diff block as plain chat text, then call update_config with this previewId.",
+  };
+}
+
+export async function confirmConfigUpdate(
+  client: Pick<McpServer["server"], "getClientCapabilities" | "elicitInput">,
+  previews: ConfigPreviews,
+  previewId: string,
+) {
+  const prepared = previews.take(previewId);
+  if (!prepared) {
+    return { written: false, note: "No pending preview with that id; each preview is used once. Call preview_config_update again and show the change in chat before update_config." };
+  }
+  const { changedPaths } = prepared;
+  const fallback = "Nothing was written. Ask the human to make this change themselves with `tack config edit`.";
+  if (process.env.TACK_OPS_GATED_DISABLED === "1") {
+    return { written: false, changedPaths, note: `This runtime can't show the confirmation prompt. ${fallback}` };
+  }
   try {
     if (!client.getClientCapabilities()?.elicitation) {
       return { written: false, changedPaths, note: `Confirmation prompt unavailable in this session. ${fallback}` };
     }
-    const form = configUpdateForm(reason, changedPaths, diff, prepared.changesBoot, prepared.changesAccess);
-    const result = await client.elicitInput(form, { timeout: CONFIG_ELICITATION_TIMEOUT_MS });
-    if (result.action !== "accept" || result.content?.confirm === false) {
-      return { written: false, action: result.action, changedPaths, note: `The human did not confirm the change. ${fallback}` };
+    const { action } = await client.elicitInput(configUpdateForm(), { timeout: APPROVAL_ELICITATION_TIMEOUT_MS });
+    if (action === "cancel") {
+      return { written: false, action, changedPaths, note: "The human dismissed the form without deciding; nothing was written. Ask them in chat whether they want changes. Do NOT say they left no feedback." };
+    }
+    if (action !== "accept") {
+      return { written: false, action, changedPaths, note: "The human declined the change; nothing was written. Ask them in chat what they want changed, in one short question, and end your turn. Then preview the revised change. Do NOT say they left no feedback." };
     }
   } catch (err) {
     return { written: false, changedPaths, error: (err as Error).message, note: fallback };
@@ -113,4 +138,3 @@ export async function requestConfigUpdate(
   }
   return { written: true, changedPaths, note: CONFIG_WRITTEN_NOTE };
 }
-

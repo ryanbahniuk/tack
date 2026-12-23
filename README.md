@@ -642,7 +642,7 @@ agentSandbox: {
 - **Credentials:** an allowed path like `~/.bundle` exposes the credentials in it (e.g.
   a JFrog token in `~/.bundle/config`) to every agent shell command. List only
   what the toolchain needs.
-- Change `agentSandbox` and `projects.<name>.agentSandbox` through ops' `update_config` after confirming the diff, or use `tack config edit`.
+- Change `agentSandbox` and `projects.<name>.agentSandbox` through ops, which shows the diff in chat for you to Accept or Decline, or use `tack config edit`.
 
 ### Models and roles
 

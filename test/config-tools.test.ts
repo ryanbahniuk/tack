@@ -7,7 +7,9 @@ import { DEFAULT_UNSANDBOXED_COMMANDS } from "../src/config/schema";
 import { loadConfig } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { createConfigReloader } from "../src/mcp/supervisor-server";
-import { configUpdateForm, readConfigView, requestConfigUpdate } from "../src/mcp/config-tools";
+import { confirmConfigUpdate, configUpdateForm, createConfigPreviews, previewConfigUpdate, readConfigView } from "../src/mcp/config-tools";
+import { planApprovalForm } from "../src/mcp/supervisor-server";
+import { prepareConfigChange, type ConfigChange } from "../src/config/mutate";
 
 const dirs: string[] = [];
 function configFile(src = STARTER_CONFIG): string {
@@ -30,6 +32,20 @@ function client(result: unknown, capable = true) {
     getClientCapabilities: () => (capable ? { elicitation: {} } : {}),
   } as unknown as Pick<McpServer["server"], "getClientCapabilities" | "elicitInput"> & { elicitInput: typeof elicitInput };
 }
+type Client = Parameters<typeof confirmConfigUpdate>[0];
+
+async function preview(path: string, changes: ConfigChange[], reason = "why") {
+  const previews = createConfigPreviews();
+  const result = await previewConfigUpdate(previews, changes, reason, path);
+  if (!("previewId" in result)) throw new Error(result.error);
+  return { ...result, previews };
+}
+
+async function update(c: Client, changes: ConfigChange[], path: string) {
+  const { previews, previewId } = await preview(path, changes);
+  return confirmConfigUpdate(c, previews, previewId);
+}
+
 const change = [{ op: "set" as const, path: ["models", "gpt-6.1-sol", "effort"], value: "high" }];
 
 test("read_config redacts MCP server env and reports effective values without a denylist", async () => {
@@ -42,7 +58,7 @@ test("read_config redacts MCP server env and reports effective values without a 
   expect((view.authored.supervisorMcpServers as { env: unknown }[])[0]!.env).toEqual({ TOKEN: "<redacted>", SITE: "<redacted>" });
   expect(view.effective).toMatchObject({ draftPrs: true, roles: { agent: ["gpt-6.1-sol"] }, prWatch: { autoReady: true } });
   expect(view.note).toContain("This session can't change the Tack config");
-  expect((await readConfigView(path, { canWrite: true })).note).toContain("update_config");
+  expect((await readConfigView(path, { canWrite: true })).note).toContain("preview_config_update");
   expect(view).not.toHaveProperty("denylisted");
   // Authored, not parsed: defaults the user never wrote aren't reported as authored.
   expect(view.authored.prWatch).toEqual({});
@@ -103,90 +119,145 @@ test("read_config keeps its load error and reports no agentSandbox when the conf
   expect(view.effective).toEqual({ error: expect.stringContaining("The config doesn't load") });
 });
 
-test("update_config writes only on accept, after showing the diff", async () => {
+test("preview returns the change to show in chat and writes nothing", async () => {
   const path = configFile();
-  const c = client({ action: "accept", content: { confirm: true } });
-  const result = await requestConfigUpdate(c, change, "Human asked for more effort", path);
+  const result = await preview(path, change, "Human asked for more effort");
+  expect(result).toMatchObject({ reason: "Human asked for more effort", changedPaths: ['models["gpt-6.1-sol"].effort'], warnings: [] });
+  expect(result.diff).toContain('+      effort: "high"');
+  expect(result.diff).toBe((await prepareConfigChange(path, change)).diff);
+  expect(result.note).toContain("```diff");
+  expect(result.note).toContain("update_config");
+  expect(readFileSync(path, "utf8")).toBe(STARTER_CONFIG);
+});
+
+test("update_config writes on accept of a field-less form", async () => {
+  const path = configFile();
+  const c = client({ action: "accept", content: {} });
+  const result = await update(c, change, path);
   expect(result).toMatchObject({ written: true, changedPaths: ['models["gpt-6.1-sol"].effort'] });
   expect(result.note).toContain("tack session restart");
   expect(result.note).toContain("next time it is opened with `tack ops` or dashboard `O`");
   expect(result.note).toContain("`tack ops --restart` forces a reload now");
-  const [[request]] = c.elicitInput.mock.calls as unknown as [[ReturnType<typeof configUpdateForm>]];
-  const body = request.requestedSchema.properties.confirm.description;
-  expect(body).toContain("Reason: Human asked for more effort");
-  expect(body).toContain('- models["gpt-6.1-sol"].effort');
-  expect(body).toContain('+      effort: "high"');
-  expect(request.message).not.toContain("\n");
-  expect(request.message).not.toContain('effort: "high"');
+  expect(c.elicitInput.mock.calls as unknown[]).toEqual([[configUpdateForm(), { timeout: 24 * 60 * 60 * 1000 }]]);
   const config = await loadConfig(path);
   expect(config.models.find((m) => m.key === "gpt-6.1-sol")!.effort).toBe("high");
 });
 
+test("config and plan approval are both message-only Accept/Decline forms", () => {
+  for (const form of [configUpdateForm(), planApprovalForm()]) {
+    expect(form.requestedSchema).toEqual({ type: "object", properties: {} });
+    expect(form.message).not.toContain("\n");
+  }
+});
+
 test("update_config writes a Google Doc folder while preserving the README publisher", async () => {
   const path = configFile(STARTER_CONFIG.replace("  // readme: {\n  //   publisher: \"confluence\",", "  readme: {\n    publisher: \"confluence\",\n  },\n  // readme: {\n  //   publisher: \"confluence\","));
-  const c = client({ action: "accept", content: { confirm: true } });
-  const result = await requestConfigUpdate(c, [{ op: "set", path: ["readme", "googleDoc"], value: { folderId: "abc" } }], "Set the Google Doc folder", path);
+  const result = await update(client({ action: "accept" }), [{ op: "set", path: ["readme", "googleDoc"], value: { folderId: "abc" } }], path);
   expect(result.written).toBe(true);
   const config = await loadConfig(path);
   expect(config.readme.googleDoc.folderId).toBe("abc");
   expect(config.readme.publisher).toBe("confluence");
 });
 
-for (const [label, c] of [
-  ["decline", client({ action: "decline" })],
-  ["cancel", client({ action: "cancel" })],
-  ["accept with confirm unticked", client({ action: "accept", content: { confirm: false } })],
-  ["no elicitation capability", client({ action: "accept", content: { confirm: true } }, false)],
-  ["elicitation error", client(new Error("timed out"))],
+for (const [label, c, note] of [
+  ["decline", client({ action: "decline" }), "what they want changed"],
+  ["cancel", client({ action: "cancel" }), "whether they want changes"],
+  ["no elicitation capability", client({ action: "accept" }, false), "tack config edit"],
+  ["elicitation error", client(new Error("timed out")), "tack config edit"],
 ] as const) {
   test(`update_config writes nothing on ${label}`, async () => {
     const path = configFile();
-    const result = await requestConfigUpdate(c, change, "why", path);
+    const result = await update(c, change, path);
     expect(result.written).toBe(false);
-    expect(result.note).toContain("tack config edit");
+    expect(result.note).toContain(note);
     expect(readFileSync(path, "utf8")).toBe(STARTER_CONFIG);
   });
 }
 
-test("update_config returns validation errors without prompting", async () => {
+test("update_config neither prompts nor writes for an unknown previewId", async () => {
+  const c = client({ action: "accept" });
+  const result = await confirmConfigUpdate(c, createConfigPreviews(), "nope");
+  expect(result).toMatchObject({ written: false, note: expect.stringContaining("No pending preview") });
+  expect(c.elicitInput).not.toHaveBeenCalled();
+});
+
+test("a preview is used once, even when declined", async () => {
   const path = configFile();
-  const c = client({ action: "accept", content: { confirm: true } });
-  const invalid = await requestConfigUpdate(c, [{ op: "set", path: ["roles", "agent"], value: "nope" }], "why", path);
-  expect(invalid.error).toContain("is not a defined model");
+  const { previews, previewId } = await preview(path, change);
+  await confirmConfigUpdate(client({ action: "decline" }), previews, previewId);
+  const c = client({ action: "accept" });
+  expect(await confirmConfigUpdate(c, previews, previewId)).toMatchObject({ written: false, note: expect.stringContaining("used once") });
   expect(c.elicitInput).not.toHaveBeenCalled();
   expect(readFileSync(path, "utf8")).toBe(STARTER_CONFIG);
 });
 
-test("access changes prompt with a warning and are written", async () => {
+test("update_config refuses when the file changed since the preview", async () => {
   const path = configFile();
-  const c = client({ action: "accept", content: { confirm: true } });
-  const result = await requestConfigUpdate(c, [{ op: "set", path: ["readAllowlist"], value: ["/"] }], "why", path);
-  expect(result.written).toBe(true);
-  const [[request]] = c.elicitInput.mock.calls as unknown as [[ReturnType<typeof configUpdateForm>]];
-  expect(request.requestedSchema.properties.confirm.description).toContain("readAllowlist");
-  expect(request.requestedSchema.properties.confirm.description).toContain("review carefully");
+  const { previews, previewId } = await preview(path, change);
+  const edited = STARTER_CONFIG + "// edited\n";
+  writeFileSync(path, edited);
+  expect(await confirmConfigUpdate(client({ action: "accept" }), previews, previewId)).toMatchObject({ written: false, error: expect.stringContaining("changed since") });
+  expect(readFileSync(path, "utf8")).toBe(edited);
 });
 
-test("no diff is returned to the agent when elicitation is unavailable", async () => {
+test("preview returns validation errors and no previewId", async () => {
   const path = configFile();
-  const c = client({ action: "accept", content: { confirm: true } });
-  c.getClientCapabilities = () => ({});
-  const result = await requestConfigUpdate(c, [{ op: "set", path: ["supervisorMcpServers", "s"], value: { name: "s", command: "echo" } }], "why", path);
-  expect(result).not.toHaveProperty("diff");
-  const other = await requestConfigUpdate(c, [{ op: "set", path: ["readAllowlist"], value: ["/"] }], "why", path);
-  expect(other.changedPaths).toEqual(["readAllowlist"]);
-  expect(other).not.toHaveProperty("diff");
+  const invalid = await previewConfigUpdate(createConfigPreviews(), [{ op: "set", path: ["roles", "agent"], value: "nope" }], "why", path);
+  expect(invalid).toEqual({ error: expect.stringContaining("is not a defined model"), note: "Nothing was written." });
+  expect(readFileSync(path, "utf8")).toBe(STARTER_CONFIG);
+});
+
+test("preview warns about access changes", async () => {
+  const { warnings } = await preview(configFile(), [{ op: "set", path: ["readAllowlist"], value: ["/"] }]);
+  expect(warnings).toEqual([expect.stringContaining("This change affects readAllowlist")]);
+  expect(warnings[0]).toContain("review carefully");
+});
+
+test("preview warns about shell commands when boot changes", async () => {
+  const path = configFile(STARTER_CONFIG.replace("projects: [", 'projects: [\n    { name: "demo", path: "/tmp/demo", description: "Demo" },'));
+  const { warnings } = await preview(path, [{ op: "set", path: ["projects", "demo", "boot"], value: { command: "npm start" } }]);
+  expect(warnings).toContain("This change sets shell commands Tack runs when booting session apps, so review them before accepting.");
+});
+
+const withSecrets = STARTER_CONFIG.replace(
+  "supervisorMcpServers: [",
+  'supervisorMcpServers: [\n    { name: "s", command: "echo", env: { TOKEN: "s3cret" } },\n    { name: "h", url: "https://example.test", headers: { Authorization: "Bearer hunter2" } },',
+);
+
+for (const [label, changes] of [
+  ["a neighbouring key", [{ op: "set", path: ["draftPrs"], value: false }]],
+  ["that server's args", [{ op: "set", path: ["supervisorMcpServers", "s", "args"], value: ["hello"] }]],
+  ["the secret itself", [{ op: "set", path: ["supervisorMcpServers", "s", "env", "TOKEN"], value: "n3wsecret" }]],
+  ["removing the block", [{ op: "unset", path: ["supervisorMcpServers"] }]],
+] as [string, ConfigChange[]][]) {
+  test(`preview never returns env or header values when editing ${label}`, async () => {
+    const result = JSON.stringify(await preview(configFile(withSecrets), changes));
+    for (const secret of ["s3cret", "hunter2", "n3wsecret"]) expect(result).not.toContain(secret);
+  });
+}
+
+test("preview redacts a secret declared outside the supervisorMcpServers block", async () => {
+  const path = configFile(`const TOKEN = "s3cret-value";
+export default {
+  draftPrs: true,
+  models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
+  roles: { supervisor: "a", agent: "a", summary: "a" },
+  supervisorMcpServers: [{ name: "s", command: "echo", env: { TOKEN: TOKEN } }],
+};
+`);
+  const { diff } = await preview(path, [{ op: "set", path: ["draftPrs"], value: false }]);
+  expect(diff).toContain("draftPrs: false");
+  expect(diff).not.toContain("s3cret-value");
 });
 
 test("smoke: a scratch TACK_HOME starter config edited through the engine still loads", async () => {
   const path = configFile();
-  const c = client({ action: "accept", content: { confirm: true } });
-  const result = await requestConfigUpdate(c, [
+  const result = await update(client({ action: "accept" }), [
     { op: "set", path: ["projects", "demo"], value: { name: "demo", path: "~/demo", description: "Demo repo." } },
     { op: "set", path: ["personas", "strict"], value: { name: "strict", description: "Be strict." } },
     { op: "set", path: ["roles", "agent"], value: ["gpt-6.1-sol", "opus-5"] },
     { op: "set", path: ["autoOpenPrs"], value: false },
-  ], "setup", path);
+  ], path);
   expect(result.written).toBe(true);
   const config = await loadConfig(path);
   expect(config.projects.map((p) => p.name)).toEqual(["demo"]);
@@ -232,18 +303,6 @@ test("read_config reports the explicit installer opt-out and project additions",
   expect(view.effective.agentSandbox).toMatchObject({ unsandboxedCommands: [], tlsTrustBlocked: [], projects: { p: { unsandboxedCommands: ["npm ci"] } } });
 });
 
-
-test("confirmation warns about shell commands only when boot changes", () => {
-  const warning = "This change sets shell commands Tack runs when booting session apps, so review them before accepting.";
-  const body = (...args: Parameters<typeof configUpdateForm>) => configUpdateForm(...args).requestedSchema.properties.confirm.description;
-  expect(body("reason", ["projects.new"], "DIFF", true)).toContain(warning + "\n\nDIFF");
-  expect(body(warning, ["draftPrs"], "DIFF", false)).not.toContain(warning + "\n\nDIFF");
-});
-
-test("confirmation body normalizes line endings, trailing whitespace and outer blank lines", () => {
-  const form = configUpdateForm("first  \r\nsecond\t", ["draftPrs"], "-a  \r\n+b\t\r\n \r\n\r\n", false);
-  expect(form.requestedSchema.properties.confirm.description).toBe("Reason: first\nsecond\n\nChanges:\n- draftPrs\n\n-a\n+b");
-});
 
 test("read_config reports unreadable PATH directories for each project's effective access", async () => {
   const dir = mkdtempSync(join(process.cwd(), ".tack-path-test-"));

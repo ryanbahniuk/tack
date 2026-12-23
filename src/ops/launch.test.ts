@@ -54,15 +54,19 @@ test('ops context uses documentation tools and preserves human plan approval', (
   expect(context).toContain("Never read a Tack project checkout or snapshot for Tack's own code");
   expect(context).toContain("Cite path:line");
   expect(context).toContain("tests in test/ capture intent");
-  for (const tool of ['tack_cli_help', 'search_tack_docs', 'read_tack_docs', 'read_config', 'update_config', 'operational_cost']) expect(context).toContain(tool);
+  for (const tool of ['tack_cli_help', 'search_tack_docs', 'read_tack_docs', 'read_config', 'preview_config_update', 'update_config', 'operational_cost']) expect(context).toContain(tool);
   expect(context).toContain('Never approve plans');
   expect(context).toContain('read files under the Tack home directly with Read, Grep and Glob');
   expect(context).not.toContain('never edit them');
   expect(context).toContain('never edit files under the Tack home with file tools');
   expect(context).toContain('Change the Tack config only through update_config');
-  expect(context).toContain('When the human asks to change a config setting, call update_config');
-  expect(context).toContain('Only direct them to tack config edit after update_config returns written: false');
-  expect(context).toContain('relay its error or note');
+  expect(context).toContain('When the human asks to change a config setting, call preview_config_update');
+  expect(context).toContain('```diff');
+  expect(context).toContain('Accept/Decline');
+  expect(context).toContain("A plain chat 'yes' is never approval");
+  expect(context).toContain('Only direct them to tack config edit when the returned note says so');
+  expect(context).toContain('not after a decline');
+  expect(context).toContain('relay the error or note');
 });
 
 test('ops can read the Tack home while Claude retains its write restrictions', () => {

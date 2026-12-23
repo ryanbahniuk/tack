@@ -1,4 +1,5 @@
-import { expect, spyOn, test } from 'bun:test';
+import { STARTER_CONFIG } from '../config/starter';
+import { expect, spyOn, test, mock } from 'bun:test';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CommandDef } from 'citty';
 import * as configTools from '../mcp/config-tools';
@@ -10,7 +11,7 @@ test('ops exposes only the planned tools and gates destructive actions', async (
   try {
     await runOpsServer();
     const names: string[] = register.mock.calls.map(c => String(c[0])).sort();
-    expect(names).toEqual(['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'operational_cost', 'tack_db_schema', 'query_tack_db', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
+    expect(names).toEqual(['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'preview_config_update', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'operational_cost', 'tack_db_schema', 'query_tack_db', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
     for (const name of ['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_db_schema', 'query_tack_db']) {
       const call = register.mock.calls.find(c => c[0] === name)!;
       expect((call[1] as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint).toBe(true);
@@ -20,7 +21,7 @@ test('ops exposes only the planned tools and gates destructive actions', async (
   } finally { register.mockRestore(); connect.mockRestore(); }
 });
 
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { addSharedContext, createAgent, createSession, getDb, setAgentRefs, setAgentStatus, setSessionStatus, upsertSessionPr } from '../db';
@@ -153,22 +154,45 @@ test('read_config returns the redacted view of a fixture config', async () => {
 });
 
 
-test('config updates use the confirmation flow and refuse when prompts are unavailable', async () => {
-  const request = spyOn(configTools, 'requestConfigUpdate').mockResolvedValue({ written: true, changedPaths: ['draftPrs'], note: 'written' });
-  const previous = process.env.TACK_OPS_GATED_DISABLED;
-  delete process.env.TACK_OPS_GATED_DISABLED;
+test('config updates preview first, then confirm by previewId', async () => {
+  const preview = spyOn(configTools, 'previewConfigUpdate').mockResolvedValue({ previewId: 'p1', reason: 'asked', changedPaths: ['draftPrs'], warnings: [], diff: 'DIFF', note: 'show it' });
+  const confirm = spyOn(configTools, 'confirmConfigUpdate').mockResolvedValue({ written: true, changedPaths: ['draftPrs'], note: 'written' });
   try {
     const call = await handlers();
     const changes = [{ op: 'set' as const, path: ['draftPrs'], value: false }];
-    expect(await call('update_config', { changes, reason: 'asked' })).toMatchObject({ written: true });
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]!.slice(1, 3)).toEqual([changes, 'asked']);
+    expect(await call('preview_config_update', { changes, reason: 'asked' })).toMatchObject({ previewId: 'p1' });
+    expect(preview.mock.calls[0]!.slice(1, 3)).toEqual([changes, 'asked']);
+    expect(await call('update_config', { previewId: 'p1' })).toMatchObject({ written: true });
+    expect(confirm.mock.calls[0]![2]).toBe('p1');
+    expect(confirm.mock.calls[0]![1]).toBe(preview.mock.calls[0]![0]);
     expect(OPS_APPROVAL_TOOLS).not.toContain('mcp__tack-ops__update_config');
-    process.env.TACK_OPS_GATED_DISABLED = '1';
-    expect(await call('update_config', { changes, reason: 'asked' })).toMatchObject({ written: false, note: expect.stringContaining('tack config edit') });
-    expect(request).toHaveBeenCalledTimes(1);
+  } finally { preview.mockRestore(); confirm.mockRestore(); }
+});
+
+test('preview_config_update is read-only', async () => {
+  const register = spyOn(McpServer.prototype, 'registerTool');
+  const connect = spyOn(McpServer.prototype, 'connect').mockResolvedValue();
+  try {
+    await runOpsServer();
+    const def = register.mock.calls.find(c => c[0] === 'preview_config_update')![1] as { annotations?: { readOnlyHint?: boolean } };
+    expect(def.annotations?.readOnlyHint).toBe(true);
+  } finally { register.mockRestore(); connect.mockRestore(); }
+});
+
+test('update_config writes and prompts nothing when gated tools are disabled', async () => {
+  const previous = process.env.TACK_OPS_GATED_DISABLED;
+  process.env.TACK_OPS_GATED_DISABLED = '1';
+  const path = join(mkdtempSync(join(tmpdir(), 'ops-gated-')), 'config.ts');
+  writeFileSync(path, STARTER_CONFIG);
+  const previews = configTools.createConfigPreviews();
+  const preview = await configTools.previewConfigUpdate(previews, [{ op: 'set', path: ['draftPrs'], value: false }], 'asked', path);
+  const elicitInput = mock(async () => ({ action: 'accept' as const }));
+  try {
+    const result = await configTools.confirmConfigUpdate({ elicitInput, getClientCapabilities: () => ({ elicitation: {} }) }, previews, (preview as { previewId: string }).previewId);
+    expect(result).toMatchObject({ written: false, note: expect.stringContaining('tack config edit') });
+    expect(elicitInput).not.toHaveBeenCalled();
+    expect(readFileSync(path, 'utf8')).toBe(STARTER_CONFIG);
   } finally {
-    request.mockRestore();
     if (previous === undefined) delete process.env.TACK_OPS_GATED_DISABLED;
     else process.env.TACK_OPS_GATED_DISABLED = previous;
   }
