@@ -55,7 +55,7 @@ src/session/review.ts    human-requested persona review startup
 src/session/screenshot.ts screenshot_pr startup (open session PR with boot config → attended screenshot session)
 src/screenshot/          screenshot sessions: session.ts (attended Claude in Chrome spec, tmux launch, wrapper + finalize), url.ts (localhost guard), boot.ts (boot_app + health wait), attach.ts, publish.ts (gh upload + PR body section), tools.ts (MCP registration)
 src/session/pr-fix.ts    session and per-PR auto-fix toggles
-src/session/link-pr.ts   link_pr / unlink_pr: adopt an existing GitHub PR (baseline its feedback (fix_pr reopens live comments automatically; sourceId or URL in prompt revisits one, skipExisting skips unrelated comments), latch readiness)
+src/session/link-pr.ts   link_pr / unlink_pr: adopt an existing GitHub PR (baseline its feedback (fix_pr reopens live comments automatically; sourceId or URL in prompt revisits one (a named review comment reopens even if already handled, so fix_pr can post replies), skipExisting skips unrelated comments), latch readiness)
 src/session/auto-link-prs.ts  autoLinkPrs: link PR URLs from the human's messages (prompt hook / before launch)
 src/session/documents.ts session documents: classify/link/unlink (URLs as refs, files copied to documents/<session>/), autoLinkDocuments + announcement note
 src/session/refresh.ts   stale detection, refresh guards + supervisor/watcher restart
