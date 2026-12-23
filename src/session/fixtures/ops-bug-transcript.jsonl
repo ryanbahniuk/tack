@@ -1,0 +1,23 @@
+{"type": "user", "message": {"content": "question 1"}}
+{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "secret thinking"}, {"type": "text", "text": "answer 1"}, {"type": "tool_use", "name": "Read", "input": {"path": "file"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "tool output"}]}}
+{"type": "user", "message": {"content": "question 2"}}
+{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "secret thinking"}, {"type": "text", "text": "answer 2"}, {"type": "tool_use", "name": "Read", "input": {"path": "file"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "tool output"}]}}
+{"type": "user", "message": {"content": "question 3"}}
+{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "secret thinking"}, {"type": "text", "text": "answer 3"}, {"type": "tool_use", "name": "Read", "input": {"path": "file"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "tool output"}]}}
+{"type": "user", "message": {"content": "question 4"}}
+{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "secret thinking"}, {"type": "text", "text": "answer 4"}, {"type": "tool_use", "name": "Read", "input": {"path": "file"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "tool output"}]}}
+{"type": "user", "message": {"content": "question 5"}}
+{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "secret thinking"}, {"type": "text", "text": "answer 5"}, {"type": "tool_use", "name": "Read", "input": {"path": "file"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "tool output"}]}}
+{"type": "user", "message": {"content": "question 6"}}
+{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "secret thinking"}, {"type": "text", "text": "answer 6"}, {"type": "tool_use", "name": "Read", "input": {"path": "file"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "tool output"}]}}
+{"type": "user", "message": {"content": "question 7"}}
+{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "secret thinking"}, {"type": "text", "text": "answer 7"}, {"type": "tool_use", "name": "Read", "input": {"path": "file"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "tool output"}]}}
+{"type": "user", "isMeta": true, "message": {"content": "meta secret"}}
+malformed

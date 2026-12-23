@@ -4,7 +4,7 @@ import { gatewayAuth, preGatewayEnv } from "../src/runtimes/gateway";
 import { openUrl } from "../src/cli/open-url";
 import { readmePublishedDecision } from "../src/supervisor/readme-link-hook";
 import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
-import { launchOps } from "../src/ops/launch";
+import { launchOps, recoverOpsCost } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
 import { bootSession, unbootSession, bootStatus, bootedFrontends, listSessionServers, restartServers } from "../src/boot";
 import { restoreDisplaced } from "../src/screenshot/boot";
@@ -21,7 +21,7 @@ import { writeGuardDecision } from "../src/supervisor/write-guard";
 import { defineCommand, runMain } from "citty";
 import pc from "picocolors";
 import { createInterface } from "node:readline/promises";
-import { tackBugSeed, writeTackBugReport } from "../src/session/bug-report";
+import { tackBugSeed, writeTackBugReport, resolveTackBugSource, readOpsReportState, tackOpsBugSeed, writeOpsBugReport } from "../src/session/bug-report";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
@@ -1144,7 +1144,8 @@ const sessionCreate = defineCommand({
   meta: { name: "create", description: "Create a session: plan and coordinate agents for a problem" },
   args: {
     "tack-bug-from": { type: "string", description: "Report a Tack bug from this session in a new interactive session (interactive even with -b)" },
-    "tack-bug-from-env": { type: "boolean", description: "Report a Tack bug from TACK_ATTACHED_SESSION (interactive even with -b)" },
+    "tack-bug-from-ops": { type: "boolean", description: "Report a Tack bug from the ops conversation (interactive even with -b)" },
+    "tack-bug-from-env": { type: "boolean", description: "Report a Tack bug from TACK_ATTACHED_SESSION or TACK_ATTACHED_OPS (interactive even with -b)" },
     message: { type: "string", alias: "m", description: "Seed the first message inline (foreground) or the problem to solve (--background)" },
     background: { type: "boolean", alias: "b", description: "Run the supervisor headless & detached instead of interactively; watch it with `tack dashboard`" },
     doc: { type: "string", description: "Link a document (URL or local file path) before the supervisor starts (repeatable)" },
@@ -1152,12 +1153,14 @@ const sessionCreate = defineCommand({
   async run({ args, rawArgs }) {
     await recoverAttachedSourceCost();
     const docs = repeatedStringArg(rawArgs, "doc");
-    const bugSourceId = args["tack-bug-from"] ?? (args["tack-bug-from-env"] ? process.env.TACK_ATTACHED_SESSION : undefined);
-    if (args["tack-bug-from-env"] && !bugSourceId) throw new Error("TACK_ATTACHED_SESSION is not set");
-    if (bugSourceId !== undefined) requireSession(String(bugSourceId));
-    const bugSource = bugSourceId !== undefined ? getSession(String(bugSourceId))! : undefined;
+    const source = resolveTackBugSource(args, process.env);
+    if (source?.kind === "ops") {
+      try { recoverOpsCost(await loadConfig(), readOpsReportState()); } catch { /* best-effort */ }
+    }
+    if (source?.kind === "session") requireSession(source.id);
+    const bugSource = source?.kind === "session" ? getSession(source.id)! : undefined;
     // Bug reports always use the attended create lifecycle, including with -b.
-    const background = Boolean(args.background) && !bugSource;
+    const background = Boolean(args.background) && !source;
     const message = args.message !== undefined ? String(args.message).trim() : undefined;
 
     // Foreground (default) drops you into the runtime's own interactive TUI as the
@@ -1171,23 +1174,24 @@ const sessionCreate = defineCommand({
     // A seed is optional interactively: `-m` sends the first message, otherwise you
     // land in an idle TUI and type it yourself.
     let prompt = message ?? "";
-    if (bugSource) {
+    if (source) {
       let description = message;
       if (description === undefined) {
         const terminal = createInterface({ input: process.stdin, output: process.stdout });
         try {
-          description = await terminal.question(`What went wrong in ${bugSource.id}? (optional, Enter to skip) `);
+          description = await terminal.question(source.kind === "ops" ? "What should Tack do better, based on your ops conversation? (optional, Enter to skip) " : `What went wrong in ${source.id}? (optional, Enter to skip) `);
         } finally {
           terminal.close();
         }
       }
       const hasTack = config.projects.some(project => project.name === "tack");
       if (!hasTack) console.log(pc.yellow("Warning: no configured project is named tack."));
-      prompt = tackBugSeed(bugSource.id, description, hasTack);
+      prompt = source.kind === "ops" ? tackOpsBugSeed(description, hasTack) : tackBugSeed(source.id, description, hasTack);
     }
     const session = createSupervisorSession(prompt, config);
     const model = resolveModel(config, session.supervisor_model!);
     if (bugSource) writeTackBugReport(session.id, bugSource);
+    else if (source?.kind === "ops") await writeOpsBugReport(session.id);
     console.log(`${pc.dim("supervisor")} ${pc.bold(session.id)} ${pc.dim(`· ${model.key} (${model.runtime}:${model.id})`)}`);
     linkCreateDocs(session.id, docs, config);
     // Title from the seed now — before superviseInteractive blocks on the TUI. With

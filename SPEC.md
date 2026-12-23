@@ -515,7 +515,7 @@ stdout/stderr to the log, and yields parsed JSON lines.
    bug-fix session (`session create --tack-bug-from-env`). Both attach paths set
    `TACK_ATTACHED_SESSION`: detach-client's `-E` does not expand tmux formats and
    executes in the attach client's environment, so the server-wide binding can
-   identify its source. `--tack-bug-from <id>` also works outside tmux; `-m` skips
+   identify its source. The ops attach client sets `TACK_ATTACHED_OPS=1`, so `prefix B` also opens a bug report from ops with its last few Q&A exchanges (or pane tail). `--tack-bug-from-ops` and `--tack-bug-from <id>` also work outside tmux; `-m` skips
    the optional inline readline question. Bug reports stay interactive even with
    `-b`. A bounded digest (metadata, original prompt, contract, agents, PRs,
    conversation/pane tail and supervisor log) is written to the new supervisor's

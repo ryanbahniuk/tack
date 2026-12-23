@@ -280,7 +280,7 @@ With tmux installed, interactive supervisors run inside a Tack tmux server:
 | --- | --- |
 | `prefix d` | Detach and leave the supervisor running. Reattach with `tack session resume <session>`. |
 | `prefix N` | Park this supervisor and open a new Tack session. |
-| `prefix B` | Park it and open a new session that reports a **Tack bug**, with a bounded digest of this session. |
+| `prefix B` | Park it and open a new session that reports a **Tack bug**, with a bounded digest of this session or the last few ops Q&A exchanges. |
 | `prefix R` | Park it and run `tack session resume` for this session: refresh stale Tack processes, then reattach. |
 
 Workspace shells also run on this server by default, with a persistent return hint. Detach to park a shell and press `T` in the dashboard to reattach. Set `dashboard.shellInTmux: false` to use a direct shell instead.
@@ -288,7 +288,7 @@ Workspace shells also run on this server by default, with a persistent return hi
 When you're nested inside your own tmux, press the prefix twice. The status bar
 shows the right keys. From any terminal, `tack session create --tack-bug-from
 <session> -m "what went wrong"` does the same as `prefix B`. Bug reports are always
-interactive, even with `-b`.
+interactive, even with `-b`. In `tack ops`, `prefix B` carries the recent ops conversation; from any terminal, use `tack session create --tack-bug-from-ops -m "what went wrong"`.
 
 ### Editing worktrees and workspaces
 
