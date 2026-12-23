@@ -1004,6 +1004,8 @@ Only tools explicitly marked `readOnly: true` are reads; unclassified tools are 
 
 ### To-dos
 
+`tack ops` can list, add, reorder, complete and promote to-dos; completing or promoting asks for approval.
+
 Keep a global list with `tack todo add "Investigate the failure"` (omit the text
 to use your editor). Run `tack todo` to list it, `tack todo move <id-or-position>
 <position>` to reorder, and `tack todo done <id-or-position>` to complete an item.
