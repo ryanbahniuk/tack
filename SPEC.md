@@ -636,7 +636,8 @@ user accepts (writes included) should be listed; agents do not receive them.
 
 **Auth is inherited, not passed.** Tack spawns the runtime with the full parent
 environment (`{ ...process.env, ...env }`), and the runtime spawns each MCP server
-inheriting that in turn — so a mounted server sees the same `$HOME`/`$PATH` as the
+inheriting that in turn (codex passes only a small default env, so Tack lists every
+variable NAME, never a value, in `mcp_servers.<name>.env_vars`) — so a mounted server sees the same `$HOME`/`$PATH` as the
 user's own shell, and Tack never handles a token. Servers that cache their own
 credentials in a user-global file therefore authenticate identically no matter who
 launches them. This is how the Atlassian example works: the `chime-atlassian-mcp`
