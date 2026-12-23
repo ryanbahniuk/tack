@@ -64,6 +64,7 @@ export const DEFAULT_UNSANDBOXED_COMMANDS = [
 export const AgentSandboxSchema = z.object({
   unsandboxedCommands: z.array(z.string().min(1)).optional(),
   allowedDomains: z.array(z.string().min(1)).default([]),
+  allowLocalBinding: z.boolean().optional(),
   readPaths: z.array(z.string().min(1)).default([]),
   writePaths: z.array(z.string().min(1)).default([]),
 });

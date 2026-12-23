@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { effectiveAgentSandbox, loadConfig } from "../src/config/load";
 import { resolveSandboxPaths } from "../src/config/sandbox-paths";
-import { DEFAULT_UNSANDBOXED_COMMANDS, ConfigSchema } from "../src/config/schema";
+import { AgentSandboxSchema, DEFAULT_UNSANDBOXED_COMMANDS, ConfigSchema } from "../src/config/schema";
 import { agentSandboxSettings, ClaudeRuntime } from "../src/runtimes/claude";
 import { codexSandboxFlags, CodexRuntime } from "../src/runtimes/codex";
 import type { RunOptions } from "../src/runtimes/types";
@@ -78,6 +78,23 @@ describe("agentSandbox config", () => {
       readPaths: [join(home, ".bundle")],
       writePaths: [join(home, ".gem")],
     });
+  });
+
+  test("allowLocalBinding is on when the global or project block sets it", async () => {
+    const load = (global: string, project: string) => loadConfig(configFile(CONFIG(`agentSandbox: { ${global} },
+  projects: [{ name: "p", path: "/p", description: "P.", agentSandbox: { ${project} } }],`)));
+    const on = "allowLocalBinding: true";
+    const off = "allowLocalBinding: false";
+    for (const [global, project] of [[on, off], [off, on], ["", on]] as const) {
+      const sandbox = effectiveAgentSandbox(await load(global, project), "p");
+      expect(sandbox?.allowLocalBinding).toBe(true);
+      expect(resolveSandboxPaths({ ...sandbox!, unsandboxedCommands: [] }).sandbox?.allowLocalBinding).toBe(true);
+    }
+    expect(effectiveAgentSandbox(await load(off, ""), "p")).not.toHaveProperty("allowLocalBinding");
+  });
+
+  test("allowLocalBinding accepts only a boolean", () => {
+    expect(AgentSandboxSchema.safeParse({ allowLocalBinding: "true" }).success).toBe(false);
   });
 
   test("a project-only block applies to that project alone", async () => {
@@ -188,6 +205,21 @@ describe("claude worktree agent sandbox settings", () => {
       allowUnsandboxedCommands: false,
       network: { allowedDomains: ["rubygems.org"] },
     } as any);
+  });
+
+  test("allowLocalBinding opens localhost without touching anything else", () => {
+    const empty = { allowedDomains: [], readPaths: [], writePaths: [] };
+    expect(agentSandboxSettings({ ...empty, allowLocalBinding: true }).sandbox).toEqual({
+      enabled: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+      network: { allowLocalBinding: true },
+    } as any);
+    expect(agentSandboxSettings({ ...RUBY, allowLocalBinding: true }).sandbox).toMatchObject({
+      network: { allowedDomains: RUBY.allowedDomains, allowLocalBinding: true },
+    });
+    expect(agentSandboxSettings({ ...RUBY, allowLocalBinding: false })).toEqual(agentSandboxSettings(RUBY));
+    expect(agentSandboxSettings({ ...empty, allowLocalBinding: false })).toEqual(agentSandboxSettings(empty));
   });
 
   test("read-only runs never carry the agent sandbox", () => {

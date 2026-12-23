@@ -146,6 +146,7 @@ export async function* runAgent(
     humanPaths: { readPaths: humanSandbox?.readPaths ?? [], writePaths: humanSandbox?.writePaths ?? [] },
     unsandboxedCommands: humanSandbox?.unsandboxedCommands ?? [],
     allowedDomains: humanSandbox?.allowedDomains ?? [],
+    ...(humanSandbox?.allowLocalBinding ? { allowLocalBinding: true } : {}),
     readPaths: pruneDescendants([...(humanSandbox?.readPaths ?? []), ...gitPaths.readPaths]),
     writePaths: pruneDescendants([...(humanSandbox?.writePaths ?? []), ...gitPaths.writePaths]),
   };

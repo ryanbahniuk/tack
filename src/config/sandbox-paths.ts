@@ -26,7 +26,8 @@ export interface RedundantEntry {
 /**
  * Expands glob entries in `readPaths` / `writePaths` against the filesystem at
  * agent launch, so runtimes only ever see concrete paths. Literal entries pass
- * through unchanged (even if missing); `allowedDomains` is untouched.
+ * through unchanged (even if missing); `allowedDomains` and
+ * `allowLocalBinding` are untouched.
  *
  * A trailing run of `**` / `*` segments (`dir/**`, `dir/**\/*`) resolves to the
  * directories before it without walking them, since a directory grant already
@@ -53,10 +54,10 @@ export function resolveSandboxPaths(sandbox: AgentSandbox | undefined): Resolved
   const reads = expand(sandbox.readPaths);
   const writes = prune(expand(sandbox.writePaths));
   const readsPruned = prune(reads, writes.kept);
-  const resolved = { allowedDomains: sandbox.allowedDomains, readPaths: readsPruned.kept, writePaths: writes.kept, ...(sandbox.unsandboxedCommands !== undefined ? { unsandboxedCommands: sandbox.unsandboxedCommands } : {}) };
+  const resolved = { allowedDomains: sandbox.allowedDomains, readPaths: readsPruned.kept, writePaths: writes.kept, ...(sandbox.allowLocalBinding ? { allowLocalBinding: true } : {}), ...(sandbox.unsandboxedCommands !== undefined ? { unsandboxedCommands: sandbox.unsandboxedCommands } : {}) };
   const redundant = [...readsPruned.redundant, ...writes.redundant];
   return {
-    sandbox: Object.values(resolved).some((v) => v?.length) ? resolved : undefined,
+    sandbox: Object.values(resolved).some((v) => v === true || (Array.isArray(v) && v.length)) ? resolved : undefined,
     unmatched: [...unmatched],
     tooBroad: [...tooBroad],
     redundant,

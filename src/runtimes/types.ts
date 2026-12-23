@@ -74,6 +74,7 @@ export interface RunOptions {
    */
   sandbox?: {
     allowedDomains: string[]; readPaths: string[]; writePaths: string[]; unsandboxedCommands: string[];
+    allowLocalBinding?: boolean;
     /** Resolved human paths, before Git grants are merged into the sandbox. */
     humanPaths?: { readPaths: string[]; writePaths: string[] };
   };
