@@ -4,7 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { renderUsage, type CommandDef, type Resolvable } from 'citty';
 import { docsIndex, findSection, searchDocs } from '../ops/docs';
-import { readConfigView, requestConfigUpdate } from './config-tools';
+import { confirmConfigUpdate, createConfigPreviews, previewConfigUpdate, readConfigView } from './config-tools';
 import { ConfigChangeSchema } from '../config/mutate';
 import { join } from 'node:path';
 import { loadConfig, modelForRole } from '../config/load';
@@ -69,13 +69,16 @@ export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<voi
   server.registerTool('read_tack_source', { description: 'Read source of the running Tack build, embedded in the binary or read from the install.', inputSchema: { path: sid, startLine: z.number().int().min(1).optional(), endLine: z.number().int().min(1).optional() }, annotations: { readOnlyHint: true } }, async args => result(readTackSource(await currentTackSource(), args)));
   server.registerTool('tack_cli_help', { description: 'Show Tack command usage and flags.', inputSchema: { command: z.array(z.string()).optional() }, annotations: { readOnlyHint: true } }, async ({ command }) => result(reportExcerpt(await cliHelp(opts.cli, command ?? []), 50000)));
   server.registerTool('read_config', { description: 'Read the redacted Tack config.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result(await readConfigView(undefined, { canWrite: true })));
+  const previews = createConfigPreviews();
+  server.registerTool('preview_config_update', {
+    description: "Compute and validate a change to the human's Tack config without writing it, only when the human asks. Returns a previewId and the diff to show in chat before update_config. Paths are segment lists; in projects/personas/supervisorMcpServers/supervisorConnectors a segment names the entry by `name`, in models by `key` (e.g. [\"models\",\"gpt-5.1\",\"effort\"]). Setting a new name/key appends a full entry. unset deletes a key (back to its default) or removes an entry. Redacted env/header values cannot be written back; set their real values or leave them untouched.",
+    inputSchema: { changes: z.array(ConfigChangeSchema).min(1).describe('Applied in order, all or nothing.'), reason: z.string().describe("Why, in the human's terms.") },
+    annotations: { readOnlyHint: true },
+  }, async ({ changes, reason }) => result(await previewConfigUpdate(previews, changes, reason)));
   server.registerTool('update_config', {
-    description: "Change the human's Tack config, only when the human asks. The human sees the diff and must confirm; nothing is written otherwise. Paths are segment lists; in projects/personas/supervisorMcpServers/supervisorConnectors a segment names the entry by `name`, in models by `key` (e.g. [\"models\",\"gpt-5.1\",\"effort\"]). Setting a new name/key appends a full entry. unset deletes a key (back to its default) or removes an entry. Redacted env/header values cannot be written back; set their real values or leave them untouched.",
-    inputSchema: { changes: z.array(ConfigChangeSchema).min(1).describe('Applied in order, all or nothing.'), reason: z.string().describe("Why, in the human's terms; shown in the confirmation.") },
-  }, async ({ changes, reason }) => {
-    if (process.env.TACK_OPS_GATED_DISABLED === '1') return result({ written: false, note: "This runtime can't show the confirmation prompt. Nothing was written. Ask the human to make this change themselves with `tack config edit`." });
-    return result(await requestConfigUpdate(server.server, changes, reason));
-  });
+    description: "Ask the human to Accept or Decline a previewed config change, and write it on Accept. Call only after writing the preview's reason, changed paths, warnings and full diff in chat. Each previewId works once.",
+    inputSchema: { previewId: z.string() },
+  }, async ({ previewId }) => result(await confirmConfigUpdate(server.server, previews, previewId)));
   const requireView = (id: string) => { const v = views(true).find(v => v.session.id === id); if (!v) throw new Error(`Unknown session ${id}`); return v; };
   server.registerTool('tack_db_schema', { description: 'Tables, columns, keys and indexes of the Tack state database, for writing query_tack_db SQL.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result(tackDbSchema()));
   server.registerTool('query_tack_db', { description: 'Run one read-only SELECT/WITH/EXPLAIN statement against the Tack state DB. Timestamps are ISO-8601 text. Prefer list_sessions, show_session, recent_activity and operational_cost when they answer the question.', inputSchema: { sql: z.string().min(1), params: z.array(z.union([z.string(), z.number(), z.null()])).optional(), limit: z.number().int().min(1).max(2000).optional() }, annotations: { readOnlyHint: true } }, async args => result(queryTackDb(args)));
