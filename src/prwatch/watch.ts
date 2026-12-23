@@ -11,8 +11,9 @@ import type { AllowAuthors, Model, Project, TackConfig } from "../config/schema"
 import { modelForRole } from "../config/load";
 import {
   assignPrFeedback,
-  reopenBaselinedPrFeedback,
-  rebaselinePrFeedback,
+  reopenPrFeedback,
+  restorePrFeedback,
+  isUntouchedBaseline,
   listPrDependencies, updatePrDependency, hasUnresolvedDependencies, requeuePrFeedback,
   claimPrFixAgentForReuse,
   countPrFixRunsSince,
@@ -786,14 +787,18 @@ export async function spawnPrFixAgent(
         bodyRef: writePrFeedbackArtifact(session.id, pr.id, item.sourceId, "body", item.body),
       });
     }
-    const blockedBefore = listPrFeedback(pr.id).filter(r => r.decision === "blocked" && (opts.reopen ?? []).includes(r.source_id));
-    const reopened = reopenBaselinedPrFeedback(pr.id, opts.origin === "supervisor" ? opts.reopen ?? [] : []);
-    const rows = listUnassignedPrFeedback(pr.id).filter(r => opts.origin === "dependency" ? r.source_kind === "dependency_release" : (r.source_kind !== "dependency_release" || blockedBefore.some(b => b.id === r.id)));
+    const reopened = reopenPrFeedback(pr.id, opts.origin === "supervisor" ? opts.reopen ?? [] : []);
+    const rows = listUnassignedPrFeedback(pr.id).filter(r => opts.origin === "dependency" ? r.source_kind === "dependency_release" : (r.source_kind !== "dependency_release" || reopened.some(b => b.id === r.id)));
     const prompt = buildPrFixPrompt({
       pr: { number: pr.number, title: opts.title ?? pr.title, url: pr.url, head_branch: pr.head_branch },
       conflict: opts.conflict,
       baseBranch: opts.baseBranch ?? pr.base_branch,
-      items: rows.map((r) => feedbackItem(r, pr)),
+      items: rows.map((r) => {
+        const before = reopened.find(b => b.id === r.id);
+        if (!before || isUntouchedBaseline(before)) return feedbackItem(r, pr);
+        const prior = { decision: before.decision, reply: readArtifact(before.reply_ref), replyUrl: before.reply_url };
+        return { ...feedbackItem(r, pr), prior };
+      }),
       referenced: (opts.referenced ?? []).map(r => ({ ...feedbackItem(r, pr), decision: r.decision })),
       guidance: opts.guidance,
       description: description || undefined,
@@ -828,7 +833,7 @@ export async function spawnPrFixAgent(
     // The launcher owns this pending row during the bounded fetch. Watchers use
     // this pid to distinguish preparation from a dead detached runner.
     setAgentPid(agentId, process.pid);
-    return { agentId, rows, reopened, requeued, blockedBefore };
+    return { agentId, rows, reopened, requeued };
   }).immediate();
 
   const agentId = first.agentId;
@@ -860,8 +865,7 @@ export async function spawnPrFixAgent(
     } catch (err) {
       getDb().transaction(() => {
         unassignPrFeedback(first.rows.map(r => r.id), agentId);
-        restoreBlockedFeedback(first.blockedBefore);
-        rebaselinePrFeedback(first.reopened);
+        restorePrFeedback(first.reopened);
       }).immediate();
       setAgentError(agentId, (err as Error).message);
       setAgentStatus(agentId, "failed");
@@ -910,17 +914,11 @@ export async function spawnPrFixAgent(
     getDb().transaction(() => {
       restorePrFixAgent(snapshot);
       unassignPrFeedback(first.rows.map((r) => r.id), snapshot.id);
-      restoreBlockedFeedback(first.blockedBefore);
-      rebaselinePrFeedback(first.reopened);
+      restorePrFeedback(first.reopened);
       deletePrFixRun(runId);
     }).immediate();
     throw err;
   }
-}
-
-function restoreBlockedFeedback(rows: PrFeedbackRow[]): void {
-  const update = getDb().prepare(`UPDATE pr_feedback SET decision = 'blocked', handled_at = ?, fix_agent_id = ?, reply_ref = ?, reply_url = ? WHERE id = ? AND decision = 'pending' AND fix_agent_id IS NULL`);
-  for (const row of rows) update.run(row.handled_at, row.fix_agent_id, row.reply_ref, row.reply_url, row.id);
 }
 
 /** Rehydrates a stored feedback row (body from disk) into the prompt's item shape. */

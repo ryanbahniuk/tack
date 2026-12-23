@@ -286,6 +286,28 @@ test("report_pr_feedback accepts empty declined and not_applicable reviews, but 
   } finally { register.mockRestore(); connect.mockRestore(); }
 });
 
+test("report_pr_feedback tells an ID from this PR but another run apart from an unknown one, recording nothing", async () => {
+  const { spyOn } = await import("bun:test");
+  const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+  const { runCoordinationServer } = await import("../src/mcp/coordination-server");
+  const { insertPrFeedback } = await import("../src/db");
+  const f = dependencyFixture();
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  const mine = insertPrFeedback({ sessionPrId: f.downstream.id, sourceId: "mine", sourceKind: "review_thread", bodyRef: "body" });
+  insertPrFeedback({ sessionPrId: f.downstream.id, sourceId: "earlier", sourceKind: "review_thread", bodyRef: "body" });
+  assignPrFeedback([mine.id], agent.id);
+  const connect = spyOn(McpServer.prototype, "connect").mockResolvedValue();
+  const register = spyOn(McpServer.prototype, "registerTool");
+  try {
+    await runCoordinationServer(f.session.id, agent.id);
+    const handler = register.mock.calls.find(([name]) => name === "report_pr_feedback")![2] as unknown as (value: unknown) => Promise<unknown>;
+    const items = ["mine", "earlier", "bogus"].map(sourceId => ({ sourceId, decision: "fixed", reply: "Done" }));
+    await expect(handler({ items })).rejects.toThrow(
+      "sourceId(s) on this PR but not part of this run: earlier. List them in your final summary so the supervisor can name them in fix_pr. Unknown sourceId(s): bogus. Valid ids for your task: mine");
+    expect(listPrFeedback(f.downstream.id).every(row => row.decision === "pending" && !row.reply_ref)).toBe(true);
+  } finally { register.mockRestore(); connect.mockRestore(); }
+});
+
 test("skips prereleases and non-containing tags, and prefers package tags", async () => {
   const comparisons: string[] = [];
   const runner: GhRunner = async args => {

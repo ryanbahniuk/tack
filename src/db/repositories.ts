@@ -1272,31 +1272,43 @@ export function insertBaselinePrFeedback(input: Parameters<typeof insertPrFeedba
   return r.changes > 0;
 }
 
-/** Reopen untouched link baselines and blocked feedback. */
-export function reopenBaselinedPrFeedback(sessionPrId: string, sourceIds: string[]): string[] {
-  const db = getDb();
-  const update = db.prepare(`UPDATE pr_feedback SET reply_ref = CASE WHEN decision = 'blocked' THEN NULL ELSE reply_ref END,
-    reply_url = CASE WHEN decision = 'blocked' THEN NULL ELSE reply_url END,
-    decision = 'pending', handled_at = NULL, fix_agent_id = NULL
-    WHERE session_pr_id = ? AND source_id = ? AND ((baselined_at IS NOT NULL
-      AND decision = 'not_applicable' AND handled_at IS NOT NULL AND fix_agent_id IS NULL
-      AND reply_ref IS NULL AND reply_url IS NULL) OR decision = 'blocked') RETURNING id`);
-  return sourceIds.flatMap(id => {
-    const row = update.get(sessionPrId, id) as { id: string } | null;
-    return row ? [row.id] : [];
+export function isReviewComment(row: Pick<PrFeedbackRow, "source_kind">): boolean {
+  return row.source_kind === "review_thread" || row.source_kind === "review" || row.source_kind === "issue_comment";
+}
+
+/** A `link_pr` baseline no fix run has touched. */
+export function isUntouchedBaseline(row: PrFeedbackRow): boolean {
+  return !!row.baselined_at && row.decision === "not_applicable" && !!row.handled_at &&
+    !row.fix_agent_id && !row.reply_ref && !row.reply_url;
+}
+
+/**
+ * Puts settled feedback back to pending for another fix run: review comments in any
+ * state, other kinds only when blocked or an untouched baseline. Returns the rows as
+ * they were, for the prompt and `restorePrFeedback`. Call inside the caller's transaction.
+ */
+export function reopenPrFeedback(sessionPrId: string, sourceIds: string[]): PrFeedbackRow[] {
+  const find = getDb().prepare(`SELECT * FROM pr_feedback WHERE session_pr_id = ? AND source_id = ?`);
+  return sourceIds.flatMap(sourceId => {
+    const row = find.get(sessionPrId, sourceId) as PrFeedbackRow | null;
+    if (!row || (row.decision === "pending" && !row.handled_at)) return [];
+    if (!isReviewComment(row) && row.decision !== "blocked" && !isUntouchedBaseline(row)) return [];
+    requeuePrFeedback(row.id);
+    return [row];
   });
+}
+
+/** Undo a failed claim without disturbing feedback that acquired a verdict. */
+export function restorePrFeedback(rows: PrFeedbackRow[]): void {
+  const update = getDb().prepare(`UPDATE pr_feedback SET decision = ?, handled_at = ?, fix_agent_id = ?, reply_ref = ?,
+    reply_url = ?, baselined_at = ? WHERE id = ? AND decision = 'pending' AND fix_agent_id IS NULL`);
+  for (const row of rows) {
+    update.run(row.decision, row.handled_at, row.fix_agent_id, row.reply_ref, row.reply_url, row.baselined_at, row.id);
+  }
 }
 
 export function requeuePrFeedback(id: string): void {
   getDb().prepare(`UPDATE pr_feedback SET decision = 'pending', handled_at = NULL, fix_agent_id = NULL, reply_ref = NULL, reply_url = NULL WHERE id = ?`).run(id);
-}
-
-/** Undo a failed claim without disturbing feedback that acquired a verdict. */
-export function rebaselinePrFeedback(ids: string[]): void {
-  const update = getDb().prepare(`UPDATE pr_feedback SET decision = 'not_applicable', handled_at = baselined_at
-    WHERE id = ? AND baselined_at IS NOT NULL AND decision = 'pending' AND fix_agent_id IS NULL
-      AND reply_ref IS NULL AND reply_url IS NULL`);
-  for (const id of ids) update.run(id);
 }
 
 /** All feedback ingested for a PR, oldest first. */

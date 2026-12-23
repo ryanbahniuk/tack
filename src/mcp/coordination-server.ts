@@ -8,6 +8,7 @@ import {
   getAgent,
   latestSharedContext,
   listAgentPrFeedback,
+  prFeedbackSourceIds,
   listAgents,
   recordPrFeedbackDecision,
 } from "../db";
@@ -188,9 +189,17 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
         const byId = new Map(mine.map((f) => [f.source_id, f]));
         const unknown = items.filter((i) => !byId.has(i.sourceId)).map((i) => i.sourceId);
         if (unknown.length > 0) {
-          throw new Error(
-            `Unknown sourceId(s): ${unknown.join(", ")}. Valid ids for your task: ${[...byId.keys()].join(", ") || "(none)"}`,
-          );
+          const sessionPrId = getAgent(agentId)?.session_pr_id;
+          const onPr = sessionPrId ? prFeedbackSourceIds(sessionPrId) : new Set<string>();
+          const notInRun = unknown.filter((id) => onPr.has(id));
+          const absent = unknown.filter((id) => !onPr.has(id));
+          const problems = [
+            ...(notInRun.length
+              ? [`sourceId(s) on this PR but not part of this run: ${notInRun.join(", ")}. List them in your final summary so the supervisor can name them in fix_pr.`]
+              : []),
+            ...(absent.length ? [`Unknown sourceId(s): ${absent.join(", ")}.`] : []),
+          ];
+          throw new Error(`${problems.join(" ")} Valid ids for your task: ${[...byId.keys()].join(", ") || "(none)"}`);
         }
         const emptyReplies = items.filter((i) => !i.reply.trim() && ((i.decision === "fixed" || i.decision === "blocked") || ["ci_check", "dependency_release"].includes(byId.get(i.sourceId)!.source_kind))).map((i) => i.sourceId);
         if (emptyReplies.length > 0) {

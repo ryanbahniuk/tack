@@ -537,6 +537,39 @@ test("failed reuse launch rebaselines referenced reopened feedback", async () =>
   expect(listAgentPrFeedback(fix.id).map(f => f.source_id)).not.toContain("123");
 });
 
+for (const path of ["new", "requeued"] as const) {
+  test(`a failed ${path} launch restores reopened handled feedback exactly`, async () => {
+    const f = path === "requeued" ? await firstFix() : (() => {
+      const base = fixture();
+      setSessionPrStatus(base.pr.id, { state: "open" });
+      mocks.push(spyOn(prs, "fetchPrBody").mockResolvedValue(""));
+      mocks.push(spyOn(worktrees, "fastForwardPrWorktree").mockResolvedValue({ base: "head" }));
+      return { ...base, pr: listSessionPrs(base.session.id)[0]!, launch: spyOn(detached, "spawnAgentRunner") };
+    })();
+    if (path === "new") mocks.push(f.launch);
+    const decisions = ["fixed", "declined", "not_applicable", "failed", "blocked"] as const;
+    for (const decision of decisions) {
+      const row = insertPrFeedback({ sessionPrId: f.pr.id, sourceId: `handled-${decision}`, sourceKind: "review_thread" });
+      recordPrFeedbackDecision(row.id, "declined", writePrFeedbackArtifact(f.session.id, f.pr.id, row.source_id, "reply", "earlier"));
+      markPrFeedbackHandled(row.id, { decision, replyUrl: `https://example.com/reply-${decision}` });
+    }
+    const before = listPrFeedback(f.pr.id).filter(r => r.source_id.startsWith("handled-"));
+    f.launch.mockImplementation(() => { throw new Error("spawn failed"); });
+    await expect(spawnPrFixAgent(f.session, f.pr, f.project, f.config,
+      { ...fixOpts, origin: "supervisor", reopen: before.map(r => r.source_id) })).rejects.toThrow("spawn failed");
+    expect(listPrFeedback(f.pr.id).filter(r => r.source_id.startsWith("handled-"))).toEqual(before);
+  });
+}
+
+test("automatic runs never reopen handled feedback", async () => {
+  const { session, project, config, pr } = await firstFix();
+  const row = insertPrFeedback({ sessionPrId: pr.id, sourceId: "done", sourceKind: "review_thread" });
+  markPrFeedbackHandled(row.id, { decision: "fixed" });
+  const result = await spawnPrFixAgent(session, pr, project, config, { ...fixOpts, reopen: ["done"] });
+  expect(result.reopenedExisting).toBe(0);
+  expect(listPrFeedback(pr.id).find(f => f.id === row.id)).toMatchObject({ decision: "fixed", handled_at: expect.any(String) });
+});
+
 test("check_prs lists each fix agent's run history", async () => {
   const { session, project, config, fix, pr } = await firstFix();
   await spawnPrFixAgent(session, pr, project, config, fixOpts);

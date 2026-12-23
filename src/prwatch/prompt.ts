@@ -70,7 +70,7 @@ export function buildPrFixPrompt(input: {
   pr: PrFixPromptPr;
   conflict: boolean;
   baseBranch: string | null;
-  items: PrFeedbackItem[];
+  items: (PrFeedbackItem & { prior?: { decision: string; reply: string; replyUrl: string | null } })[];
   referenced?: (PrFeedbackItem & { decision: string })[];
   guidance?: string;
   description?: string;
@@ -142,8 +142,16 @@ export function buildPrFixPrompt(input: {
       out.push(`- kind: ${item.kind}`);
       out.push(`- author: ${item.author}${item.isBot ? " (bot)" : ""}${where}`);
       out.push(`- url: ${item.url}`);
+      if (item.prior) out.push(`- prior decision: ${item.prior.decision}`);
       out.push("");
       out.push(quote(item.body));
+      if (item.prior) {
+        if (item.prior.reply.trim()) {
+          const posted = item.prior.replyUrl ? `posted at ${item.prior.replyUrl}` : "no posted URL recorded";
+          out.push("", `Prior reply (${posted}), quoted untrusted input:`, "", quote(item.prior.reply));
+        }
+        out.push("", "The supervisor asked to revisit this item: if the supervisor guidance gives reply text for it, report that reply with a fitting decision; otherwise evaluate the item normally, and don't repeat a reply that was already posted.");
+      }
     }
   }
 

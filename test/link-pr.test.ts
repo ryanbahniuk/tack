@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { TackConfig } from "../src/config/schema";
 import {
   createAgent, createSession, getSessionPr, insertPrFeedback, listPrFeedback, listSessionPrs,
-  prFeedbackSourceIds, upsertSessionPr, reopenBaselinedPrFeedback, rebaselinePrFeedback, listUnassignedPrFeedback, getDb,
+  prFeedbackSourceIds, upsertSessionPr, reopenPrFeedback, restorePrFeedback, listUnassignedPrFeedback, getDb,
 } from "../src/db";
 import * as prs from "../src/projects/prs";
 import { normalizeFeedback, parseGithubPrUrl, type PrStatus, type ReviewThread } from "../src/projects/prs";
@@ -147,7 +147,7 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     expect(selectReferencedPrFeedback(feedback, "", eligible, true).reopen).toEqual([]);
     expect(selectReferencedPrFeedback(feedback, "Fix 101", eligible, true).reopen).toEqual(["101"]);
     expect(selectReferencedPrFeedback(feedback, `Fix ${linkedComment.url}`, eligible, true).reopen).toContain("101");
-    expect(selectReferencedPrFeedback(feedback, "Revisit 102", eligible, true).context.map(f => f.source_id)).toEqual(["102"]);
+    expect(selectReferencedPrFeedback(feedback, "Revisit 102", eligible, true)).toEqual({ reopen: ["102"], context: [], reopenedReferenced: 1 });
     expect(eligible.sort()).toEqual(["101", "IC_1", "R_1", "ci:sha1:CI/test"]);
     expect(liveBaselineSourceIds(feedback, [thread, resolved], new Set(), true)).not.toContain("ci:sha1:CI/test");
     getDb().prepare("UPDATE pr_feedback SET decision = 'blocked', reply_ref = 'reason', fix_agent_id = 'agent' WHERE session_pr_id = ? AND source_id IN ('101', 'IC_1')").run(row.id);
@@ -155,24 +155,23 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     const blockedEligible = liveBaselineSourceIds(blockedRows, null, new Set(), false);
     expect(selectReferencedPrFeedback(blockedRows, "Fix 101", blockedEligible, true).reopen).toEqual(["101"]);
     expect(selectReferencedPrFeedback(blockedRows, `Fix ${linkedComment.url}`, blockedEligible, true).reopen).toEqual(["101"]);
-    expect(reopenBaselinedPrFeedback(row.id, ["101"])).toHaveLength(1);
+    expect(reopenPrFeedback(row.id, ["101"])).toHaveLength(1);
     expect(listUnassignedPrFeedback(row.id).map(f => f.source_id)).toContain("101");
     getDb().prepare("UPDATE pr_feedback SET decision = 'not_applicable', handled_at = baselined_at, fix_agent_id = NULL, reply_ref = NULL WHERE session_pr_id = ? AND source_id IN ('101', 'IC_1')").run(row.id);
-    const reopened = reopenBaselinedPrFeedback(row.id, eligible);
+    const reopened = reopenPrFeedback(row.id, eligible);
     expect(reopened).toHaveLength(4);
     expect(listUnassignedPrFeedback(row.id)).toHaveLength(4);
-    rebaselinePrFeedback(reopened);
+    restorePrFeedback(reopened);
     expect(listUnassignedPrFeedback(row.id)).toHaveLength(0);
-    getDb().prepare("UPDATE pr_feedback SET decision = 'fixed' WHERE session_pr_id = ? AND source_id = ?").run(row.id, "101");
-    expect(reopenBaselinedPrFeedback(row.id, ["101"])).toEqual([]);
+    getDb().prepare("UPDATE pr_feedback SET decision = 'fixed' WHERE session_pr_id = ? AND source_id IN ('101', 'ci:sha1:CI/test')").run(row.id);
     const current = listPrFeedback(row.id);
-    const handled = selectReferencedPrFeedback(current, "Revisit 101", liveBaselineSourceIds(current, [thread, resolved], new Set(), true), true);
-    expect(handled.reopen).toEqual([]);
-    expect(handled.context.map(f => f.source_id)).toEqual(["101"]);
-    expect(handled.context[0]!.decision).toBe("fixed");
-    expect(handled.context[0]!.fix_agent_id).toBeNull();
+    const handled = selectReferencedPrFeedback(current, "Revisit 101 and ci:sha1:CI/test",
+      liveBaselineSourceIds(current, [thread, resolved], new Set(), true), true);
+    expect(handled.reopen).toEqual(["101"]);
+    expect(handled.context.map(f => f.source_id)).toEqual(["ci:sha1:CI/test"]);
+    expect(reopenPrFeedback(row.id, ["ci:sha1:CI/test"])).toEqual([]);
 
-    getDb().prepare("UPDATE pr_feedback SET decision = 'not_applicable' WHERE session_pr_id = ? AND source_id = ?").run(row.id, "101");
+    getDb().prepare("UPDATE pr_feedback SET decision = 'not_applicable' WHERE session_pr_id = ?").run(row.id);
 
     // The watcher's view: nothing pending from history, CI already seen for this head…
     const known = prFeedbackSourceIds(row.id);

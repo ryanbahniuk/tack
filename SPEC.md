@@ -836,7 +836,7 @@ Projects marked `frontend: true` must specify `boot.url` or a URL on their refer
   Existing PRs adopted with `link_pr` (`src/session/link-pr.ts`) are ordinary rows with
   `linked_at` set (discovery never clobbers or drops them): `ready_promoted_at` is latched so they
   are never auto-promoted, and pre-link feedback/CI is baselined as handled
-  `not_applicable` from any author (not just `prWatch.allowAuthors`). `fix_pr` includes existing comments from any author automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change; live failing CI is included when enabled. Changes go through `fix_pr`; `unlink_pr` removes only linked rows.
+  `not_applicable` from any author (not just `prWatch.allowAuthors`). `fix_pr` includes existing comments from any author automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change; live failing CI is included when enabled. Changes go through `fix_pr`, which also posts replies the human asks for (see §11 "Supervisor-initiated fix runs"); `unlink_pr` removes only linked rows.
   With `autoLinkPrs` (default `true`), PR URLs in the human's messages are linked the
   same way without the supervisor (`src/session/auto-link-prs.ts`): the attended claude
   `UserPromptSubmit` hook (`__approve-prompt`, ~20s budget) does it per prompt and adds a
@@ -1386,7 +1386,18 @@ shared with the watcher) — the one-at-a-time rule
 (`prFixBusy`: refused while a fix is pending/running or finished but not yet
 post-fixed), and the same watcher post-fix push + replies — `fix_pr` polls the PR
 live, folds in any not-yet-ingested feedback from any author (the allow-list does not apply), spawns the agent, and (re)starts the
-watcher. These runs have origin `supervisor`: they are exempt from the watcher's
+watcher.
+
+Naming a `review_thread`, `review` or `issue_comment` by sourceId or URL in `prompt` reopens it
+whatever its state (any handled decision, baselined, resolved thread or blocked), even with
+`skipExisting`. This is how the supervisor posts replies the human asks for. The fix prompt
+shows the prior decision and quoted prior reply, post-fix replies as usual, and a failed
+launch restores the rows. Named `ci_check` and `dependency_release` rows that are handled and
+not blocked stay read-only context. The watcher's own runs never reopen feedback.
+`report_pr_feedback` rejects the whole call for IDs outside the run, and says which of them
+belong to the PR.
+
+These runs have origin `supervisor`: they are exempt from the watcher's
 `maxFixRunsPerDay` cap and do not count toward it. Commits push onto the same PR
 branch. `spawn_agent` + `open_pr` would instead create a second PR, so the
 supervisor never uses them to change an existing one.

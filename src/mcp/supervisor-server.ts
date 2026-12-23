@@ -30,6 +30,8 @@ import {
   listAgents,
   listPendingAmendments,
   listPrFeedback,
+  isReviewComment,
+  isUntouchedBaseline,
   listPrFixAgents,
   listPrFixRuns,
   listSessionPrs,
@@ -99,8 +101,7 @@ export function liveBaselineSourceIds(
 ): string[] {
   const resolved = new Set(threads?.filter(t => t.isResolved).flatMap(t =>
     (t.comments?.nodes ?? []).map(c => String(c.databaseId))) ?? []);
-  return rows.filter(r => r.decision === "blocked" || (r.baselined_at && r.decision === "not_applicable" && r.handled_at &&
-    !r.fix_agent_id && !r.reply_ref && !r.reply_url &&
+  return rows.filter(r => r.decision === "blocked" || (isUntouchedBaseline(r) &&
     (r.source_kind !== "review_thread" || (threads !== null && !resolved.has(r.source_id))) &&
     (r.source_kind !== "ci_check" || (fixCi && ciIds.has(r.source_id)))))
     .map(r => r.source_id);
@@ -126,9 +127,14 @@ export function referencedPrFeedback(rows: ReturnType<typeof listPrFeedback>, pr
 
 export function selectReferencedPrFeedback(rows: ReturnType<typeof listPrFeedback>, prompt: string, live: string[], skipExisting = false) {
   const referenced = referencedPrFeedback(rows, prompt);
-  const reopen = live.filter(id => !skipExisting || referenced.some(row => row.source_id === id));
-  const context = referenced.filter(row => !reopen.includes(row.source_id) && (row.handled_at || row.decision !== "pending"));
-  return { reopen, context };
+  const named = new Set(referenced.map(row => row.source_id));
+  const settled = referenced.filter(row => row.handled_at || row.decision !== "pending");
+  const reopen = [...new Set([
+    ...live.filter(id => !skipExisting || named.has(id)),
+    ...settled.filter(isReviewComment).map(row => row.source_id),
+  ])];
+  const context = settled.filter(row => !reopen.includes(row.source_id));
+  return { reopen, context, reopenedReferenced: reopen.filter(id => named.has(id)).length };
 }
 
 const TERMINAL: AgentStatus[] = ["done", "failed", "stopped"];
@@ -871,7 +877,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "Runs one fix at a time per PR: refuses while another fix is running or awaiting its push. " +
         "Supervisor fix_pr runs are not subject to the watcher's daily cap and do not count toward it. " +
         "Existing comments are included automatically; review threads, reviews and conversation comments from any author are included, " +
-        "whether or not they are on prWatch.allowAuthors (which only limits which comments the PR watcher acts on automatically). Name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. Returns immediately with the agent id.",
+        "whether or not they are on prWatch.allowAuthors (which only limits which comments the PR watcher acts on automatically). Name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. " +
+        "This is also how to reply to PR comments: to post replies the human asks for, call fix_pr, name each comment by sourceId or URL and " +
+        "put the reply text in prompt. Tack posts the replies, including on comments an earlier run already handled. " +
+        "Never give the human replies to paste or say you can't comment on GitHub. Returns immediately with the agent id.",
       inputSchema: {
         skipExisting: z.boolean().optional().describe("Leave comments from before the link out of this run; use for a change unrelated to them"),
         fresh: z.boolean().optional().describe("Force a new conversation on the PR's fix agent instead of reusing or continuing the PR lineage"),
@@ -946,7 +955,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
 
       const baselines = listPrFeedback(pr.id);
       const live = liveBaselineSourceIds(baselines, threads, ciIds, config.prWatch.fixCi);
-      const { reopen, context } = selectReferencedPrFeedback(baselines, prompt ?? "", live, skipExisting);
+      const { reopen, context, reopenedReferenced } = selectReferencedPrFeedback(baselines, prompt ?? "", live, skipExisting);
       const spawned = await spawnPrFixAgent(session, pr, project, config, {
         origin: "supervisor",
         reopen,
@@ -974,6 +983,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         conflict,
         feedbackItems: spawned.items,
         reopenedExisting: spawned.reopenedExisting,
+        reopenedReferenced,
         referencedContext: context.length,
         lineage: spawned.lineage,
         requeued: spawned.requeued,
