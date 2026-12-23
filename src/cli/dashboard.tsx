@@ -2535,7 +2535,7 @@ export async function runDashboard(): Promise<void> {
       ensureConfigExists();
       const before = currentConfigVersion();
       const { command, args } = configEditorInvocation(CONFIG_PATH);
-      await Bun.spawn([command, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
+      await Bun.spawn([command, ...args], { env: process.env, stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
       if (currentConfigVersion() === before) {
         pendingNotice = "config unchanged";
         continue;
@@ -2600,6 +2600,7 @@ export async function runDashboard(): Promise<void> {
         : dashboardLaunchCommand(launch);
     const proc = Bun.spawn([command, ...args], {
       cwd: launch.kind === "edit" ? launch.path : undefined,
+      env: process.env,
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",

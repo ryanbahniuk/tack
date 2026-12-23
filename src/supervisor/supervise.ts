@@ -26,7 +26,7 @@ import {
   selectRuntime,
   type AgentEvent,
 } from "../runtimes";
-import { checkGatewaySupervisor } from "../runtimes/gateway";
+import { checkGatewaySupervisor, launchArgv } from "../runtimes/gateway";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
 import { selfCommand } from "../process/self";
 import { uuid } from "../util/id";
@@ -373,7 +373,7 @@ export async function superviseInteractive(opts: {
   if (opts.park) return { code: useTmux ? 0 : 1, detached: useTmux };
   const [command, args] = useTmux
     ? (["tmux", tmuxAttachArgs(tmuxName)] as const)
-    : ([spec.command, spec.args] as const);
+    : (([bin, ...args]) => [bin!, args] as const)(launchArgv(spec));
 
   const proc = Bun.spawn([command, ...args], {
     cwd,

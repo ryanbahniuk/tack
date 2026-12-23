@@ -1,3 +1,4 @@
+import { launchArgv } from "../runtimes/gateway";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -101,7 +102,7 @@ export function tmuxEnsureWorkspaceSession(agentId: string, cwd: string, env: Re
   const name = tmuxWorkspaceSessionName(agentId);
   try {
     if (spawn("tmux", tmuxArgs("has-session", "-t", `=${name}`), { stdio: "ignore", timeout: 3000 }).status === 0) return true;
-    return spawn("tmux", tmuxArgs("new-session", "-d", "-s", name, "-c", cwd, "env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), shell), { stdio: "ignore", timeout: 3000 }).status === 0;
+    return spawn("tmux", tmuxArgs("new-session", "-d", "-s", name, "-c", cwd, "env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), shell), { env: process.env, stdio: "ignore", timeout: 3000 }).status === 0;
   } catch { return false; }
 }
 
@@ -189,8 +190,8 @@ export function tmuxEnsureSession(sessionId: string, cwd: string, spec: Interact
     : [];
   const created = spawnSync(
     "tmux",
-    tmuxArgs("new-session", "-d", "-s", name, "-c", cwd, ...envPrefix, spec.command, ...spec.args),
-    { stdio: "ignore" },
+    tmuxArgs("new-session", "-d", "-s", name, "-c", cwd, ...envPrefix, ...launchArgv(spec)),
+    { env: process.env, stdio: "ignore" },
   );
   if (created.status !== 0) return false;
   tmuxBindNewSessionKey();

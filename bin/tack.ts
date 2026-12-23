@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { gatewayAuth } from "../src/runtimes/gateway";
+import "../src/runtimes/restore-gateway-env";
+import { gatewayAuth, preGatewayEnv } from "../src/runtimes/gateway";
 import { openUrl } from "../src/cli/open-url";
 import { readmePublishedDecision } from "../src/supervisor/readme-link-hook";
 import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
@@ -2111,6 +2112,8 @@ const hidden = process.argv[2];
 if (hidden === "__mcp") {
   const [, , , sessionId, agentId] = process.argv;
   await runCoordinationServer(sessionId!, agentId!);
+} else if (hidden === "__pre-gateway-env") {
+  process.stdout.write(preGatewayEnv());
 } else if (hidden === "__ops-mcp") {
   await runOpsServer({ cli: main });
 } else if (hidden === "__supervisor-mcp") {

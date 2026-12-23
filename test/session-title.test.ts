@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TackConfig } from "../src/config/schema";
 import { createSession, getSession } from "../src/db";
-import { titleFromFirstPrompt } from "../src/session/title";
+import { generateSessionTitle, titleFromFirstPrompt } from "../src/session/title";
 import { RESTART_MESSAGE } from "../src/session/refresh-message";
 import { APPROVE_PROMPT_MARKER } from "../src/supervisor/approve-prompt";
 import { supervisorPromptPath, writeSupervisorPrompt } from "../src/supervisor/prompt";
@@ -72,5 +75,31 @@ describe("titleFromFirstPrompt", () => {
     expect(titleFromFirstPrompt("missing-title-session", "First ask", id => { spawned.push(id); })).toBe(false);
     expect(existsSync(supervisorPromptPath("missing-title-session"))).toBe(false);
     expect(spawned).toEqual([]);
+  });
+});
+
+describe("generateSessionTitle", () => {
+  test("a failed titling run keeps the stand-in title instead of the CLI's error text", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tack-title-"));
+    const bin = join(dir, "claude");
+    const error = "Not logged in · Please run /login";
+    const events = [
+      { type: "assistant", message: { content: [{ type: "text", text: error }] } },
+      { type: "result", subtype: "success", is_error: true, result: error },
+    ];
+    writeFileSync(bin, `#!/bin/sh\nif [ "$1" = --version ]; then echo '2.0.0 (Claude Code)'; exit; fi\ncat <<'EVENTS'\n${events.map(e => JSON.stringify(e)).join("\n")}\nEVENTS\n`);
+    chmodSync(bin, 0o755);
+    const config = {
+      models: [{ key: "m", provider: "anthropic", name: "Claude", version: "1", runtime: "claude", id: "haiku" }],
+      roles: { summary: ["m"] }, runtimes: { claude: { bin } },
+    } as unknown as TackConfig;
+    const session = createSession({ title: "Stand-in" });
+    writeSupervisorPrompt(session.id, "Fix the build");
+    try {
+      await expect(generateSessionTitle(config, session.id)).rejects.toThrow(error);
+      expect(getSession(session.id)?.title).toBe("Stand-in");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

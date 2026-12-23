@@ -53,7 +53,7 @@ export function parseRemoteRepo(url: string): { owner: string; repo: string } | 
 
 /** `git remote get-url origin` in `repoPath`; rejects when there's no such remote. */
 export async function originRemoteUrl(repoPath: string): Promise<string> {
-  const proc = Bun.spawn(["git", "remote", "get-url", "origin"], { cwd: repoPath, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+  const proc = Bun.spawn(["git", "remote", "get-url", "origin"], { cwd: repoPath, env: process.env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
   const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   if (code !== 0 || !out.trim()) throw new Error("no origin remote");
   return out.trim();

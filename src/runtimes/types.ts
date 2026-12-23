@@ -162,6 +162,7 @@ export interface InteractiveSpec {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  gateway?: boolean;
 }
 
 /** Cumulative token usage recovered from a runtime's on-disk session transcript. */

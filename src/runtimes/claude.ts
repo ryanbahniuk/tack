@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { gatewayCommand, checkGatewayLauncher } from "./gateway";
+import { gatewayCommand, gatewayEnv, checkGatewayLauncher } from "./gateway";
 import { priceRoutedUsage, routedPricing, type RoutedMessage } from "./routed-pricing";
 import { isHttpMcpServer } from "../config/schema";
 import type {
@@ -96,7 +96,7 @@ export class ClaudeRuntime implements Runtime {
       const cmd = this.buildCmd(opts);
       for await (const raw of streamJson(cmd, {
         cwd: opts.cwd,
-        env: opts.env,
+        env: gatewayEnv(opts.model, opts.env),
         logPath: opts.logPath,
         signal: opts.signal,
         // Pass the prompt on stdin: with `-p` and a non-TTY stdin (always, when
@@ -341,7 +341,7 @@ export class ClaudeRuntime implements Runtime {
     // into an idle TUI to type their own opener.
     if (opts.prompt.trim()) args.push(opts.prompt);
     const [command, ...launchedArgs] = gatewayCommand(m, opts.bin, args);
-    return { command: command!, args: launchedArgs };
+    return { command: command!, args: launchedArgs, ...(m.launcher ? { gateway: true } : {}) };
   }
 
   /**

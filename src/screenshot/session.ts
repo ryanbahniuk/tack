@@ -1,3 +1,4 @@
+import { launchArgv } from "../runtimes/gateway";
 import { SCREENSHOT_WAITING_FOR_ATTACH } from "./activity";
 import { join } from "node:path";
 import type { Model, TackConfig } from "../config/schema";
@@ -170,7 +171,7 @@ export interface ScreenshotSessionDeps {
 }
 
 async function spawnInteractive(spec: InteractiveSpec, cwd: string) {
-  const proc = Bun.spawn([spec.command, ...spec.args], { cwd, env: { ...process.env, ...spec.env }, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  const proc = Bun.spawn(launchArgv(spec), { cwd, env: { ...process.env, ...spec.env }, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
   const code = await proc.exited;
   return { code, signal: proc.signalCode ?? null };
 }

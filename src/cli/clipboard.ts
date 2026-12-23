@@ -17,7 +17,7 @@ export function clipboardCommands(platform: NodeJS.Platform): string[][] {
 
 const bunSpawn: ClipboardSpawner = async (cmd, text) => {
   try {
-    const proc = Bun.spawn(cmd, { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+    const proc = Bun.spawn(cmd, { env: process.env, stdin: "pipe", stdout: "ignore", stderr: "ignore" });
     proc.stdin.write(text);
     await proc.stdin.end();
     return (await proc.exited) === 0;
