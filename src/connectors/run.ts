@@ -9,6 +9,7 @@ import { shortId } from "../util/id";
 import { routedPricing, selectRuntime, resolveRuntime } from "../runtimes";
 import { pricingFor } from "../runtimes/catalog";
 import { costFromPricing } from "../runtimes/pricing";
+import { freshAgentEnv } from "../runtimes/gateway";
 import type { PublishRunner } from "../publish/connector";
 
 export function resolveConnectorModel(config: TackConfig, key?: string) {
@@ -61,6 +62,7 @@ export async function runConnector(config: TackConfig, input: { sessionId: strin
     const runtime = selectRuntime("claude");
     const runner = deps.runner ?? (opts => runtime.run(opts));
     const iter = runner({
+      baseEnv: freshAgentEnv(),
       routedPricing: (id) => routedPricing(id, config.models),
       prompt: connectorPrompt(input.task, input.mode, tools, files), cwd: dir, model, bin: deps.runner ? "claude" : resolveRuntime(config, "claude").bin, readOnly: true, disallowShell: true, inheritUserMcp: true, allowTools: tools, addDirs: [dir, ...new Set(files.map(dirname))], logPath: transcriptRef, signal: controller.signal })[Symbol.asyncIterator]();
     const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error(`timed out after ${timeout}s`)), { once: true }));

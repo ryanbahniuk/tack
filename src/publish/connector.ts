@@ -4,6 +4,7 @@ import type { TackConfig } from "../config/schema";
 import { routedPricing, resolveRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
 import { trackOperational } from "../ops/cost";
+import { freshAgentEnv } from "../runtimes/gateway";
 
 export type PublishRunner = (opts: RunOptions) => AsyncIterable<AgentEvent>;
 
@@ -24,6 +25,7 @@ export async function runPublishTurn(config: TackConfig, file: string, prompt: s
   const model = publishModel(config);
   let text = "", summary = "";
   for await (const ev of trackOperational((opts.runner ?? ((o) => runtime.run(o)))({
+    baseEnv: freshAgentEnv(),
     routedPricing: (id) => routedPricing(id, config.models),
     prompt, cwd: dirname(file), model, bin, readOnly: true, disallowShell: true, addDirs: [dirname(file)], logPath: `${file}.publish.log`, allowTools: opts.allowTools, ...(opts.inheritUserMcp ? { inheritUserMcp: true } : {}) }), { kind: "publish", sessionId: opts.sessionId, model })) {
     if (ev.type === "text") text += ev.text;
