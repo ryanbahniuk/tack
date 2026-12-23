@@ -8,7 +8,7 @@ import { confirmConfigUpdate, createConfigPreviews, previewConfigUpdate, readCon
 import { ConfigChangeSchema } from '../config/mutate';
 import { join } from 'node:path';
 import { loadConfig, modelForRole } from '../config/load';
-import { connectorCostBySession, agentCostBySession, countOpenPrFeedbackByPr, getAgent, getSession, latestSharedContext, listAgentsBySession, listPendingAmendmentsBySession, listPrDependencies, listSessionJiraTicketsBySession, listSessionPrsBySession, listSessions } from '../db';
+import { createTodo, listTodos, moveTodo, completeTodo, listAgents, listSessionPrs, connectorCostBySession, agentCostBySession, countOpenPrFeedbackByPr, getAgent, getSession, latestSharedContext, listAgentsBySession, listPendingAmendmentsBySession, listPrDependencies, listSessionJiraTicketsBySession, listSessionPrsBySession, listSessions } from '../db';
 import { sessionLive, sessionWorking, sessionNeedsInput, sessionUnread } from '../cli/liveness';
 import { agentArtifactPath, readArtifact } from '../artifacts/store';
 import { claudeReportTranscriptPath, extractReportTranscript, readReportFile, reportExcerpt } from '../session/bug-report';
@@ -24,9 +24,11 @@ import { createSupervisorSession, superviseInteractive, writeSupervisorPrompt } 
 import { spawnSessionTitler } from '../session/title';
 import { costReport } from '../ops/cost';
 import { queryTackDb, tackDbSchema } from '../ops/sql';
+import { promoteTodo, reconcileTodos, resolveTodoRef } from '../todo/todos';
+import { todoSessionStatus } from '../todo/status';
 
 export const OPS_MCP_NAME = 'tack-ops';
-export const OPS_APPROVAL_TOOLS = ['archive_session', 'stop_session', 'restart_session', 'delete_session'].map(name => `mcp__${OPS_MCP_NAME}__${name}`);
+export const OPS_APPROVAL_TOOLS = ['archive_session', 'stop_session', 'restart_session', 'delete_session', 'complete_todo', 'promote_todo'].map(name => `mcp__${OPS_MCP_NAME}__${name}`);
 const result = (value: unknown) => { const json = JSON.stringify(value ?? null); const excerpt = reportExcerpt(json, 100000); return { content: [{ type: 'text' as const, text: excerpt === json ? json : JSON.stringify(excerpt) }] }; };
 const sid = z.string().min(1);
 const tail = z.number().int().min(100).max(50000).optional();
@@ -91,6 +93,14 @@ export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<voi
   server.registerTool('recent_activity', { description: 'Recent and in-flight work.', inputSchema: { since: z.string() }, annotations: { readOnlyHint: true } }, async ({ since }) => { const all = views(true); const agent = (a: typeof all[number]['agents'][number]) => ({ id: a.id, session_id: a.session_id, project: a.project_name, status: a.status, finished_at: a.finished_at }); return result({ sessions: all.filter(v => v.session.created_at >= since || (v.session.status === 'archived' && v.session.updated_at >= since)).map(v => v.base), agents: all.flatMap(v => v.agents.filter(a => a.finished_at && a.finished_at >= since).map(agent)), prs: all.flatMap(v => v.prs.filter(p => p.created_at >= since || (p.merged_at && p.merged_at >= since)).map(p => ({ id: p.id, session_id: p.session_id, url: p.url, state: p.state, created_at: p.created_at, merged_at: p.merged_at }))), inFlight: { sessions: all.filter(v => v.base.live || v.base.working).map(v => v.base), agents: all.flatMap(v => v.agents.filter(a => a.status === 'running').map(agent)) } }); });
   server.registerTool('operational_cost', { description: "What Tack costs to run: operational LLM spend (titles, summaries, Jira checks, READMEs, publishing, ops) by kind, beside session-work cost (supervisor + agents). Operational cost is never part of session cost.", inputSchema: { days: z.number().int().min(1).max(3650).optional() }, annotations: { readOnlyHint: true } }, async ({ days }) => result(costReport(days)));
   server.registerTool('list_personas', { description: 'List reviewer personas.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result((await loadConfig()).personas));
+  server.registerTool('list_todos', { description: 'List to-dos and their session status.', inputSchema: { includeDone: z.boolean().optional() }, annotations: { readOnlyHint: true } }, async ({ includeDone }) => {
+    reconcileTodos();
+    const todos = listTodos({ includeDone });
+    const tmux = todos.some(t => t.session_id) ? tmuxListSessions() : undefined;
+    return result(todos.map(t => ({ id: t.id, position: t.position, title: t.title, session_id: t.session_id, completed_at: t.completed_at, completed_reason: t.completed_reason, status: t.session_id ? todoSessionStatus({ session: getSession(t.session_id), agents: listAgents(t.session_id), prs: listSessionPrs(t.session_id), tmuxSessions: tmux }).label : null })));
+  });
+  server.registerTool('add_todo', { description: 'Add a to-do.', inputSchema: { text: z.string().trim().min(1) } }, async ({ text }) => result(createTodo(text)));
+  server.registerTool('move_todo', { description: 'Reorder a to-do by position or ID.', inputSchema: { ref: sid, position: z.number().int().min(1) } }, async ({ ref, position }) => result(moveTodo(resolveTodoRef(ref).id, position)));
   server.registerTool('create_session', { description: 'Create and park a session for human plan approval.', inputSchema: { problem: sid } }, async ({ problem }) => { const config = await loadConfig(); const model = modelForRole(config, 'supervisor'); if (model.runtime !== 'claude') throw new Error('Session creation requires a supervisor runtime that supports human plan approval.'); const session = createSupervisorSession(problem, config, model); writeSupervisorPrompt(session.id, problem); spawnSessionTitler(session.id); const r = await superviseInteractive({ session, prompt: problem, resume: false, config, park: true }); return result({ id: session.id, parked: r.detached }); });
   server.registerTool('hold_session', { description: 'Hold a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { holdSession(sessionId); return result('ok'); });
   server.registerTool('unhold_session', { description: 'Unhold a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { await unholdSession(sessionId, await loadConfig()); return result('ok'); });
@@ -100,6 +110,8 @@ export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<voi
   server.registerTool('poll_prs', { description: 'Poll PRs.', inputSchema: { sessionId: sid, prId: z.string().optional() } }, async ({ sessionId, prId }) => result(await triggerPrWatch(sessionId, await loadConfig(), undefined, { prId })));
   const closePrsFor = async (sessionId: string, reason: 'archived' | 'deleted') => { const { closed, failed } = await closeSessionPrs(sessionId, await loadConfig(), reason); return { closedPrs: closed.map(pr => pr.url), failedPrs: failed.map(f => ({ url: f.pr.url, error: f.error })) }; };
   const requireApprovalSupport = () => { if (process.env.TACK_OPS_GATED_DISABLED === '1') throw new Error('This runtime cannot enforce per-call approval for this action.'); };
+  server.registerTool('complete_todo', { description: 'Complete a to-do by position or ID.', inputSchema: { ref: sid } }, async ({ ref }) => { requireApprovalSupport(); return result(completeTodo(resolveTodoRef(ref).id, 'manual')); });
+  server.registerTool('promote_todo', { description: 'Promote a to-do to a supervisor session.', inputSchema: { ref: sid } }, async ({ ref }) => { requireApprovalSupport(); return result(await promoteTodo(ref, await loadConfig())); });
   server.registerTool('archive_session', { description: "Archive a session. Closes the session's open PRs that Tack opened (adopted PRs stay open) before archiving.", inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); const prs = await closePrsFor(sessionId, 'archived'); archiveSession(sessionId); return result({ archived: sessionId, ...prs }); });
   server.registerTool('stop_session', { description: 'Stop a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); stopSession(sessionId); return result('ok'); });
   server.registerTool('restart_session', { description: 'Restart a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { requireApprovalSupport(); const config = await loadConfig(), restart = await restartSession(sessionId, config), parked = await parkRestartedSupervisor(sessionId, config); return result({ restart, parked }); });

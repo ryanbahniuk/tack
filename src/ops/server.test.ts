@@ -11,20 +11,20 @@ test('ops exposes only the planned tools and gates destructive actions', async (
   try {
     await runOpsServer();
     const names: string[] = register.mock.calls.map(c => String(c[0])).sort();
-    expect(names).toEqual(['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'preview_config_update', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'operational_cost', 'tack_db_schema', 'query_tack_db', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session'].sort());
-    for (const name of ['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_db_schema', 'query_tack_db']) {
+    expect(names).toEqual(['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_docs_index', 'read_tack_docs', 'search_tack_docs', 'tack_cli_help', 'read_config', 'preview_config_update', 'update_config', 'list_sessions', 'show_session', 'read_session_conversation', 'read_agent_output', 'search_sessions', 'read_session_history', 'recent_activity', 'list_personas', 'operational_cost', 'tack_db_schema', 'query_tack_db', 'create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session', 'list_todos', 'add_todo', 'move_todo', 'complete_todo', 'promote_todo'].sort());
+    for (const name of ['list_tack_source', 'search_tack_source', 'read_tack_source', 'tack_db_schema', 'query_tack_db', 'list_todos']) {
       const call = register.mock.calls.find(c => c[0] === name)!;
       expect((call[1] as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint).toBe(true);
       expect(OPS_APPROVAL_TOOLS).not.toContain(`mcp__tack-ops__${name}`);
     }
-    expect(OPS_APPROVAL_TOOLS).toEqual(['archive_session', 'stop_session', 'restart_session', 'delete_session'].map(n => `mcp__tack-ops__${n}`));
+    expect(OPS_APPROVAL_TOOLS).toEqual(['archive_session', 'stop_session', 'restart_session', 'delete_session', 'complete_todo', 'promote_todo'].map(n => `mcp__tack-ops__${n}`));
   } finally { register.mockRestore(); connect.mockRestore(); }
 });
 
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { addSharedContext, createAgent, createSession, getDb, setAgentRefs, setAgentStatus, setSessionStatus, upsertSessionPr } from '../db';
+import { addSharedContext, createAgent, createSession, getDb, setAgentRefs, setAgentStatus, setSessionStatus, upsertSessionPr, createTodo, getTodo, linkTodoSession } from '../db';
 import { writeAgentArtifact, writeSharedContext } from '../artifacts/store';
 import * as tmux from '../session/tmux';
 import * as reports from '../session/bug-report';
@@ -122,12 +122,39 @@ test('gated actions refuse when the runtime cannot enforce approval', async () =
   try {
     for (const name of ['archive_session', 'stop_session', 'restart_session', 'delete_session'])
       await expect(call(name, { sessionId: 'ses_invalid' })).rejects.toThrow('cannot enforce per-call approval');
+    for (const name of ['complete_todo', 'promote_todo'])
+      await expect(call(name, { ref: 'invalid' })).rejects.toThrow('cannot enforce per-call approval');
   } finally {
     if (previous === undefined) delete process.env.TACK_OPS_GATED_DISABLED;
     else process.env.TACK_OPS_GATED_DISABLED = previous;
   }
 });
 
+
+test('to-do tools reconcile, list in order, add, reorder and complete', async () => {
+  const call = await handlers();
+  const archived = createSession({ title: 'archived to-do session' });
+  setSessionStatus(archived.id, 'archived');
+  const reconciled = createTodo('reconciled item');
+  linkTodoSession(reconciled.id, archived.id);
+  const active = createSession({ title: 'active to-do session' });
+  setSessionStatus(active.id, 'on_hold');
+  const promoted = createTodo('promoted item');
+  linkTodoSession(promoted.id, active.id);
+  const added = await call('add_todo', { text: 'added item' });
+  expect(getTodo(added.id)?.title).toBe('added item');
+  const moved = await call('move_todo', { ref: added.id, position: 1 });
+  expect(moved.position).toBe(1);
+  const listed = await call('list_todos');
+  expect(getTodo(reconciled.id)?.completed_reason).toBe('session_archived');
+  expect(listed.map((t: any) => t.id)).not.toContain(reconciled.id);
+  expect(listed.find((t: any) => t.id === promoted.id)).toMatchObject({ title: 'promoted item', session_id: active.id, status: 'on hold', completed_at: null, completed_reason: null });
+  expect(listed.findIndex((t: any) => t.id === added.id)).toBeLessThan(listed.findIndex((t: any) => t.id === promoted.id));
+  expect((await call('list_todos', { includeDone: true })).find((t: any) => t.id === reconciled.id).completed_reason).toBe('session_archived');
+  const completed = await call('complete_todo', { ref: added.id });
+  expect(completed.completed_reason).toBe('manual');
+  expect(getTodo(added.id)?.completed_at).not.toBeNull();
+});
 
 test('CLI help resolves lazy nested commands and excludes hidden names', async () => {
   const cli: CommandDef = { meta: { name: 'tack', description: 'Root' }, subCommands: { group: async () => ({ meta: async () => ({ name: 'group', description: 'Group' }), subCommands: () => ({ child: { meta: { name: 'child', description: 'Child' } }, __x: { meta: { name: '__x' } } }) }), __x: { meta: { name: '__x' } } } };
