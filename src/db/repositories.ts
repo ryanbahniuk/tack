@@ -1,3 +1,4 @@
+import { writeTodoBody } from "../artifacts/store";
 import type { Database } from "bun:sqlite";
 import { getDb } from "./connection";
 import { nowIso, shortId } from "../util/id";
@@ -1940,4 +1941,58 @@ export function setSessionPlanRef(id: string, ref: string): void { getDb().query
 export function failInterruptedConnectorRuns(sessionId: string): void {
   const now = nowIso();
   getDb().query(`UPDATE connector_runs SET status='failed', error='interrupted', updated_at=?, finished_at=? WHERE session_id=? AND status='running'`).run(now, now, sessionId);
+}
+
+export type TodoReason = "manual" | "session_prs_merged" | "session_archived" | "session_deleted";
+export interface TodoRow {
+  id: string; title: string; body_ref: string; position: number; session_id: string | null;
+  promoted_at: string | null; completed_at: string | null; completed_reason: TodoReason | null;
+  created_at: string; updated_at: string;
+}
+export function getTodo(id: string): TodoRow | null {
+  return getDb().query("SELECT * FROM todos WHERE id = ?").get(id) as TodoRow | null;
+}
+export function listTodos(options: { includeDone?: boolean } = {}): TodoRow[] {
+  return getDb().query(options.includeDone
+    ? "SELECT * FROM todos ORDER BY completed_at IS NOT NULL, CASE WHEN completed_at IS NULL THEN position END, completed_at DESC"
+    : "SELECT * FROM todos WHERE completed_at IS NULL ORDER BY position").all() as TodoRow[];
+}
+function renumberTodos(ids: string[]): void {
+  const q = getDb().query("UPDATE todos SET position = ?, updated_at = ? WHERE id = ?");
+  const now = nowIso(); ids.forEach((id, i) => q.run(i + 1, now, id));
+}
+export function createTodo(body: string): TodoRow {
+  const title = body.split(/\r?\n/).map(s => s.trim()).find(Boolean)?.slice(0, 120);
+  if (!title) throw new Error("To-do text cannot be empty");
+  const id = shortId("td"), ref = writeTodoBody(id, body), now = nowIso(), db = getDb();
+  db.transaction(() => {
+    const ids = listTodos().map(t => t.id);
+    db.query("INSERT INTO todos (id, title, body_ref, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, title, ref, ids.length + 1, now, now);
+    renumberTodos([...ids, id]);
+  })();
+  return getTodo(id)!;
+}
+export function moveTodo(id: string, toPosition: number): TodoRow {
+  const db = getDb();
+  db.transaction(() => {
+    const ids = listTodos().map(t => t.id), index = ids.indexOf(id);
+    if (index < 0) throw new Error(`Unknown open to-do: ${id}`);
+    if (!Number.isFinite(toPosition)) throw new Error("Position must be a number");
+    ids.splice(index, 1); ids.splice(Math.max(0, Math.min(ids.length, Math.trunc(toPosition) - 1)), 0, id); renumberTodos(ids);
+  })();
+  return getTodo(id)!;
+}
+export function completeTodo(id: string, reason: TodoReason): TodoRow {
+  const db = getDb();
+  db.transaction(() => {
+    const now = nowIso();
+    if (!db.query("UPDATE todos SET completed_at = ?, completed_reason = ?, updated_at = ? WHERE id = ? AND completed_at IS NULL").run(now, reason, now, id).changes) throw new Error(`Unknown open to-do: ${id}`);
+    renumberTodos(listTodos().map(t => t.id));
+  })();
+  return getTodo(id)!;
+}
+export function linkTodoSession(id: string, sessionId: string): TodoRow {
+  const now = nowIso();
+  if (!getDb().query("UPDATE todos SET session_id = ?, promoted_at = ?, updated_at = ? WHERE id = ? AND completed_at IS NULL AND session_id IS NULL").run(sessionId, now, now, id).changes) throw new Error(`To-do is already promoted or done: ${id}`);
+  return getTodo(id)!;
 }

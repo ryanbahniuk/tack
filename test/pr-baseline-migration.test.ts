@@ -27,7 +27,7 @@ test("migration marks only historical linked PR baselines", () => {
 test("migration adds the nullable routed model to agents", () => {
   const db = new Database(":memory:");
   migrate(db);
-  db.exec("ALTER TABLE agents DROP COLUMN routed_model; DELETE FROM _migrations WHERE version = 38");
+  db.exec("ALTER TABLE agents DROP COLUMN routed_model; DELETE FROM _migrations WHERE version >= 38");
   migrate(db);
   expect(db.query("PRAGMA table_info(agents)").all()).toContainEqual(expect.objectContaining({ name: "routed_model", type: "TEXT", notnull: 0 }));
   db.close();
