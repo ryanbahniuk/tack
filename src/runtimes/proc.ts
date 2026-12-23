@@ -34,6 +34,7 @@ export async function* streamJson(
     cwd: string;
     logPath: string;
     env?: Record<string, string>;
+    baseEnv?: Record<string, string | undefined>;
     signal?: AbortSignal;
     /** Fed to the child's stdin, then closed. Used to pass the prompt to CLIs
      * (e.g. Claude Code) that read it from stdin when stdin isn't a TTY. */
@@ -47,7 +48,7 @@ export async function* streamJson(
 
   const proc = Bun.spawn(cmd, {
     cwd: opts.cwd,
-    env: { ...process.env, ...opts.env },
+    env: { ...(opts.baseEnv ?? process.env), ...opts.env },
     stdin: opts.stdin !== undefined ? new TextEncoder().encode(opts.stdin) : undefined,
     stdout: "pipe",
     stderr: "pipe",

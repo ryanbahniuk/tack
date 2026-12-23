@@ -12,7 +12,7 @@ import { LOGS_DIR } from "../paths";
 import { selfInvocation } from "../process/self";
 import { tidy } from "../projects/summarize";
 import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
-import { trackOperational } from "../ops/cost";
+import { runSummaryModel } from "../runtimes/summary";
 
 export async function generateInboxSummary(
   config: TackConfig,
@@ -35,18 +35,12 @@ export async function generateInboxSummary(
   const { runtime, bin } = resolve(config, model);
   const cwd = join(LOGS_DIR, sessionId);
   mkdirSync(cwd, { recursive: true });
-  let output = "";
-  let fallback = "";
-  for await (const event of trackOperational(runtime.run({
+  const output = await runSummaryModel(runtime, {
     routedPricing: (id) => routedPricing(id, config.models),
     prompt: (detail?.kind === "permission" ? "In one short imperative sentence (≤160 chars), say what Claude is asking permission to do so the human can approve or deny it, naming the tool and the concrete target (command, file, or MCP tool and its key argument), e.g. 'Allow Bash to run `git push origin feat/x`'. No preamble, no markdown." : "Tell the human, in one or two short sentences (≤200 chars), what decision or action this prompt needs from them, in imperative voice (e.g. 'Approve plan to …', 'Choose whether to …'). No preamble, no markdown.") + "\n\nThe prompt is between the markers below.\n\n<<<PROMPT\n" + source + "\nPROMPT>>>",
     cwd, model, bin, readOnly: true, disallowShell: true, logPath: join(cwd, "inbox-summary.log"),
-  }), { kind: "inbox_summary", sessionId, model })) {
-    if (event.type === "text") output += event.text;
-    else if (event.type === "done") fallback = event.summary ?? "";
-    else if (event.type === "error") throw new Error(event.message);
-  }
-  const summary = tidy(output || fallback).replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim().slice(0, 300).trim();
+  }, { kind: "inbox_summary", sessionId, model });
+  const summary = tidy(output).replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim().slice(0, 300).trim();
   if (!summary) throw new Error(`The summary model returned no inbox summary for session ${sessionId}.`);
   setSessionAwaitingSummary(sessionId, session.awaiting_input_at, summary);
 }

@@ -42,3 +42,13 @@ test("summarizer selects prompt sources including permissions and cleans output"
     expect(getSession(id)!.awaiting_summary).toBeNull();
   } finally { deleteSession(id); }
 });
+
+test("failed summary output is never stored", async () => {
+  const { id } = createSession({});
+  const runtime = { async *run() { yield { type: "text", text: "Not logged in" }; yield { type: "done", ok: false }; } } as unknown as Runtime;
+  try {
+    setSessionAwaitingInput(id, "plan", { kind: "plan", summary: "Approve this" });
+    await expect(generateInboxSummary(config, id, () => ({ runtime, bin: "stub" }))).rejects.toThrow("Not logged in");
+    expect(getSession(id)!.awaiting_summary).toBeNull();
+  } finally { deleteSession(id); }
+});

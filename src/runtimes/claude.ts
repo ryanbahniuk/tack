@@ -101,6 +101,7 @@ export class ClaudeRuntime implements Runtime {
       const cmd = this.buildCmd(opts);
       for await (const raw of streamJson(cmd, {
         cwd: opts.cwd,
+        baseEnv: opts.baseEnv,
         env: gatewayEnv(opts.model, opts.env),
         logPath: opts.logPath,
         signal: opts.signal,

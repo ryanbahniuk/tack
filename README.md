@@ -723,13 +723,12 @@ so. A gateway supervisor has no Artifact tool, so it can't publish pages in-sess
 (use `tack session readme`). Connectors, artifact publishing and screenshot
 sessions still use a Claude model without a gateway. Grok cannot use this gateway.
 
-When Tack launches through a gateway, it records the pre-launch `ANTHROPIC_*`,
-`CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK`,
-`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` and `ENABLE_TOOL_SEARCH` values (or
-their absence) in `TACK_PRE_GATEWAY_ENV`. Every `tack` process started inside that
-session (hooks, MCP servers, runners) restores them, so direct models such as the
-titler use your own Claude auth rather than the gateway's. Without the marker,
-nothing is changed, so your own `ANTHROPIC_*` settings are kept.
+Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
+Tack-launched interactive session and gateway headless run. Summary-role runs start
+as fresh agents from that environment, with current `TACK_*` settings, so they use
+your own authentication rather than the parent session's gateway environment. Tack
+processes inside a session also restore the gateway-affected variables. Without a
+snapshot, your own `ANTHROPIC_*` settings are kept.
 
 The default launchers are `ori claude` and `ori codex`. Each runtime independently
 defaults `bin` to `"ori"` and `args` to `[runtime]`. Override either launcher with a
