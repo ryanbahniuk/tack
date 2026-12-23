@@ -18,6 +18,7 @@ export interface AppStatus {
   logTail?: string;
   note?: string;
   dependencyOf?: string;
+  choices?: import("../boot").BootChoice[];
 }
 
 export interface BootDeps {
@@ -51,7 +52,7 @@ function planOf(row: BootLink | undefined): BootPlan | null {
  * besides its own checkout, and any other session's server it displaces, is
  * recorded so the run's end can stop the one and restore the other.
  */
-export async function bootForAgent(config: TackConfig, sessionId: string, agentId: string, extra: string[] = [], deps: BootDeps = {}): Promise<AppStatus[]> {
+export async function bootForAgent(config: TackConfig, sessionId: string, agentId: string, extra: string[] = [], deps: BootDeps = {}, agents: Record<string, string> = {}): Promise<AppStatus[]> {
   const agent = getAgent(agentId);
   if (!agent || agent.session_id !== sessionId || agent.kind !== "screenshot") throw new Error("boot_app is only available to screenshot agents in this session.");
   const own = agent.project_name;
@@ -66,7 +67,7 @@ export async function bootForAgent(config: TackConfig, sessionId: string, agentI
   const running = (project: string, owner?: string) => links.find((r) => r.project_name === project && r.status === "running" && (!owner || r.agent_id === owner));
   const results: AppStatus[] = [];
   const toBoot: string[] = [];
-  const pins: Record<string, string> = {};
+  const pins: Record<string, string> = { ...agents, [own]: agentId };
   const waiting: string[] = [];
   const notes: Record<string, string> = {};
   const dependencyOf: Record<string, string> = {};
@@ -89,19 +90,18 @@ export async function bootForAgent(config: TackConfig, sessionId: string, agentI
     const other = links.find((r) => r.project_name === own && r.agent_id !== agentId);
     if (other) addNote(own, `Replaced this session's ${own} server (from ${other.agent_id ?? "unknown"}); it is not restarted afterwards.`);
   }
-  const checkouts: string[] = [];
   for (const name of [...Object.keys(dependencyOf).filter((d) => ownRunning && dependencyOf[d] === own), ...extras]) {
     if (running(name)) { waiting.push(name); continue; }
-    toBoot.push(name); checkouts.push(name);
+    toBoot.push(name);
   }
   for (const name of Object.keys(dependencyOf)) if (!toBoot.includes(name) && !waiting.includes(name) && running(name)) waiting.push(name);
 
-  const outcomes = boot(config, sessionId, { projects: toBoot, agents: pins, steal: true, ...(checkouts.length ? { checkouts } : {}) });
+  const outcomes = toBoot.length ? boot(config, sessionId, { projects: toBoot, agents: pins, steal: true }) : [];
   for (const outcome of outcomes) {
     if (outcome.dependencyOf) dependencyOf[outcome.project] ??= outcome.dependencyOf;
     const parent = dependencyOf[outcome.project];
     if (parent) addNote(outcome.project, `Booted as a dependency of ${parent}${outcome.defaultBranch ? ` from the default branch (${outcome.defaultBranch})` : ""}.`);
-    else if (outcome.defaultBranch) addNote(outcome.project, `Booted from the default branch (${outcome.defaultBranch}); no single session worktree exists for it.`);
+    else if (outcome.defaultBranch) addNote(outcome.project, `Booted from the default branch (${outcome.defaultBranch}); no session worktree exists for it.`);
     if (outcome.displaced) {
       saveDisplaced(sessionId, agentId, { project: outcome.project, ...outcome.displaced, worktreePath: outcome.displaced.worktreePath ?? null, bootAgentId: pins[outcome.project] ?? null });
       addNote(outcome.project, `Stopped ${outcome.project} in session ${outcome.displaced.sessionId} to boot this PR; Tack restarts it there when this screenshot run ends.`);
@@ -120,6 +120,7 @@ export async function bootForAgent(config: TackConfig, sessionId: string, agentI
         ? `The ${outcome.project} boot lock changed hands while booting (holder: ${outcome.holder ?? "unknown"}); call boot_app again.`
         : outcome.error ?? "Boot failed.",
       logTail: logTail(sessionId, outcome.project),
+      ...(outcome.choices ? { choices: outcome.choices } : {}),
       ...(parent ? { dependencyOf: parent } : {}),
       ...(notes[outcome.project] ? { note: notes[outcome.project] } : {}),
     });
@@ -217,7 +218,7 @@ export function restoreDisplaced(config: TackConfig, sessionId: string, agentId:
         if (listBootLinks(entry.sessionId).some(r => r.project_name === entry.project && r.status === "running")) continue;
         if (entry.agentId === null) {
           if (!entry.worktreePath || !existsSync(entry.worktreePath)) continue;
-          boot(config, entry.sessionId, { projects: [entry.project] });
+          boot(config, entry.sessionId, { projects: [entry.project], restoreCheckouts: [entry.project] });
           continue;
         }
         const agent = getAgent(entry.agentId);

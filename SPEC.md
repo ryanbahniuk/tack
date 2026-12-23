@@ -776,14 +776,14 @@ it. Config load rejects unknown projects, projects without `boot`, self-referenc
 cycles (reporting the path). `bootSession` boots the transitive closure (`bootDependencies`,
 dependencies first) of every project it boots, once per call, through the same claim path
 and `steal`, and reports them with `dependencyOf`. A dependency already `running` in the
-session is left alone. Otherwise it boots from a pinned agent, the single eligible session
-worktree, or else (none or several) a dependency checkout: a detached worktree of the
-remote default branch (`resolveStartPoint`) at `<worktrees>/<session>/deps/<project>`,
-created once per session, with no branch or agent row. Its boot link has `agent_id = null`,
-and `{agent}` / `{branch}` expand to "" and the default branch name. An explicitly requested
-project with no session worktree reuses an existing dependency checkout, so restart and
-restore work; otherwise `none`/`ambiguous` fail as before. A failed or locked dependency
-does not stop its dependent; a locked one goes through the steal confirmation. Unbooting
+session is left alone. Otherwise every project boots from its pinned agent or its single
+eligible session worktree. Several distinct paths require a choice; none uses a detached
+checkout of the remote default branch at `<worktrees>/<session>/deps/<project>`. PR-fix
+and screenshot worktrees are excluded from automatic selection. The checkout has no agent
+row; its boot link has `agent_id = null`, and `{agent}` / `{branch}` expand to "" and the
+default branch name. Restart and restore retain the original checkout. A failed, ambiguous,
+or locked dependency does not stop its dependent; a locked one goes through the steal
+confirmation. Unbooting
 one project leaves its dependencies up. Session delete removes dependency checkouts. The
 Servers panel labels them "default branch".
 
@@ -1077,9 +1077,10 @@ spawns `claude` with `ClaudeRuntime.interactiveCommand` in the worktree:
 `prepareInteractive` records workspace trust for the worktree only; no allow rules are
 written into the PR checkout.
 
-- `boot_app { projects? }` runs `bootSession` for the row's project pinned to its own
+- `boot_app { projects?, agents? }` runs `bootSession` for the row's project pinned to its own
   worktree, its declared `boot.dependsOn` closure and any other requested project (each from
-  its session worktree, else a dependency checkout of the default branch), all with `steal`,
+  its single session worktree, or a default-branch checkout when none exists), all with `steal`,
+  and returns choices for ambiguous projects; the agent asks the human and retries with `agents` IDs,
   and polls each `status` probe for up to 180s, returning
   `{ project, status, url, error?, logTail?, dependencyOf?, note? }` with the own project first.
   A dependency already running in the session is waited on, not rebooted. The dependency and

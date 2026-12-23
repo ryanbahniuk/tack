@@ -27,7 +27,7 @@ describe("boot recipes", () => {
   });
   test("worktrees resolve with explicit selection", () => {
     const a = { id: "a", project_name: "web", worktree_path: "/a", kind: "manual" } as AgentRow;
-    const b = { ...a, id: "b", kind: null } as AgentRow;
+    const b = { ...a, id: "b", kind: null, worktree_path: "/b" } as AgentRow;
     const fix = { ...a, id: "c", kind: "pr_fix" } as AgentRow;
     expect(resolveBootTarget([a, fix], "web", undefined, () => true).ok).toBe(true);
     expect(resolveBootTarget([a, b], "web", undefined, () => true).ok).toBe(false);

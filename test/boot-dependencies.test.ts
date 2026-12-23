@@ -162,22 +162,24 @@ describe("bootSession with dependencies", () => {
       expect(getBootLink("api")?.worktree_path).toBe(path);
     });
 
-    test("several session worktrees fall back to the checkout with a progress note", () => {
-      const session = createSession({}); worktree(session.id, "web"); worktree(session.id, "api"); worktree(session.id, "api");
-      const progress: string[] = [];
-      bootSession(config(), session.id, { projects: ["web"], onProgress: (m) => progress.push(m) });
-      expect(getBootLink("api")?.worktree_path).toBe(dependencyCheckoutPath(session.id, "api"));
-      expect(progress.some((m) => m.includes("several session worktrees") && m.includes("main") && m.includes("dependency of web"))).toBe(true);
+    test("several distinct worktrees require a choice while the dependent boots", () => {
+      const session = createSession({}); worktree(session.id, "web"); const first = worktree(session.id, "api");
+      const second = createAgent({ sessionId: session.id, projectName: "api" }); setAgentWorktree(second.id, repo, "second");
+      const outcomes = bootSession(config(), session.id, { projects: ["web"] });
+      expect(outcomes[0]).toMatchObject({ project: "api", status: "failed", dependencyOf: "web", choices: [{ agentId: first.id }, { agentId: second.id }] });
+      expect(outcomes[1]).toMatchObject({ project: "web", status: "booted" });
+      expect(getBootLink("api")).toBeNull();
+      expect(bootSession(config(), session.id, { projects: ["api"], agents: { api: second.id } })[0]).toMatchObject({ status: "booted" });
+      expect(getBootLink("api")?.worktree_path).toBe(repo);
     });
 
-    test("an explicitly requested project uses an existing checkout only", () => {
+    test("an explicit boot prefers a new session worktree over an earlier checkout", () => {
       const session = createSession({});
-      expect(bootSession(config(), session.id, { projects: ["api"] })[0]).toMatchObject({ status: "failed", error: "No worktree exists for api." });
-      expect(existsSync(dependencyCheckoutPath(session.id, "api"))).toBe(false);
-      worktree(session.id, "web");
-      bootSession(config(), session.id, { projects: ["web"] });
-      unbootSession(config(), session.id, { projects: ["api"] });
       expect(bootSession(config(), session.id, { projects: ["api"] })[0]).toMatchObject({ status: "booted", defaultBranch: "main" });
+      unbootSession(config(), session.id, { projects: ["api"] });
+      const agent = worktree(session.id, "api");
+      expect(bootSession(config(), session.id, { projects: ["api"] })[0]).toMatchObject({ status: "booted" });
+      expect(getBootLink("api")?.agent_id).toBe(agent.id);
     });
 
     test("restarting an agentless dependency row restarts it from its checkout", () => {
