@@ -45,6 +45,7 @@ src/worktree/            session-scoped worktrees, background base cache, superv
 src/projects/            prs.ts (gh-based PR discovery + PR-watch fetch/normalize/reply), jira.ts (ticket status and watcher writes via the Atlassian MCP), summarize.ts (auto-describe a repo)
 src/jirawatch/           watch.ts (per-session Jira watcher) + completion.ts
 src/prwatch/             watch.ts (per-session PR watcher: poll, spawn pr_fix agents, push + reply, promote drafts), prompt.ts
+src/todo/                global to-do persistence, reconciliation, promotion and status
 src/session/lifecycle.ts stop / archive / delete
 src/session/edit.ts      worktree editor target resolution + post-edit Git summary
 src/session/manual.ts    manual workspaces (kind "manual"; scratch / PR workspaces): project resolution, creation, live diff, at-risk check, discard
@@ -221,3 +222,11 @@ Remote URLs are references only; never add fetching or caching. Local files are 
 `addDirs`. Each human prompt announces documents with no `announced_at` and stamps them. The
 supervisor fetches remote documents live with its own tools and passes what matters to agents
 via the shared contract and spawn prompts; agents get no document context or read paths.
+
+## To-do list
+
+`src/todo/` owns the global to-do list. Text lives in artifacts and the database
+stores its path, ordering, completion and optional session link. List reads lazily
+reconcile promoted items: a deleted or archived session, or settled PRs with at
+least one merge, completes the item. Promotion starts an attended supervisor parked
+in tmux. Use `tack todo` or press `l` in the dashboard.

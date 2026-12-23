@@ -166,3 +166,7 @@ export function screenshotArtifactPath(sessionId: string, agentId: string, kind:
 export function writeScreenshotArtifact(sessionId: string, agentId: string, kind: "manifest" | "publish", body: string): string {
   return write(screenshotArtifactPath(sessionId, agentId, kind), body);
 }
+
+export function writeTodoBody(id: string, body: string): string {
+  return write(join(ARTIFACTS_DIR, "todos", `${id}.md`), body);
+}

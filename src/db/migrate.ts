@@ -511,6 +511,14 @@ const migrations: Migration[] = [
     { table: "session_jira_tickets", column: "start_at", type: "TEXT" },
   ] },
   { version: 38, name: "agent_routed_model", sql: ``, addColumns: [{ table: "agents", column: "routed_model", type: "TEXT" }] },
+  { version: 39, name: "todos", sql: `
+    CREATE TABLE IF NOT EXISTS todos (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, body_ref TEXT NOT NULL,
+      position INTEGER NOT NULL, session_id TEXT, promoted_at TEXT,
+      completed_at TEXT, completed_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS todos_open_position ON todos (completed_at, position);
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

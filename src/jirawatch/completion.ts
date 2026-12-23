@@ -10,12 +10,8 @@ import { latestSharedContext, listAgents, listOtherSessionIdsForJiraTicket, list
 import { readArtifact, writeJiraCheckArtifact } from "../artifacts/store";
 import { addJiraComment, fetchJiraIssueDetail, transitionJiraIssueToDone } from "../projects/jira";
 
-export function sessionPrsSettled(prs: Pick<SessionPrRow, "state">[]): boolean {
-  return prs.length > 0 && prs.every(pr => pr.state === "merged" || pr.state === "closed") && prs.some(pr => pr.state === "merged");
-}
-export function completionMarker(prs: Pick<SessionPrRow, "state" | "merged_at">[]): string | null {
-  return prs.filter(pr => pr.state === "merged" && pr.merged_at).map(pr => pr.merged_at!).sort().at(-1) ?? null;
-}
+import { sessionPrsSettled, completionMarker } from "../session/pr-completion";
+export { sessionPrsSettled, completionMarker } from "../session/pr-completion";
 export function completionDue(ticket: SessionJiraTicketRow, prs: SessionPrRow[], options: { force?: boolean; recheck?: boolean } = {}): boolean {
   return ticket.status_category !== "done" && (options.force || (sessionPrsSettled(prs) && (options.recheck || !ticket.check_result || ticket.check_marker !== completionMarker(prs))));
 }

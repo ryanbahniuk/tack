@@ -1,3 +1,4 @@
+import { TodosPanel } from "./todos";
 import { bootPickGroups } from "../boot/pick";
 import { boardFocusMove, boardTileHeights, orderBoardPrs, type BoardFocus } from "./board";
 import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxItems, inboxDetail, waitingScreenshot, nextLayout, pruneInboxAnswered, type InboxAnswered, type Layout } from "./inbox";
@@ -51,7 +52,7 @@ import {
 } from "../db";
 import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking, workingAgentCount } from "./liveness";
 import { refreshAllStaleSessions, staleSessionIds } from "../session/refresh";
-import { tmuxListSessions } from "../session/tmux";
+import { tmuxListSessions, tmuxSessionName } from "../session/tmux";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../session/restart";
 import { stopScreenshot } from "../session/screenshot";
 import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
@@ -654,7 +655,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   // float as they start needing input) and deletions never move the highlight onto
   // the wrong session under the human's cursor.
   const [cursorId, setCursorId] = useState<string | null>(null);
-  const [mode, setMode] = useState<"list" | "agents" | "amendments" | "tickets">("list");
+  const [mode, setMode] = useState<"list" | "agents" | "amendments" | "tickets" | "todos">("list");
   const [pickerId, setPickerId] = useState<string | null>(null);
   const [agentCursor, setAgentCursor] = useState(0);
   const [amendmentCursor, setAmendmentCursor] = useState(0);
@@ -1113,6 +1114,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   useInput((input, key) => {
     // Quit is the one gesture that works from everywhere.
     if (key.ctrl && input === "c" && !(layout === "inbox" && inboxTyping) && !(inboxSplit && prefixToInk(navKeys.prefix)?.input === "c")) return exit();
+    if (mode === "todos") return;
 
     if (sessionRefreshing) return;
     if (frontendPick) {
@@ -1605,6 +1607,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       setBoardFocus(next); return;
     }
     if (layout === "inbox" && key.tab) { if (inboxSplit) setInboxFocus(v => !v); return; }
+    if (input === "l") return setMode("todos");
     if ((layout === "inbox" && (inboxFocus || !inboxSplit) || effectiveLayout === "board" && boardFocus === "inbox") && input !== "s" && input !== "q") {
       const session = inboxSelected?.session;
       if (input === "j" || key.downArrow || input === "k" || key.upArrow) {
@@ -1841,6 +1844,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       />
     );
   }
+
+  if (mode === "todos") return <TodosPanel config={config} width={size.columns} height={size.rows} tmuxSessions={new Set(rows.filter(v => v.live).map(v => tmuxSessionName(v.session.id)))} onBack={() => setMode("list")} onOpen={id => { onLaunch({ kind: "resume", id }); exit(); }} />;
 
   if (mode === "tickets") {
     return (

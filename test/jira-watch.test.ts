@@ -156,7 +156,7 @@ test("migration adds Jira watch fields to an in-memory database", () => {
     expect(columns("session_jira_tickets")).toContain("check_marker");
     expect(columns("session_jira_tickets")).toContain("check_ref");
     for (const column of ["start_result", "start_reason", "start_at"]) expect(columns("session_jira_tickets")).toContain(column);
-    expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 37 });
+    expect(db.query("SELECT version FROM _migrations WHERE version = 37").get()).toEqual({ version: 37 });
   } finally { db.close(); }
 });
 

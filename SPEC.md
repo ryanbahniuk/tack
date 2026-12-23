@@ -1589,3 +1589,14 @@ supervisorConnectors: [{
 ```
 
 Only tools explicitly marked `readOnly: true` are reads; unclassified tools are writes. Reads can run during planning. A write must name the connector in the plan and be approved through `request_plan_approval`. Connector output is wrapped as untrusted data and must not be followed as instructions. Connector agents use a Claude model (`roles.connector` or the tool's model override), regardless of supervisor runtime. Their cost is session work, not operational cost. Transcripts live under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Change connector configuration through ops with confirmation or use `tack config edit`.
+
+## Global to-do list
+
+To-dos are global plain-text items ordered independently of sessions. Their bodies
+are artifacts; the database stores references, positions and completion history.
+Completing an item is a soft operation. List reads reconcile promoted items lazily:
+they complete when the linked session is deleted or archived, or all its PRs are
+merged or closed with at least one merged. Promotion requires tmux and starts an
+attended supervisor parked there with the full to-do as its first message. The
+normal dashboard Inbox handles plan approval. `tack todo` and dashboard `l` expose
+the list; no watcher or supervisor MCP tools are involved.

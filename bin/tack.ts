@@ -43,6 +43,10 @@ import {
 } from "../src/config/edit";
 import {
   approveSessionPlan,
+  createTodo,
+  listTodos,
+  moveTodo,
+  completeTodo,
   createSession,
   getSession,
   getAgent,
@@ -61,6 +65,8 @@ import {
   setSupervisorTurnStartedAt,
   markSessionFirstPrompt,
 } from "../src/db";
+import { resolveTodoRef, reconcileTodos, promoteTodo } from "../src/todo/todos";
+import { todoSessionStatus } from "../src/todo/status";
 import { endsWithQuestion, finalAssistantText } from "../src/cli/question";
 import { readArtifact } from "../src/artifacts/store";
 import { sessionAgentsRunning, sessionLive, sessionNeedsInput, sessionUnread } from "../src/cli/liveness";
@@ -2088,10 +2094,47 @@ const ops = defineCommand({
   async run({ args }) { const outcome = await launchOps(await loadConfig(), args.restart); console.log(outcome.detached ? "Ops detached. Reopen with tack ops." : "Ops exited. Reopen with tack ops."); },
 });
 
+const todoList = defineCommand({
+  meta: { name: "list", description: "List to-dos" },
+  args: { done: { type: "boolean", description: "Show completed to-dos" } },
+  run({ args }) {
+    const completed = reconcileTodos();
+    for (const t of completed) console.log(pc.dim(`Completed ${t.id}: ${t.completed_reason}`));
+    const todos = listTodos({ includeDone: args.done }).filter(t => args.done ? Boolean(t.completed_at) : !t.completed_at);
+    if (!todos.length) return console.log(pc.dim(args.done ? "No completed to-dos." : "No to-dos yet. Add one with tack todo add."));
+    for (const t of todos) {
+      let suffix = t.completed_at ? ` · ${t.completed_reason} · ${t.completed_at}` : "";
+      if (!t.completed_at && t.session_id) {
+        const status = todoSessionStatus({ session: getSession(t.session_id), agents: listAgents(t.session_id), prs: listSessionPrs(t.session_id) });
+        const color = status.color as "gray" | "yellow" | "cyan";
+        suffix = ` · ${t.session_id} ${pc[color](status.label)}`;
+      }
+      console.log(`${t.position}. ${pc.dim(t.id)} ${t.title}${suffix}`);
+    }
+  },
+});
+const todoAdd = defineCommand({ meta: { name: "add", description: "Add a to-do" }, args: { text: { type: "positional", required: false } }, run({ args }) {
+  const body = args.text === undefined ? captureViaEditor("<!-- Enter a to-do. Save an empty file to cancel. -->\n") : String(args.text);
+  if (!body?.trim()) return console.log("No to-do added.");
+  const todo = createTodo(body); console.log(`Added ${todo.id}: ${todo.title}`);
+} });
+const todoMove = defineCommand({ meta: { name: "move", description: "Reorder a to-do" }, args: { ref: { type: "positional", required: true }, position: { type: "positional", required: true } }, run({ args }) {
+  const todo = moveTodo(resolveTodoRef(String(args.ref)).id, Number(args.position)); console.log(`Moved ${todo.id} to ${todo.position}.`);
+} });
+const todoDone = defineCommand({ meta: { name: "done", description: "Complete a to-do" }, args: { ref: { type: "positional", required: true } }, run({ args }) {
+  const todo = completeTodo(resolveTodoRef(String(args.ref)).id, "manual"); console.log(`Completed ${todo.id}.`);
+} });
+const todoPromote = defineCommand({ meta: { name: "promote", description: "Start a supervisor for a to-do" }, args: { ref: { type: "positional", required: true } }, async run({ args }) {
+  const session = await promoteTodo(String(args.ref), await loadConfig());
+  console.log(`Started ${session.id}. Attach with tack session resume ${session.id}; approve the plan in the tack dashboard Inbox.`);
+} });
+const todo = defineCommand({ meta: { name: "todo", alias: "todos", description: "Manage the global to-do list" }, subCommands: { list: todoList, add: todoAdd, move: todoMove, done: todoDone, promote: todoPromote }, default: "list" });
+
 const main = defineCommand({
   meta: { name: "tack", description: "Runtime-neutral supervisor over Claude Code and Codex" },
   subCommands: {
     init,
+    todo,
     ops,
     runtimes,
     projects,
