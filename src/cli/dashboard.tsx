@@ -48,7 +48,7 @@ import {
   type SessionPrRow,
   type SessionRow,
 } from "../db";
-import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking } from "./liveness";
+import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking, workingAgentCount } from "./liveness";
 import { refreshAllStaleSessions, staleSessionIds } from "../session/refresh";
 import { tmuxListSessions } from "../session/tmux";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../session/restart";
@@ -95,6 +95,8 @@ interface View {
   live: boolean;
   active: boolean;
   working: boolean;
+  supervisorWorking: boolean;
+  agentsWorking: number;
   stale: boolean;
   needsInput: boolean;
   unread: boolean;
@@ -155,6 +157,8 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
       const agents = agentsBy.get(session.id) ?? [];
       const prs = prsBy.get(session.id) ?? [];
       const servers = sessionServersFromRows(config, session.id, bootsBy.get(session.id) ?? [], agents);
+      const supervisorWorking = sessionWorking(session, tmux) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running");
+      const agentsWorking = workingAgentCount(agents);
       return {
         session,
         agents,
@@ -170,7 +174,9 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
         costReported: (session.cost ?? 0) > 0 || agents.some((a) => a.cost_source != null) || (connectorRuns.get(session.id) ?? []).some(r => r.cost_source != null),
         live: sessionLive(session, tmux),
         active: sessionActive(session, agents, tmux) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
-        working: sessionWorking(session, tmux) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
+        working: supervisorWorking || agentsWorking > 0,
+        supervisorWorking,
+        agentsWorking,
         stale: stale.has(session.id),
         needsInput: sessionNeedsInput(session),
         unread: sessionUnread(session, agents),
@@ -229,7 +235,7 @@ function signature(views: View[]): string {
   return views
     .map(
       (v) =>
-        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.working ? 1 : 0}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
+        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.supervisorWorking ? 1 : 0}:${v.agentsWorking}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
           .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}/${a.runtime ?? ""}/${a.model ?? ""}/${a.routed_model ?? ""}`)
           .join(",") +
@@ -442,7 +448,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
         <Text dimColor> {v.session.status === "on_hold" ? "on hold" : v.session.status}</Text>
         {v.costReported ? <Text color="green"> {usd(v.cost)}</Text> : null}
         {v.needsInput ? <Text color="yellow"> ◆ needs input</Text> : v.unread ? <Text color="blue"> ✦ unread</Text> : null}
-        {v.working ? <Text color="cyan"> {SPINNER_FRAMES[frame]} working {turnElapsed(v.session.supervisor_turn_started_at!)}</Text> : null}
+        {v.working ? <Text color="cyan"> {SPINNER_FRAMES[frame]} {workingLabel(v)}</Text> : null}
         {status ? <Text color={renderStatus(status, frame).color}> {statusLabel(status, frame)}</Text> : null}
         {v.prs.some(prHasConflicts) ? <Text color="red"> ⚠ conflicts</Text> : null}
         {!selected ? <Text dimColor> {oneLine(v.session.title ?? "", Number.MAX_SAFE_INTEGER)}</Text> : null}
@@ -2317,6 +2323,12 @@ function TicketsPanel({ entries, total, filter, typing, cursor, status, frame, s
       </Box>
     </Box>
   );
+}
+
+function workingLabel(v: View): string {
+  const started = v.supervisorWorking ? v.session.supervisor_turn_started_at : null;
+  const agents = v.agentsWorking ? ` · ${v.agentsWorking} agent${v.agentsWorking === 1 ? "" : "s"}` : "";
+  return `working${started ? ` ${turnElapsed(started)}` : ""}${agents}`;
 }
 
 /** Compact duration of the supervisor's current turn, refreshed by spinner ticks. */
