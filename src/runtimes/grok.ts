@@ -78,6 +78,7 @@ export class GrokRuntime implements Runtime {
       prepareGrokWorkspace(opts);
       const stream = streamJson(buildGrokCmd(opts), {
         cwd: opts.cwd,
+        baseEnv: opts.baseEnv,
         env: { ...GROK_ENV, ...opts.env },
         logPath: opts.logPath,
         signal: opts.signal,

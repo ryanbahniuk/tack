@@ -4,7 +4,7 @@ import { LOGS_DIR } from "../paths";
 import { ProjectMetadataSchema, type ProjectMetadata, type TackConfig } from "../config/schema";
 import { modelForRole } from "../config/load";
 import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
-import { trackOperational } from "../ops/cost";
+import { runSummaryModel } from "../runtimes/summary";
 
 const PROMPT =
   "Investigate this repository (read its README, manifest files, and directory " +
@@ -68,9 +68,7 @@ export async function summarizeProject(
   mkdirSync(logDir, { recursive: true });
   const logPath = join(logDir, `${basename(projectPath)}.log`);
 
-  let out = "";
-  let summary = "";
-  for await (const ev of trackOperational(runtime.run({
+  const raw = await runSummaryModel(runtime, {
     routedPricing: (id) => routedPricing(id, config.models),
     // Run read-only inside the repo so the model reads the right files directly.
     prompt: PROMPT,
@@ -79,13 +77,6 @@ export async function summarizeProject(
     bin: resolved.bin,
     readOnly: true,
     logPath,
-  }), { kind: "project_summary", model })) {
-    if (ev.type === "text") out += ev.text;
-    else if (ev.type === "done") summary = ev.summary ?? "";
-    else if (ev.type === "error") throw new Error(ev.message);
-  }
-
-  const raw = out || summary;
-  if (!raw.trim()) throw new Error(`The summary model returned no output for ${projectPath}.`);
+  }, { kind: "project_summary", model });
   return parseSummary(raw);
 }

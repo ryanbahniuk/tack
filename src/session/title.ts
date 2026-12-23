@@ -13,7 +13,7 @@ import { isApprovePrompt } from "../supervisor/approve-prompt";
 import { supervisorPromptPath, writeSupervisorPrompt } from "../supervisor/prompt";
 import { RESTART_MESSAGE } from "./refresh-message";
 import { tidy } from "../projects/summarize";
-import { trackOperational } from "../ops/cost";
+import { runSummaryModel } from "../runtimes/summary";
 
 /** How much source text the titler sends the model — a title needs the gist, not
  * the whole contract, and capping it keeps this cheap summary-model call cheap. */
@@ -96,9 +96,7 @@ export async function generateSessionTitle(config: TackConfig, sessionId: string
   const cwd = join(LOGS_DIR, sessionId);
   mkdirSync(cwd, { recursive: true });
 
-  let out = "";
-  let summary = "";
-  for await (const ev of trackOperational(runtime.run({
+  const output = await runSummaryModel(runtime, {
     routedPricing: (id) => routedPricing(id, config.models),
     prompt: `${PROMPT_HEAD}<<<TASK TEXT\n${source}\nTASK TEXT>>>`,
     cwd,
@@ -107,16 +105,9 @@ export async function generateSessionTitle(config: TackConfig, sessionId: string
     readOnly: true,
     disallowShell: true,
     logPath: join(cwd, "title.log"),
-  }), { kind: "title", sessionId, model })) {
-    if (ev.type === "text") out += ev.text;
-    else if (ev.type === "done") {
-      if (!ev.ok) throw new Error(`Titling session ${sessionId} failed: ${out || ev.summary || "no output"}`);
-      summary = ev.summary ?? "";
-    }
-    else if (ev.type === "error") throw new Error(ev.message);
-  }
+  }, { kind: "title", sessionId, model });
 
-  const title = cleanTitle(out || summary);
+  const title = cleanTitle(output);
   if (!title) throw new Error(`The summary model returned no title for session ${sessionId}.`);
   setSessionTitle(sessionId, title);
   return title;

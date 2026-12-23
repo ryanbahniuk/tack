@@ -3,7 +3,9 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { agentArtifactPath } from "../artifacts/store";
 import { latestSharedContext, listAgents, listSessionPrs, type SessionRow } from "../db";
-import { LOGS_DIR, TACK_HOME } from "../paths";
+import { LOGS_DIR, TACK_HOME, opsDir } from "../paths";
+import { loadConfig, resolveModel } from "../config/load";
+import { readFileSync } from "node:fs";
 import { tmuxCapturePane } from "./tmux";
 
 /** Bound disk reads too: a live transcript or log can be many megabytes. A partial
@@ -38,8 +40,47 @@ export function reportExcerpt(text: string, chars: number, tail = false, lines =
 /** Same location convention as ClaudeRuntime.recoverUsage; no native session DB. */
 export function claudeReportTranscriptPath(session: SessionRow, home = homedir(), tackHome = TACK_HOME): string | undefined {
   if (session.runtime !== "claude" || !session.resume_ref) return undefined;
-  const slug = join(tackHome, "supervisor", session.id).replace(/[/.]/g, "-");
-  return join(home, ".claude", "projects", slug, `${session.resume_ref}.jsonl`);
+  return claudeTranscriptPath(join(tackHome, "supervisor", session.id), session.resume_ref, home);
+}
+
+export function claudeTranscriptPath(cwd: string, resumeRef: string, home = homedir()): string {
+  return join(home, ".claude", "projects", cwd.replace(/[/.]/g, "-"), `${resumeRef}.jsonl`);
+}
+
+export function resolveTackBugSource(args: { "tack-bug-from"?: string; "tack-bug-from-ops"?: boolean; "tack-bug-from-env"?: boolean }, env: Record<string, string | undefined>): { kind: "session"; id: string } | { kind: "ops" } | undefined {
+  if (args["tack-bug-from"] !== undefined && args["tack-bug-from-ops"]) throw new Error("Cannot combine --tack-bug-from and --tack-bug-from-ops");
+  if (args["tack-bug-from"] !== undefined) return { kind: "session", id: args["tack-bug-from"] };
+  if (args["tack-bug-from-ops"]) return { kind: "ops" };
+  if (args["tack-bug-from-env"]) {
+    if (env.TACK_ATTACHED_SESSION) return { kind: "session", id: env.TACK_ATTACHED_SESSION };
+    if (env.TACK_ATTACHED_OPS === "1") return { kind: "ops" };
+    throw new Error("Neither TACK_ATTACHED_SESSION nor TACK_ATTACHED_OPS is set");
+  }
+  return undefined;
+}
+
+export function extractRecentExchanges(jsonl: string, turns = 5): string {
+  const exchanges: string[][] = [];
+  for (const line of jsonl.split("\n")) {
+    try {
+      const event = JSON.parse(line);
+      if ((event.type !== "user" && event.type !== "assistant") || event.isMeta) continue;
+      const content = event.message?.content;
+      const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
+      if (!Array.isArray(blocks)) continue;
+      const human = event.type === "user" && !blocks.some((b: any) => b?.type === "tool_result") && blocks.some((b: any) => b?.type === "text" && typeof b.text === "string");
+      if (human) exchanges.push([]);
+      const exchange = exchanges.at(-1);
+      if (!exchange) continue;
+      const texts = blocks.filter((b: any) => b?.type === "text" && typeof b.text === "string").map((b: any) => b.text).join("\n");
+      if (texts) exchange.push(`${event.type}: ${reportExcerpt(texts, 3000, false, 100)}`);
+      for (const block of blocks) {
+        if (block?.type === "tool_use") exchange.push(`Tool call ${block.name}: ${reportExcerpt(JSON.stringify(block.input) ?? "", 300)}`);
+        if (block?.type === "tool_result") exchange.push(`Tool result${block.is_error ? " (error)" : ""}: ${reportExcerpt(typeof block.content === "string" ? block.content : JSON.stringify(block.content) ?? "", 500)}`);
+      }
+    } catch { continue; }
+  }
+  return reportExcerpt((turns > 0 ? exchanges.slice(-turns) : []).map(exchange => exchange.join("\n")).join("\n\n"), 16000, true);
 }
 
 /** Extract conversation only; omit usage, thinking and other runtime bookkeeping. */
@@ -118,4 +159,36 @@ export function writeTackBugReport(newSessionId: string, source: SessionRow): st
 /** Keep the seed small: it travels in tmux new-session argv. */
 export function tackBugSeed(sourceId: string, description: string, hasTack: boolean): string {
   return `Diagnose and fix a bug in Tack itself (project tack). Source session: ${sourceId}.\nUser description:\n${description.trim() ? reportExcerpt(description, 2000, false, 20).split("\n").map(line => `> ${line}`).join("\n") : "> (skipped; infer the bug from the evidence)"}\nRead ./tack-bug-report.md first, then sync the tack project and proceed with the normal supervisor workflow.${hasTack ? "" : "\nWarning: no configured project is named tack; resolve that missing configuration before syncing."}`;
+}
+
+export type OpsReportState = { model: string; resumeRef?: string; costRef?: string; codeVersion?: string; configVersion?: string };
+export function readOpsReportState(): OpsReportState | undefined {
+  return JSON.parse(readFileSync(join(opsDir(), "state.json"), "utf8"));
+}
+const opsSources = {
+  read: readReportFile,
+  state: readOpsReportState,
+  capture: tmuxCapturePane,
+  runtime: async (model: string) => resolveModel(await loadConfig(), model).runtime as string,
+};
+export async function buildOpsBugReport(sources: Partial<typeof opsSources> = {}): Promise<string> {
+  const src = { ...opsSources, ...sources };
+  const state = safely(() => src.state(), undefined);
+  let runtime = "";
+  try { if (state?.model) runtime = await src.runtime(state.model); } catch { /* best-effort */ }
+  const path = runtime === "claude" && state?.resumeRef ? claudeTranscriptPath(opsDir(), state.resumeRef) : undefined;
+  const read = (path: string, tail = false) => safely(() => src.read(path, tail), "");
+  const transcript = path ? extractRecentExchanges(read(path, true)) : "";
+  const pane = transcript ? "" : safely(() => src.capture("ops"), "");
+  const metadata = `Model: ${state?.model ?? ""}\nRuntime: ${runtime}\nResume ref: ${state?.resumeRef ?? ""}\nCost ref: ${state?.costRef ?? ""}\nCode version: ${state?.codeVersion ?? ""}\nConfig version: ${state?.configVersion ?? ""}\nFull transcript: ${path ?? "unavailable"}`;
+  return `# Tack ops bug report\n\n## Source: Tack ops agent\n\n${reportExcerpt(metadata, 4000)}\n\n## ${transcript ? "Recent ops conversation (last 5 exchanges)" : "Ops pane (tail)"}\n\n${reportExcerpt(transcript || pane, 16000, true)}\n\n## Ops log (tail)\n\n${reportExcerpt(read(join(LOGS_DIR, "ops", "ops.log"), true), 4000, true)}\n`;
+}
+export async function writeOpsBugReport(newSessionId: string): Promise<string> {
+  const path = join(TACK_HOME, "supervisor", newSessionId, "tack-bug-report.md");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, await buildOpsBugReport(), "utf8");
+  return path;
+}
+export function tackOpsBugSeed(description: string, hasTack: boolean): string {
+  return `Improve Tack itself (project tack) based on a recent conversation with the Tack ops agent: fix the bug or close the gap it exposed.\nUser description:\n${description.trim() ? reportExcerpt(description, 2000, false, 20).split("\n").map(line => `> ${line}`).join("\n") : "> (skipped; infer the problem from the ops conversation)"}\nRead ./tack-bug-report.md first, then sync the tack project and proceed with the normal supervisor workflow.${hasTack ? "" : "\nWarning: no configured project is named tack; resolve that missing configuration before syncing."}`;
 }

@@ -280,7 +280,7 @@ With tmux installed, interactive supervisors run inside a Tack tmux server:
 | --- | --- |
 | `prefix d` | Detach and leave the supervisor running. Reattach with `tack session resume <session>`. |
 | `prefix N` | Park this supervisor and open a new Tack session. |
-| `prefix B` | Park it and open a new session that reports a **Tack bug**, with a bounded digest of this session. |
+| `prefix B` | Park it and open a new session that reports a **Tack bug**, with a bounded digest of this session or the last few ops Q&A exchanges. |
 | `prefix R` | Park it and run `tack session resume` for this session: refresh stale Tack processes, then reattach. |
 
 Workspace shells also run on this server by default, with a persistent return hint. Detach to park a shell and press `T` in the dashboard to reattach. Set `dashboard.shellInTmux: false` to use a direct shell instead.
@@ -288,7 +288,7 @@ Workspace shells also run on this server by default, with a persistent return hi
 When you're nested inside your own tmux, press the prefix twice. The status bar
 shows the right keys. From any terminal, `tack session create --tack-bug-from
 <session> -m "what went wrong"` does the same as `prefix B`. Bug reports are always
-interactive, even with `-b`.
+interactive, even with `-b`. In `tack ops`, `prefix B` carries the recent ops conversation; from any terminal, use `tack session create --tack-bug-from-ops -m "what went wrong"`.
 
 ### Editing worktrees and workspaces
 
@@ -723,13 +723,12 @@ so. A gateway supervisor has no Artifact tool, so it can't publish pages in-sess
 (use `tack session readme`). Connectors, artifact publishing and screenshot
 sessions still use a Claude model without a gateway. Grok cannot use this gateway.
 
-When Tack launches through a gateway, it records the pre-launch `ANTHROPIC_*`,
-`CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK`,
-`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` and `ENABLE_TOOL_SEARCH` values (or
-their absence) in `TACK_PRE_GATEWAY_ENV`. Every `tack` process started inside that
-session (hooks, MCP servers, runners) restores them, so direct models such as the
-titler use your own Claude auth rather than the gateway's. Without the marker,
-nothing is changed, so your own `ANTHROPIC_*` settings are kept.
+Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
+Tack-launched interactive session and gateway headless run. Summary-role runs start
+as fresh agents from that environment, with current `TACK_*` settings, so they use
+your own authentication rather than the parent session's gateway environment. Tack
+processes inside a session also restore the gateway-affected variables. Without a
+snapshot, your own `ANTHROPIC_*` settings are kept.
 
 The default launchers are `ori claude` and `ori codex`. Each runtime independently
 defaults `bin` to `"ori"` and `args` to `[runtime]`. Override either launcher with a

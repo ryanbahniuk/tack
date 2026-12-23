@@ -5,7 +5,7 @@ import type { TackConfig } from "../config/schema";
 import { modelForRole, resolveModel } from "../config/load";
 import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import { LOGS_DIR } from "../paths";
-import { trackOperational } from "../ops/cost";
+import { runSummaryModel } from "../runtimes/summary";
 import { latestSharedContext, listAgents, listOtherSessionIdsForJiraTicket, listOtherSessionPrsForJiraTicket, listSessionPrs, setJiraCheckResult, upsertSessionJiraTicket, type SessionPrRow, type SessionJiraTicketRow } from "../db";
 import { readArtifact, writeJiraCheckArtifact } from "../artifacts/store";
 import { addJiraComment, fetchJiraIssueDetail, transitionJiraIssueToDone } from "../projects/jira";
@@ -35,15 +35,10 @@ async function runModel(config: TackConfig, sessionId: string, prompt: string, s
   const runtime = selectRuntime(model.runtime), resolved = resolveModelRuntime(config, model);
   const cwd = join(LOGS_DIR, sessionId);
   mkdirSync(cwd, { recursive: true });
-  let out = "", summary = "";
-  for await (const ev of trackOperational(runtime.run({
+  return runSummaryModel(runtime, {
     routedPricing: (id) => routedPricing(id, config.models),
-    prompt, cwd, model, bin: resolved.bin, readOnly: true, disallowShell: true, signal, logPath: join(cwd, "jira-check.log") }), { kind: "jira_check", sessionId, model })) {
-    if (ev.type === "text") out += ev.text;
-    else if (ev.type === "done") summary = ev.summary ?? "";
-    else if (ev.type === "error") throw new Error(ev.message);
-  }
-  return out || summary;
+    prompt, cwd, model, bin: resolved.bin, readOnly: true, disallowShell: true, signal, logPath: join(cwd, "jira-check.log"),
+  }, { kind: "jira_check", sessionId, model });
 }
 
 const prLine = (p: SessionPrRow) => `${p.title ?? ""} | ${p.state} | ${p.merged_at ?? ""} | ${p.url}`;

@@ -515,7 +515,7 @@ stdout/stderr to the log, and yields parsed JSON lines.
    bug-fix session (`session create --tack-bug-from-env`). Both attach paths set
    `TACK_ATTACHED_SESSION`: detach-client's `-E` does not expand tmux formats and
    executes in the attach client's environment, so the server-wide binding can
-   identify its source. `--tack-bug-from <id>` also works outside tmux; `-m` skips
+   identify its source. The ops attach client sets `TACK_ATTACHED_OPS=1`, so `prefix B` also opens a bug report from ops with its last few Q&A exchanges (or pane tail). `--tack-bug-from-ops` and `--tack-bug-from <id>` also work outside tmux; `-m` skips
    the optional inline readline question. Bug reports stay interactive even with
    `-b`. A bounded digest (metadata, original prompt, contract, agents, PRs,
    conversation/pane tail and supervisor log) is written to the new supervisor's
@@ -636,7 +636,8 @@ user accepts (writes included) should be listed; agents do not receive them.
 
 **Auth is inherited, not passed.** Tack spawns the runtime with the full parent
 environment (`{ ...process.env, ...env }`), and the runtime spawns each MCP server
-inheriting that in turn — so a mounted server sees the same `$HOME`/`$PATH` as the
+inheriting that in turn (codex passes only a small default env, so Tack lists every
+variable NAME, never a value, in `mcp_servers.<name>.env_vars`) — so a mounted server sees the same `$HOME`/`$PATH` as the
 user's own shell, and Tack never handles a token. Servers that cache their own
 credentials in a user-global file therefore authenticate identically no matter who
 launches them. This is how the Atlassian example works: the `chime-atlassian-mcp`
@@ -710,13 +711,12 @@ so. A gateway supervisor has no Artifact tool, so it can't publish pages in-sess
 (use `tack session readme`). Connectors, artifact publishing and screenshot
 sessions still use a Claude model without a gateway. Grok cannot use this gateway.
 
-When Tack launches through a gateway, it records the pre-launch `ANTHROPIC_*`,
-`CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK`,
-`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` and `ENABLE_TOOL_SEARCH` values (or
-their absence) in `TACK_PRE_GATEWAY_ENV`. Every `tack` process started inside that
-session (hooks, MCP servers, runners) restores them, so direct models such as the
-titler use your own Claude auth rather than the gateway's. Without the marker,
-nothing is changed, so your own `ANTHROPIC_*` settings are kept.
+Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
+Tack-launched interactive session and gateway headless run. Summary-role runs start
+as fresh agents from that environment, with current `TACK_*` settings, so they use
+your own authentication rather than the parent session's gateway environment. Tack
+processes inside a session also restore the gateway-affected variables. Without a
+snapshot, your own `ANTHROPIC_*` settings are kept.
 
 The default launchers are `ori claude` and `ori codex`. Each runtime independently
 defaults `bin` to `"ori"` and `args` to `[runtime]`. Override either launcher with a

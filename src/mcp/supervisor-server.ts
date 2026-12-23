@@ -136,6 +136,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The MCP name this server is mounted under (see supervise.ts). */
 export const SUPERVISOR_MCP_NAME = "tack-supervisor";
+const WAIT_DEFAULT_TIMEOUT_SEC = 1800;
+export const SUPERVISOR_TOOL_TIMEOUT_SEC = WAIT_DEFAULT_TIMEOUT_SEC + 60;
 
 /**
  * Supervisor tools that must prompt the human on every call rather than riding the
@@ -1355,12 +1357,12 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "again to keep waiting. Agents continue under the current contract meanwhile.",
       inputSchema: {
         agentIds: z.array(z.string()).optional().describe("Specific agents to await; omit for all"),
-        timeoutSeconds: z.number().optional().describe("Max wait (default 1800)"),
+        timeoutSeconds: z.number().optional().describe(`Max wait (default ${WAIT_DEFAULT_TIMEOUT_SEC})`),
       },
       annotations: { readOnlyHint: true },
     },
     async ({ agentIds, timeoutSeconds }) => {
-      const deadline = Date.now() + (timeoutSeconds ?? 1800) * 1000;
+      const deadline = Date.now() + (timeoutSeconds ?? WAIT_DEFAULT_TIMEOUT_SEC) * 1000;
       while (Date.now() < deadline) {
         // Surface amendments first so a proposal is never missed: an agent that
         // proposes one keeps working under the current contract, so without this the
