@@ -28,6 +28,10 @@ export function agentLive(a: AgentRow): boolean {
   return a.status === "running" && isAlive(a.pid);
 }
 
+export function workingAgentCount(agents: AgentRow[]): number {
+  return agents.filter((a) => a.kind !== "manual" && a.kind !== "screenshot" && agentLive(a)).length;
+}
+
 /** A session has running agents when a non-manual agent is live. */
 export function sessionAgentsRunning(agents: AgentRow[]): boolean {
   return agents.some((a) => a.kind !== "manual" && agentLive(a));
