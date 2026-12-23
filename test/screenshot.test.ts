@@ -793,6 +793,45 @@ describe("coordination server", () => {
     expect(results[0]!.error).not.toContain("ask the human");
     expect(results.find((r) => r.project === "api")).toMatchObject({ status: "failed", error: "Unknown project api." });
   });
+  test("boot_app replaces a running server with the screenshot checkout", async () => {
+    const { session, agent } = fixture();
+    const worker = createAgent({ sessionId: session.id, projectName: "web" });
+    const workerPath = scratch(); const shotPath = scratch();
+    setAgentWorktree(worker.id, workerPath, "worker"); setAgentWorktree(agent.id, shotPath, "screenshot");
+    const cfg = { ...config(), projects: [{ name: "web", path: workerPath, boot: { up: ["true"] } }] } as unknown as TackConfig;
+    try {
+      expect(bootModule.bootSession(cfg, session.id, { projects: ["web"], agents: { web: worker.id } })[0]?.status).toBe("booted");
+      const result = await screenshotBoot.bootForAgent(cfg, session.id, agent.id);
+      expect(result[0]).toMatchObject({ project: "web", status: "started" });
+      expect(result[0]?.note).toContain("Replaced this session's web server");
+      expect(bootModule.listSessionServers(cfg, session.id)[0]).toMatchObject({ agentId: agent.id, worktreePath: shotPath });
+    } finally { bootModule.unbootSession(cfg, session.id); }
+  });
+
+  test("boot_app retries a real ambiguous dependency while the screenshot app stays running", async () => {
+    const { session, agent } = fixture();
+    const ownPath = scratch(); const firstPath = scratch(); const secondPath = scratch();
+    setAgentWorktree(agent.id, ownPath, "screenshot");
+    const first = createAgent({ sessionId: session.id, projectName: "api" });
+    const second = createAgent({ sessionId: session.id, projectName: "api" });
+    setAgentWorktree(first.id, firstPath, "first"); setAgentWorktree(second.id, secondPath, "second");
+    const cfg = { ...config(), projects: [
+      { name: "web", path: ownPath, boot: { up: ["true"], dependsOn: ["api"] } },
+      { name: "api", path: firstPath, boot: { up: ["true"] } },
+    ] } as unknown as TackConfig;
+    try {
+      const initial = await screenshotBoot.bootForAgent(cfg, session.id, agent.id);
+      expect(initial.find(r => r.project === "api")).toMatchObject({ status: "failed", choices: [{ agentId: first.id }, { agentId: second.id }] });
+      const original = bootModule.listSessionServers(cfg, session.id).find(s => s.project === "web");
+      expect(original).toMatchObject({ state: "running", agentId: agent.id });
+      const retry = await screenshotBoot.bootForAgent(cfg, session.id, agent.id, [], {}, { api: second.id });
+      expect(retry.find(r => r.project === "api")?.status).toBe("started");
+      const servers = bootModule.listSessionServers(cfg, session.id);
+      expect(servers.find(s => s.project === "api")).toMatchObject({ agentId: second.id, worktreePath: secondPath });
+      expect(servers.find(s => s.project === "web")?.startedAt).toBe(original?.startedAt);
+    } finally { bootModule.unbootSession(cfg, session.id); }
+  });
+
   test("displaced servers are recorded, noted, restored once and pinned to their original agent", async () => {
     const { bootForAgent, restoreDisplaced } = await import("../src/screenshot/boot");
     const shot = fixture();
@@ -891,6 +930,27 @@ describe("coordination server", () => {
       expect(results.find((r) => r.project === "api")!.url).toBe("http://localhost/api");
     });
 
+    test("boot_app returns choices and retries the selected dependency while its app is running", async () => {
+      const { bootForAgent } = await import("../src/screenshot/boot");
+      const { session, agent } = fixture();
+      const choices = [{ agentId: "api-a", kind: null, branch: "feature-a", prNumber: 42 }, { agentId: "api-b", kind: "manual", branch: "feature-b", prNumber: null }];
+      const seen: any[] = [];
+      const boot = ((_c: TackConfig, s: string, opts: any) => {
+        seen.push(opts);
+        if (seen.length === 1) {
+          link(s, "web", { agentId: agent.id }); link(s, "db");
+          return [{ project: "api", status: "failed", dependencyOf: "web", error: "Several worktrees", choices }, { project: "web", status: "booted" }];
+        }
+        link(s, "api", { agentId: opts.agents.api });
+        return [{ project: "api", status: "booted" }];
+      }) as any;
+      const first = await bootForAgent(depConfig(), session.id, agent.id, [], { boot, probe: () => true });
+      expect(first.find(r => r.project === "api")).toMatchObject({ status: "failed", choices });
+      const retry = await bootForAgent(depConfig(), session.id, agent.id, [], { boot, probe: () => true }, { api: "api-b", web: "other" });
+      expect(seen[1]).toMatchObject({ projects: ["api"], agents: { api: "api-b", web: agent.id } });
+      expect(retry.find(r => r.project === "api")?.status).toBe("ready");
+    });
+
     test("boot_app waits on a dependency already running in the session instead of rebooting it", async () => {
       const { bootForAgent } = await import("../src/screenshot/boot");
       const { session, agent } = fixture();
@@ -908,7 +968,7 @@ describe("coordination server", () => {
       const boot = ((_c: TackConfig, _s: string, opts: any) => { seen.push(opts); return [{ project: "docs", status: "booted", defaultBranch: "main" }]; }) as any;
       const withDocs = { ...config(), projects: [...config().projects, { name: "docs", path: "/repo/docs", description: "", boot: { run: "serve" } }] } as unknown as TackConfig;
       const shot = await bootForAgent(withDocs, session.id, agent.id, ["docs"], { boot, probe: () => true });
-      expect(seen.at(-1)).toEqual({ projects: ["web", "docs"], agents: { web: agent.id }, steal: true, checkouts: ["docs"] });
+      expect(seen.at(-1)).toEqual({ projects: ["web", "docs"], agents: { web: agent.id }, steal: true });
       expect(shot.find((r) => r.project === "docs")!.note).toContain("default branch (main)");
     });
 
@@ -948,7 +1008,7 @@ describe("coordination server", () => {
       expect(result.find((r) => r.project === "api")!.note).toContain(original.session.id);
       const calls: any[] = [];
       restoreDisplaced(depConfig(), shot.session.id, shot.agent.id, ((_c: TackConfig, session: string, opts: any) => { calls.push({ session, opts }); return []; }) as any);
-      expect(calls).toEqual([{ session: original.session.id, opts: { projects: ["api"] } }]);
+      expect(calls).toEqual([{ session: original.session.id, opts: { projects: ["api"], restoreCheckouts: ["api"] } }]);
     });
 
     test("restoration skips a project already running in its original session", async () => {

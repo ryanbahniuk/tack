@@ -1,3 +1,4 @@
+import { bootPickGroups } from "../boot/pick";
 import { boardFocusMove, boardTileHeights, orderBoardPrs, type BoardFocus } from "./board";
 import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxItems, inboxDetail, waitingScreenshot, nextLayout, pruneInboxAnswered, type InboxAnswered, type Layout } from "./inbox";
 import { answerSession, type SessionAnswer } from "../session/answer";
@@ -356,7 +357,7 @@ type Confirm =
   | { action: "readme"; id: string; label: string; local: boolean; publisher?: PublisherKind }
   | { action: "unboot"; id: string; projects: string[] }
   | { action: "document"; sessionId: string; docId: string; label: string }
-  | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[]; checkouts: string[]; operation: "boot" | "restart" };
+  | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[]; operation: "boot" | "restart" };
 
 
 /** Render the same wrapped rows we count, including wide characters in confirm prompts.
@@ -683,7 +684,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   /** The `T` shell picker (also `v` → `n`); null when closed. */
   const [shellPick, setShellPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
   const [frontendPick, setFrontendPick] = useState<{ sessionId: string; apps: { project: string; url: string }[]; cursor: number } | null>(null);
-  const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number; projects?: string[] } | null>(null);
+  const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number; projects?: string[]; action: "boot" | "restart" } | null>(null);
   const [bootBusy, setBootBusy] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [sessionRefreshing, setSessionRefreshing] = useState(false);
@@ -855,7 +856,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     };
   }, [config]);
 
-  const runBootWorker = (session: string, action: "boot" | "unboot" | "restart", agents: Record<string, string> = {}, projects?: string[], steal = false, checkouts: string[] = []) => {
+  const runBootWorker = (session: string, action: "boot" | "unboot" | "restart", agents: Record<string, string> = {}, projects?: string[], steal = false) => {
     if (!config) return;
     if (bootBusy) return setRowStatus(session, "info", "boot operation already running");
     setBootBusy(true);
@@ -869,10 +870,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       const locked = results.filter(r => r.status === "locked");
       const failed = results.some(r => r.error || r.status === "locked" || r.status === "failed");
       setRowStatus(session, results.length ? (failed ? "error" : "ok") : "info", results.map(r => `${r.project}: ${r.status}${r.error ? `: ${r.error}` : ""}`).join(" · ") || "no configured worktrees");
-      if (locked.length) setConfirm({ action: "steal", id: session, projects: locked.map(r => r.project), holders: locked.map(r => r.holder ?? "unknown"), agents, checkouts: locked.filter(r => r.dependencyOf).map(r => r.project), operation: action === "restart" ? "restart" : "boot" });
+      if (locked.length) setConfirm({ action: "steal", id: session, projects: locked.map(r => r.project), holders: locked.map(r => r.holder ?? "unknown"), agents, operation: action === "restart" ? "restart" : "boot" });
     };
     worker.onerror = event => { worker.terminate(); setBootBusy(false); setRowStatus(session, "error", `${action} failed: ${event.message}`); };
-    worker.postMessage({ config, session, action, agents, projects, steal, checkouts });
+    worker.postMessage({ config, session, action, agents, projects, steal });
   };
 
   const refreshServerHealth = (session: string) => {
@@ -1130,7 +1131,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (key.return) {
         const choices = { ...bootPick.choices, [group.project]: group.agents[bootPick.cursor]!.id };
         if (bootPick.groups.length > 1) setBootPick({ ...bootPick, groups: bootPick.groups.slice(1), choices, cursor: 0 });
-        else { setBootPick(null); runBootWorker(bootPick.session, "boot", choices, bootPick.projects); }
+        else { setBootPick(null); runBootWorker(bootPick.session, bootPick.action, choices, bootPick.projects); }
       }
       return;
     }
@@ -1174,7 +1175,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         } else if (confirm.action === "unboot" || confirm.action === "steal") {
           const pending = confirm; setConfirm(null);
           if (pending.action === "unboot") runBootWorker(pending.id, "unboot", {}, pending.projects);
-          else runBootWorker(pending.id, pending.operation, pending.agents, pending.projects, true, pending.checkouts);
+          else runBootWorker(pending.id, pending.operation, pending.agents, pending.projects, true);
           return;
         } else if (confirm.action === "discard") {
           const { sessionId, agentId, label, risk } = confirm;
@@ -1364,12 +1365,18 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         if (bootBusy) return setRowStatus(id, "info", "boot operation already running");
         const projects = input === "b" ? [server!.project] : servers.filter(s => s.state === "stopped" || s.state === "failed" || s.state === "down").map(s => s.project);
         if (!projects.length) return setRowStatus(id, "info", "all servers already running · R to restart");
-        const groups = config.projects.filter(p => projects.includes(p.name)).map(p => ({ project: p.name, agents: view.agents.filter(a => a.project_name === p.name && a.kind !== "pr_fix" && a.kind !== "screenshot" && a.worktree_path && existsSync(a.worktree_path)) })).filter(g => g.agents.length > 1);
-        if (groups.length) setBootPick({ session: id, groups, choices: {}, cursor: 0, projects });
+        const groups = bootPickGroups(config, projects, view.agents, servers.filter(s => s.state === "running").map(s => s.project), existsSync);
+        if (groups.length) setBootPick({ session: id, groups, choices: {}, cursor: 0, projects, action: "boot" });
         else if (projects.length) runBootWorker(id, "boot", {}, projects);
         return;
       }
-      if (input === "r" || input === "R") { if (input === "r" && !server) return; return runBootWorker(id, "restart", {}, input === "r" ? [server!.project] : undefined); }
+      if (input === "r" || input === "R") {
+        if (!config || (input === "r" && !server)) return;
+        const projects = input === "r" ? [server!.project] : servers.filter(s => s.state !== "stopped").map(s => s.project);
+        const groups = bootPickGroups(config, projects, view.agents, servers.filter(s => s.state === "running" && !projects.includes(s.project)).map(s => s.project), existsSync, projects);
+        if (groups.length) return setBootPick({ session: id, groups, choices: {}, cursor: 0, projects, action: "restart" });
+        return runBootWorker(id, "restart", {}, projects);
+      }
       if (input === "x" || input === "X") { if (input === "x" && !server) return; if (bootBusy) return setRowStatus(id, "info", "boot operation already running"); return setConfirm({ action: "unboot", id, projects: input === "x" ? [server!.project] : [] }); }
       if (!server) return;
       if (input === "o" || key.return) { if (server.state !== "running" || !server.url) return setRowStatus(id, "info", "server is not running or has no URL"); openUrl(server.url); return setRowStatus(id, "ok", `opened ${server.project} · ${server.url}`); }
@@ -1723,7 +1730,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   if (frontendPick) return <Picker hint="j/k move · enter open · a open all · esc/q cancel"><Text bold>Open app · {frontendPick.sessionId}</Text>{frontendPick.apps.map((app, i) => <Text key={app.project} color={i === frontendPick.cursor ? "cyan" : undefined}>{i === frontendPick.cursor ? "❯ " : "  "}{app.project} · {app.url}</Text>)}</Picker>;
 
-  if (bootPick) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {a.worktree_path}</Text>)}</Picker>;
+  if (bootPick) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => { const prs = rows.find(r => r.session.id === bootPick.session)?.prs ?? []; const number = (prs.find(p => p.id === a.session_pr_id) ?? prs.find(p => p.agent_id === a.id))?.number; return <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {a.kind ?? "worker"} · {a.branch ?? "unknown branch"}{number != null ? ` · #${number}` : ""} · {a.worktree_path}</Text>; })}</Picker>;
 
   if (personaPick) return <Picker hint="j/k move · enter review · esc/q cancel"><Text bold>Review {personaPick.sessionId}{personaPick.prId ? ` · #${rows.find(r => r.session.id === personaPick.sessionId)?.prs.find(p => p.id === personaPick.prId)?.number ?? "?"}` : ""} · choose a persona</Text>{personaPick.options.map((p, i) => <Text key={p} color={i === personaPick.cursor ? "cyan" : undefined}>{i === personaPick.cursor ? "❯ " : "  "}{p}</Text>)}</Picker>;
 

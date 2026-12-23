@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import type { Project, TackConfig } from "../config/schema";
-import { claimBootLink, finalizeBootLink, deleteOwnedBootLink, getBootLink, listAgents, listBootLinks, type AgentRow, type BootLink } from "../db";
+import { claimBootLink, finalizeBootLink, deleteOwnedBootLink, getBootLink, listAgents, listBootLinks, listSessionPrs, type AgentRow, type BootLink } from "../db";
 import { dependencyCheckoutPath, ensureDependencyCheckout } from "../worktree/worktree";
 import { bootDependencies } from "./dependencies";
 import { readArtifact, writeBootPlan } from "../artifacts/store";
@@ -11,9 +11,10 @@ import { resolveBootTarget } from "./resolve";
 export type BootOutcome = {
   project: string; status: "booted" | "failed" | "skipped" | "locked"; error?: string; holder?: string;
   displaced?: { sessionId: string; agentId: string | null; worktreePath?: string | null };
-  dependencyOf?: string; defaultBranch?: string;
+  dependencyOf?: string; defaultBranch?: string; choices?: BootChoice[];
 };
-export type BootOptions = { projects?: string[]; agents?: Record<string, string>; steal?: boolean; checkouts?: string[]; onProgress?: (message: string) => void };
+export type BootChoice = { agentId: string; kind: AgentRow["kind"]; branch: string | null; prNumber: number | null };
+export type BootOptions = { projects?: string[]; agents?: Record<string, string>; steal?: boolean; onProgress?: (message: string) => void; restoreCheckouts?: string[]; restart?: boolean };
 function workerPids(row: BootLink): Record<string, number> {
   try { return JSON.parse(row.worker_pids ?? "{}") as Record<string, number>; } catch { return {}; }
 }
@@ -30,20 +31,17 @@ function autoBootable(a: ReturnType<typeof listAgents>[number]): boolean {
   return a.kind !== "pr_fix" && a.kind !== "screenshot" && !!a.worktree_path && existsSync(a.worktree_path);
 }
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+class BootChoiceError extends Error { constructor(message: string, readonly candidates: AgentRow[]) { super(message); } }
 type Target = { path: string; agentId: string | null; branch: string; checkout: boolean };
 function bootTarget(config: TackConfig, sessionId: string, project: Project, agents: AgentRow[], opts: BootOptions, dependencyOf: string | undefined): Target {
   const pinned = opts.agents?.[project.name];
   const checkoutPath = dependencyCheckoutPath(sessionId, project.name);
   const existing = () => ({ ...ensureDependencyCheckout(project.path, sessionId, project.name, config), agentId: null, checkout: true });
-  if (!pinned && !dependencyOf && existsSync(checkoutPath) && listBootLinks(sessionId).some(r => r.project_name === project.name && r.agent_id === null && r.worktree_path === checkoutPath)) return existing();
+  if (!pinned && opts.restoreCheckouts?.includes(project.name) && existsSync(checkoutPath)) return existing();
   const target = resolveBootTarget(agents, project.name, pinned, existsSync);
   if (target.ok) return { path: target.path, agentId: target.agent.id, branch: target.agent.branch ?? "", checkout: false };
-  if (!pinned && (dependencyOf || opts.checkouts?.includes(project.name))) {
-    const checkout = { ...ensureDependencyCheckout(project.path, sessionId, project.name, config, phase => opts.onProgress?.(`${project.name}: ${phase}`)), agentId: null, checkout: true };
-    if (target.reason === "ambiguous") opts.onProgress?.(`${project.name}: several session worktrees; booting the ${checkout.branch} branch${dependencyOf ? ` as a dependency of ${dependencyOf}` : ""}`);
-    return checkout;
-  }
-  if (!pinned && target.reason === "none" && existsSync(checkoutPath)) return existing();
+  if (!pinned && target.reason === "none") return { ...ensureDependencyCheckout(project.path, sessionId, project.name, config, phase => opts.onProgress?.(`${project.name}: ${phase}`)), agentId: null, checkout: true };
+  if (target.reason === "ambiguous") throw new BootChoiceError(target.message, target.candidates ?? []);
   throw new Error(target.message);
 }
 export function bootSession(config: TackConfig, sessionId: string, opts: BootOptions = {}): BootOutcome[] {
@@ -135,7 +133,9 @@ function bootProject(config: TackConfig, sessionId: string, project: Project, ag
         return [{ project: project.name, status: "locked", holder, ...extra() }];
       }
     }
-    return [{ project: project.name, status: "failed", error: message(error), ...extra() }];
+    const prs = error instanceof BootChoiceError ? listSessionPrs(sessionId) : [];
+    const choices = error instanceof BootChoiceError ? error.candidates.map(a => ({ agentId: a.id, kind: a.kind, branch: a.branch, prNumber: prs.find(p => p.id === a.session_pr_id)?.number ?? prs.find(p => p.agent_id === a.id)?.number ?? null })) : undefined;
+    return [{ project: project.name, status: "failed", error: message(error), ...(choices ? { choices } : {}), ...extra() }];
   }
 }
 /** Tears down one boot link only while this session still owns that exact attempt. */
@@ -179,13 +179,13 @@ export function sessionServersFromRows(config: TackConfig | null, sessionId: str
 export function listSessionServers(config: TackConfig | null, sessionId: string, opts: { probe?: boolean } = {}): SessionServer[] {
   return sessionServersFromRows(config, sessionId, listBootLinks(sessionId), listAgents(sessionId), opts.probe);
 }
-export function restartServers(config: TackConfig, sessionId: string, opts: Omit<BootOptions, "agents"> = {}): BootOutcome[] {
+export function restartServers(config: TackConfig, sessionId: string, opts: BootOptions = {}): BootOutcome[] {
   const rows = listBootLinks(sessionId);
   const projects = opts.projects?.length ? opts.projects : [...new Set(rows.map(r => r.project_name))];
   if (!projects.length) return [];
-  const agents: Record<string, string> = {};
+  const agents: Record<string, string> = { ...opts.agents };
   for (const row of rows) if (row.agent_id && projects.includes(row.project_name)) agents[row.project_name] = row.agent_id;
-  return bootSession(config, sessionId, { ...opts, projects, agents });
+  return bootSession(config, sessionId, { ...opts, projects, agents, restoreCheckouts: rows.filter(r => r.agent_id === null && projects.includes(r.project_name)).map(r => r.project_name) });
 }
 export function bootStatus(_config: TackConfig | null, sessionId: string) {
   return listBootLinks(sessionId).map(row => {

@@ -28,7 +28,7 @@ async function mount(columns: number, rows: number, config: TackConfig | null = 
   for (let n = 1; n <= 2; n++) upsertSessionPr({ sessionId: sessions[0]!.id, url: `https://github.com/acme/app/pull/${n}`, number: n, title: `Change ${n} `.repeat(30), state: "open", projectName: "app" });
   upsertSessionJiraTicket({ sessionId: sessions[0]!.id, key: "MISSION-1", title: "Ticket title ".repeat(20), status: "To Do", statusCategory: "new" });
   const agent = createAgent({ sessionId: sessions[0]!.id, projectName: "app" });
-  for (let n = 0; n < 2; n++) getDb().prepare(`UPDATE agents SET worktree_path = ? WHERE id = ?`).run(process.cwd(), createAgent({ sessionId: sessions[0]!.id, projectName: "app" }).id);
+  for (let n = 0; n < 2; n++) getDb().prepare(`UPDATE agents SET worktree_path = ? WHERE id = ?`).run(n ? `${process.cwd()}/src` : process.cwd(), createAgent({ sessionId: sessions[0]!.id, projectName: "app" }).id);
   createAmendment({ sessionId: sessions[0]!.id, proposedBy: agent.id, proposalRef: "/nonexistent/proposal.md" });
   const prs = await import("../src/projects/prs");
   const jira = await import("../src/projects/jira");

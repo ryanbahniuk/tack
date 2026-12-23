@@ -183,6 +183,14 @@ Release-gated dependencies use `open_pr` with `awaitsRelease` after opening the 
 
 Session READMEs can be linked or unlinked with `tack session readme <id> --link <url>` / `--unlink` or supervisor tools `link_readme` / `unlink_readme`. Regeneration republishes into and overwrites the linked URL when the chosen destination owns it; `--no-publish` keeps the link. `readme.publisher` sets the default destination (`claude-artifact`, `confluence`, `google-doc`, `local`); `--to <kind>` or the dashboard `S` → `D` → `p` picker overrides it for one run, and a plain refresh keeps the destination that owns the current URL. Confluence and Google Docs publishing need the claude runtime plus the user's Atlassian MCP / Google Drive connector (`claude mcp list` shows server names): the publish run sets `inheritUserMcp` (drops `--strict-mcp-config`) but stays read-only and shell-less, allowing only `Read` and the listed connector tools. Every other run keeps strict MCP isolation. Tests inject runners; never make live publish calls. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
 
+## Boot worktree selection
+
+Every project, including dependencies and extra screenshot projects, uses its single eligible
+session worktree, asks for a choice when several distinct paths exist, or uses a default-branch
+checkout when none exist. PR-fix and screenshot worktrees are excluded unless explicitly pinned.
+Running dependencies are left alone; explicitly booted roots can be replaced. Restart and
+restore retain their original checkout.
+
 ## Screenshot sessions
 
 Browser tools are denied in every other Claude session Tack launches.
