@@ -28,6 +28,7 @@ export {
   type InstallPlan,
 } from "./install";
 export { runtimeAuth, type AuthStatus } from "./auth";
+export { syncRuntimePins, type RuntimeSyncResult } from "./sync";
 
 /** Picks the runtime implementation for a runtime kind. */
 export function selectRuntime(kind: RuntimeKind): Runtime {

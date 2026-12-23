@@ -88,6 +88,7 @@ import { JIRA_KEY_RE, jiraTicketUrl } from "../projects/jira";
 import { linkSessionPr, unlinkSessionPr } from "../session/link-pr";
 import { documentListing, linkSessionDocument, listDocumentsForSession, unlinkSessionDocument } from "../session/documents";
 import { linkSessionReadme, unlinkSessionReadme } from "../session/readme";
+import { APPROVAL_ELICITATION_TIMEOUT_MS, approvalForm } from "./approval-form";
 
 /** Select untouched baselines still actionable in the current GitHub snapshot. */
 export function liveBaselineSourceIds(
@@ -160,14 +161,8 @@ export const SUPERVISOR_APPROVAL_PROMPT = "Open a PR for this?";
  */
 export const SUPERVISOR_PLAN_APPROVAL_TOOL = `mcp__${SUPERVISOR_MCP_NAME}__request_plan_approval`;
 
-// Give humans time to review a plan without hitting the SDK's short default timeout.
-const PLAN_ELICITATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-
 export function planApprovalForm() {
-  return {
-    message: "Review the plan above. Accept to approve it, or Decline to say what to change.",
-    requestedSchema: { type: "object" as const, properties: {} },
-  };
+  return approvalForm("Review the plan above. Accept to approve it, or Decline to say what to change.");
 }
 
 /**
@@ -212,7 +207,7 @@ export async function requestPlanApproval(
       check();
     });
     try {
-      return await Promise.race([external, client.elicitInput(params, { timeout: PLAN_ELICITATION_TIMEOUT_MS, signal: controller.signal })]);
+      return await Promise.race([external, client.elicitInput(params, { timeout: APPROVAL_ELICITATION_TIMEOUT_MS, signal: controller.signal })]);
     } finally { clearInterval(timer); }
   };
   let decision: Awaited<ReturnType<typeof client.elicitInput>>;

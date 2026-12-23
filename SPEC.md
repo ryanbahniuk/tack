@@ -397,7 +397,7 @@ Adapter specifics, hidden behind the interface:
   — marking the session as awaiting input. The supervisor writes the full plan in chat
   before calling the tool with it; the dialog is only a short prompt referring to the plan written in chat
   above it. The auto-allowed tool handler presents an MCP elicitation form whose only decision is Accept or
-  Decline.
+  Decline (ops config approval uses the same field-less form builder).
   Accept approves and opens the `spawn_agent` gate. Decline returns to chat, where the
   supervisor asks what to change, because the client's form text field is single-line
   and does not wrap. A dismissed form also has the supervisor ask in chat, never
@@ -538,7 +538,7 @@ stdout/stderr to the log, and yields parsed JSON lines.
    and the handler elicits Accept/Decline — Accept approves; Decline returns to chat
    for the supervisor to ask what to change, because the client's form text field is
    single-line and does not wrap. A dismiss also prompts a question in chat. Neither
-   approves. Background runs (no human) and codex interactive sessions
+   approves. Ops config approval uses the same field-less form builder. Background runs (no human) and codex interactive sessions
    (which keep native per-tool approvals) are pre-approved up front. Once approved,
    each `spawn_agent` `prepareAgent`s (creates the row + prompt artifact) and launches
    a **detached** `tack __run-agent <agentId>` runner. Long-lived launchers check runtime version pins and model availability once per process and hand the result to the runner; missing or mismatched handoffs fall back to runner checks, and unknown model availability never blocks.
@@ -951,17 +951,21 @@ Ops has read-only, prompt-free access to all of `TACK_HOME`.
 The ops source tools list, search and read the running Tack build. Compiled builds embed the source; `bun run compile` builds a standalone binary.
 
 Ops config edits: `read_config` returns the raw authored config (with
-`supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings. `update_config` takes ordered `set`/`unset` changes on segment paths;
+`supervisorMcpServers[].env` and `.headers` values redacted), the effective scalar settings. `preview_config_update` takes ordered `set`/`unset` changes on segment paths;
 `projects`/`personas` entries are addressed by `name` and `models` by `key`, since
 keys like `gpt-5.1` contain dots. It edits the raw export, so defaults are never
 written, and rewrites only the touched top-level properties, keeping comments and
 the other blocks byte for byte. The candidate is written to a temp file beside the
-config and validated by `loadConfig`. The human then confirms through MCP
-elicitation, which shows the reason, the paths and the unified diff. Only an accept
-writes. Missing elicitation, decline, cancel or error fail closed, and the
-ops agent is told to send the human to `tack config edit`. The write is an atomic
-rename, done only if the file's SHA-256 still matches the one the diff was computed
-from. Redacted placeholders cannot be written back. Rewriting computed `supervisorMcpServers` values requires `tack config edit` to avoid baking secrets into literals. Changes to access settings carry a warning in the confirmation; boot changes include a shell-command warning. Supervisors have no config write tool. Replacing a project
+config and validated by `loadConfig`. Nothing is written yet: the preview returns a
+single-use, in-memory `previewId` with the reason, paths, warnings and unified diff,
+and the ops agent writes these in chat. The diff the agent sees redacts
+`supervisorMcpServers` env/header values, like `read_config`. `update_config` takes
+only the `previewId` and elicits the same field-less Accept/Decline form as plan
+approval. Only an accept writes. Decline or a dismissed form returns to chat, where
+the agent asks what to change. Missing elicitation or an elicitation error fails
+closed, and the ops agent is told to send the human to `tack config edit`. The write
+is an atomic rename, done only if the file's SHA-256 still matches the one the diff
+was computed from. Redacted placeholders cannot be written back. Rewriting computed `supervisorMcpServers` values requires `tack config edit` to avoid baking secrets into literals. Changes to access settings carry a warning in the preview; boot changes include a shell-command warning. Supervisors have no config write tool. Replacing a project
 keeps its `boot` and `agentSandbox` when omitted. A write changes the config hash, so every live session is
 marked stale; this is not restamped. Launch-time settings (`autoOpenPrs`,
 `autoLinkPrs`, `autoLinkDocuments`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.

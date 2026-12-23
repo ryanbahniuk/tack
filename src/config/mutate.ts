@@ -42,6 +42,8 @@ export interface PreparedConfigChange {
   after: string;
   /** Unified, line-based diff of `before` → `after`, shown in the confirmation. */
   diff: string;
+  /** `diff` without any `supervisorMcpServers` env/header value, safe to hand to a model. */
+  redactedDiff: string;
   /** Display form of each change's path, e.g. `models["gpt-5.1"].effort`. */
   changedPaths: string[];
   changesBoot: boolean;
@@ -265,7 +267,9 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   for (const name of new Set([...oldSandboxes.keys(), ...newSandboxes.keys()])) {
     if (!isDeepStrictEqual(oldSandboxes.get(name), newSandboxes.get(name))) changesAccess.push(`projects.${name}.agentSandbox`);
   }
-  return { configPath, before, after, changesAccess, diff: unifiedDiff(before, after, basename(configPath)), changedPaths: changes.map((c) => formatConfigPath(c.path)), changesBoot, hash };
+  const diff = unifiedDiff(before, after, basename(configPath));
+  const redactedDiff = await redactDiff(diff, { source: before, raw: original }, { source: after, raw: next }, basename(configPath));
+  return { configPath, before, after, changesAccess, diff, redactedDiff, changedPaths: changes.map((c) => formatConfigPath(c.path)), changesBoot, hash };
 }
 
 /**
@@ -352,4 +356,33 @@ export function redactConfig(raw: Record<string, unknown>): Record<string, unkno
     }
   }
   return copy;
+}
+
+type ConfigSide = { source: string; raw: Record<string, unknown> };
+
+function mcpSecrets(raw: Record<string, unknown>): string[] {
+  const servers = Array.isArray(raw.supervisorMcpServers) ? raw.supervisorMcpServers : [];
+  return servers.filter(isObject).flatMap((server) =>
+    [server.env, server.headers].filter(isObject).flatMap((values) => Object.values(values).map(String)));
+}
+
+async function redactDiff(diff: string, before: ConfigSide, after: ConfigSide, name: string): Promise<string> {
+  const hasCredentials = [before, after].some(({ raw }) =>
+    Array.isArray(raw.supervisorMcpServers) && raw.supervisorMcpServers.some((s) => isObject(s) && (s.env !== undefined || s.headers !== undefined)));
+  if (!hasCredentials) return diff;
+  const render = async ({ source, raw }: ConfigSide) => {
+    const servers = redactConfig(raw).supervisorMcpServers;
+    if (servers === undefined) return (await formatConfigSource(source)).output;
+    return (await formatConfigSource(replaceTopLevelProperty(source, "supervisorMcpServers", (indent) => toTsLiteral(servers, indent)))).output;
+  };
+  let redacted = unifiedDiff(await render(before), await render(after), name);
+  // A value can also sit outside the block (a const it refers to, a comment).
+  const secrets = [...new Set([...mcpSecrets(before.raw), ...mcpSecrets(after.raw)])].filter(Boolean).sort((a, b) => b.length - a.length);
+  for (const secret of secrets) {
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    for (const quote of ['"', "'", "`"]) redacted = redacted.replaceAll(`${quote}${escaped}${quote}`, `${quote}${REDACTED}${quote}`);
+    // Short values like "1" would mangle unrelated text if replaced bare.
+    if (secret.length >= 6) redacted = redacted.replaceAll(secret, REDACTED).replaceAll(escaped, REDACTED);
+  }
+  return redacted;
 }
