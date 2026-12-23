@@ -62,6 +62,8 @@ export interface TaskDeps {
   timeoutMs?: number;
 }
 
+export const TASK_TIMEOUT_MS = 20 * 60_000;
+
 const active = new Map<string, () => void>();
 export function stopTask(agentId: string): void { active.get(agentId)?.(); }
 
@@ -111,7 +113,7 @@ export async function runAgentTask(sessionId: string, agentId: string, command: 
       },
     });
     active.set(agentId, proc.kill);
-    timer = setTimeout(() => { timedOut = true; proc.kill(); }, deps.timeoutMs ?? 20 * 60_000);
+    timer = setTimeout(() => { timedOut = true; proc.kill(); }, deps.timeoutMs ?? TASK_TIMEOUT_MS);
     const result = await proc.exited;
     return { ...result, timedOut, durationMs: Date.now() - started, output: (truncated ? marker : "") + output };
   } finally {

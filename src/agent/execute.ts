@@ -32,6 +32,7 @@ import {
 import { getDb } from "../db";
 import { appendAgentArtifact, readArtifact, writeAgentArtifact } from "../artifacts/store";
 import { buildAgentContext } from "../context/build";
+import { TASK_TIMEOUT_MS } from "./task";
 import { ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, sessionWorktreesRoot, worktreeDiff, type Worktree } from "../worktree/worktree";
 import { routedPricing, resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
@@ -222,7 +223,7 @@ export async function* runAgent(
     // A fresh pr_fix run carries a continuation prompt but no conversation to fork.
     fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
     contextFile,
-    mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args }],
+    mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }],
     logPath,
     sandbox,
   })) {

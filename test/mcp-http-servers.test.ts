@@ -134,11 +134,58 @@ describe("codex -c flags for http servers", () => {
 
   test("stdio servers keep their command/args/env flags", () => {
     const cmd = argv(new CodexRuntime(), { ...codex, mcpServers: [{ name: "t", command: "tack", args: ["x"], env: { K: "v" } }] });
-    expect(cmd.filter((a) => a.startsWith("mcp_servers."))).toEqual([
+    expect(cmd.filter((a) => a.startsWith("mcp_servers.") && !a.startsWith("mcp_servers.t.env_vars="))).toEqual([
       'mcp_servers.t.command="tack"',
       'mcp_servers.t.args=["x"]',
       'mcp_servers.t.env.K="v"',
     ]);
+  });
+});
+
+describe("codex env forwarding to stdio servers", () => {
+  const model_ = { ...model, runtime: "codex" as const, id: "gpt" };
+  const server: McpServer = { name: "t", command: "tack", args: [], env: { TACK_TEST_EXPLICIT: "set" } };
+  const opts: RunOptions = {
+    ...base,
+    model: model_,
+    env: { TACK_TEST_RUN_TOKEN: "run-s3cret", TACK_TEST_EXPLICIT: "explicit-s3cret" },
+    mcpServers: [server, { name: "glean", url: GLEAN_URL }],
+  };
+  const forwarded = (args: string[]): string[] => {
+    const flags = args.filter((a) => a.includes(".env_vars="));
+    expect(flags).toHaveLength(1);
+    expect(flags[0]).toStartWith("mcp_servers.t.env_vars=");
+    return JSON.parse(flags[0]!.slice(flags[0]!.indexOf("=") + 1));
+  };
+  const withParentVar = <T>(fn: () => T): T => {
+    process.env.TACK_TEST_PARENT_TOKEN = "parent-s3cret";
+    try {
+      return fn();
+    } finally {
+      delete process.env.TACK_TEST_PARENT_TOKEN;
+    }
+  };
+  const commands = {
+    run: (o: RunOptions) => argv(new CodexRuntime(), o),
+    interactive: (o: RunOptions) => new CodexRuntime().interactiveCommand(o).args,
+  };
+
+  for (const [mode, command] of Object.entries(commands)) {
+    test(`${mode} forwards parent and run variable names, never values`, () => {
+      const args = withParentVar(() => command(opts));
+      const names = forwarded(args);
+      expect(names).toContain("TACK_TEST_PARENT_TOKEN");
+      expect(names).toContain("TACK_TEST_RUN_TOKEN");
+      expect(names).not.toContain("TACK_TEST_EXPLICIT");
+      expect(args.join(" ")).not.toContain("s3cret");
+    });
+  }
+
+  test("gateway models also forward the pre-gateway snapshot", () => {
+    const launcher = { bin: "ori", args: ["launch", "codex"] };
+    const args = argv(new CodexRuntime(), { ...opts, model: { ...model_, launcher } });
+    expect(forwarded(args)).toContain("TACK_PRE_GATEWAY_ENV");
+    expect(args.join(" ")).not.toContain("s3cret");
   });
 });
 

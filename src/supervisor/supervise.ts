@@ -34,6 +34,7 @@ import {
   SUPERVISOR_APPROVAL_PROMPT,
   SUPERVISOR_APPROVAL_TOOLS,
   SUPERVISOR_MCP_NAME,
+  SUPERVISOR_TOOL_TIMEOUT_SEC,
   SUPERVISOR_PLAN_APPROVAL_TOOL,
 } from "../mcp/supervisor-server";
 import { supervisorPromptPath } from "./prompt";
@@ -176,7 +177,7 @@ async function* runSupervisor(opts: {
     sessionRef,
     contextFile,
     mcpServers: [
-      { name: "tack-supervisor", command: supervisorMcp.command, args: supervisorMcp.args },
+      { name: "tack-supervisor", command: supervisorMcp.command, args: supervisorMcp.args, toolTimeoutSec: SUPERVISOR_TOOL_TIMEOUT_SEC },
       // Extra user-configured servers (e.g. JIRA) the supervisor reads to plan.
       ...config.supervisorMcpServers,
     ],
@@ -331,7 +332,7 @@ export async function superviseInteractive(opts: {
     sessionRef,
     contextFile,
     mcpServers: [
-      { name: SUPERVISOR_MCP_NAME, command: supervisorMcp.command, args: supervisorMcp.args },
+      { name: SUPERVISOR_MCP_NAME, command: supervisorMcp.command, args: supervisorMcp.args, toolTimeoutSec: SUPERVISOR_TOOL_TIMEOUT_SEC },
       // Extra user-configured servers (e.g. JIRA); auto-allowed like the Tack server
       // so their read calls don't each raise a prompt (see interactiveCommand).
       ...config.supervisorMcpServers,

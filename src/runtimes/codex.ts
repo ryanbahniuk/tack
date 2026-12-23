@@ -317,6 +317,10 @@ function sharedFlags(opts: RunOptions): string[] {
   if (opts.model.effort && !opts.model.launcher) flags.push("-c", `model_reasoning_effort=${tomlString(opts.model.effort)}`);
   for (const dir of opts.addDirs ?? []) flags.push("--add-dir", dir);
   flags.push(...contextFlags(opts.contextFile));
+  // Codex gives stdio MCP servers only a small default env; claude gives them all of it.
+  // Names only: the argv is logged.
+  const launchEnv = { ...process.env, ...opts.env, ...gatewayEnv(opts.model, opts.env) };
+  const envNames = Object.keys(launchEnv).filter((name) => launchEnv[name] !== undefined).sort();
   for (const s of opts.mcpServers ?? []) {
     if (isHttpMcpServer(s)) {
       flags.push("-c", `mcp_servers.${s.name}.url=${tomlString(s.url)}`);
@@ -328,6 +332,8 @@ function sharedFlags(opts: RunOptions): string[] {
     flags.push("-c", `mcp_servers.${s.name}.args=${JSON.stringify(s.args)}`);
     for (const [k, v] of Object.entries(s.env ?? {}))
       flags.push("-c", `mcp_servers.${s.name}.env.${k}=${tomlString(v)}`);
+    const forwarded = envNames.filter((name) => !Object.hasOwn(s.env ?? {}, name));
+    flags.push("-c", `mcp_servers.${s.name}.env_vars=${JSON.stringify(forwarded)}`);
     // Codex fails an MCP call after 60s by default; claude has no comparable cap.
     if (s.toolTimeoutSec) flags.push("-c", `mcp_servers.${s.name}.tool_timeout_sec=${s.toolTimeoutSec}`);
   }
