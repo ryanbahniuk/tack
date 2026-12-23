@@ -20,6 +20,7 @@ function resolvedAgentSandbox(sandbox: AgentSandbox | undefined, env?: NodeJS.Pr
     pathUnreadable: unreadablePathDirs(readable, env),
     writable,
     allowedDomains: resolved?.allowedDomains ?? [],
+    ...(resolved?.allowLocalBinding ? { allowLocalBinding: true } : {}),
     unsandboxedCommands: sandbox?.unsandboxedCommands ?? DEFAULT_UNSANDBOXED_COMMANDS,
     redundant,
   };

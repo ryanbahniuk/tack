@@ -50,12 +50,17 @@ function humanSandboxPaths(sandbox?: RunOptions["sandbox"]) {
 
 export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
   const domains = sandbox?.allowedDomains ?? [];
+  const network = {
+    ...(domains.length ? { allowedDomains: domains } : {}),
+    ...(sandbox?.allowLocalBinding ? { allowLocalBinding: true } : {}),
+  };
+  const hasNetwork = Object.keys(network).length > 0;
   const writes = sandbox?.writePaths ?? [];
   const reads = [...new Set([...(sandbox?.readPaths ?? []), ...writes])];
   const human = humanSandboxPaths(sandbox);
   const readOnly = [...new Set(human.readPaths)].filter((path) => !human.writePaths.some((write) => pathWithin(path, write)));
   const commands = [...new Set((sandbox?.unsandboxedCommands ?? []).flatMap((c) => /[*?\[\]{}]/.test(c) ? [c] : [c, `${c} *`]))];
-  if (!domains.length && !reads.length && !commands.length) return AGENT_SANDBOX_SETTINGS;
+  if (!hasNetwork && !reads.length && !commands.length) return AGENT_SANDBOX_SETTINGS;
   return {
     ...AGENT_SANDBOX_SETTINGS,
     ...(readOnly.length ? { permissions: {
@@ -65,7 +70,7 @@ export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
     sandbox: {
       ...AGENT_SANDBOX_SETTINGS.sandbox,
       ...(commands.length ? { excludedCommands: commands } : {}),
-      ...(domains.length ? { network: { allowedDomains: domains } } : {}),
+      ...(hasNetwork ? { network } : {}),
       ...(reads.length
         ? { filesystem: { allowRead: reads, ...(writes.length ? { allowWrite: writes } : {}), ...(readOnly.length ? { denyWrite: readOnly } : {}) } }
         : {}),

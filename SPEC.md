@@ -1423,6 +1423,11 @@ supervisor never uses them to change an existing one.
   (top-level unioned with `projects[].agentSandbox`, paths home-expanded) passes
   through `RunOptions.sandbox`, which only `runAgent` sets. Claude merges it into
   the same `--settings` blob: `sandbox.network.allowedDomains`,
+  `sandbox.network.allowLocalBinding` (set only when the optional
+  `allowLocalBinding` boolean is `true` in the top-level or project block; a
+  logical OR, default off. On macOS this is not a port list: sandboxed commands can
+  connect to **all** localhost ports and listen on ports. No effect on Linux/WSL2.
+  Codex and Grok ignore it),
   `sandbox.filesystem.allowRead` (read paths plus write paths, since the read block
   covers `$HOME`) and `sandbox.filesystem.allowWrite`. Resolved and pruned human
   `readPaths` and `writePaths` are also passed as `--add-dir`, making them working
