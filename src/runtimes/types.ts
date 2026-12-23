@@ -6,6 +6,7 @@ export interface RunOptions {
   /** The worktree the agent runs in (its cwd + write scope). */
   cwd: string;
   env?: Record<string, string>;
+  baseEnv?: Record<string, string | undefined>;
   model: Model;
   routedPricing?: (modelId: string) => Pricing | undefined;
   /** Resolved runtime binary (path or PATH name), honoring any config pin. */

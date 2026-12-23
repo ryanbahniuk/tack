@@ -71,6 +71,7 @@ export class CodexRuntime implements Runtime {
       const cmd = this.buildCmd(opts);
       const stream = streamJson(cmd, {
         cwd: opts.cwd,
+        baseEnv: opts.baseEnv,
         env: gatewayEnv(opts.model, opts.env),
         logPath: opts.logPath,
         signal: opts.signal,

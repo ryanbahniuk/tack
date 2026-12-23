@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClaudeRuntime } from "./claude";
 import { CodexRuntime } from "./codex";
-import { launchArgv, PRE_GATEWAY_ENV, preGatewayEnv, restorePreGatewayEnv } from "./gateway";
+import { freshAgentEnv, gatewayEnv, launchArgv, PRE_GATEWAY_ENV, preGatewayEnv, restorePreGatewayEnv } from "./gateway";
 import type { RunOptions } from "./types";
 import { tmuxEnsureWorkspaceSession } from "../session/tmux";
 import type { Model } from "../config/schema";
@@ -15,7 +15,7 @@ delete process.env[PRE_GATEWAY_ENV];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function temp() { const dir = mkdtempSync(join(tmpdir(), "tack-gateway-env-")); dirs.push(dir); return dir; }
 
-test("restore puts back the human's values, removes gateway additions and drops the marker", () => {
+test("restore puts back the human's values, removes gateway additions and retains the marker", () => {
   const human = { ANTHROPIC_API_KEY: "mine", ENABLE_TOOL_SEARCH: "false", PATH: "/bin" };
   const env: Record<string, string | undefined> = {
     ...human,
@@ -30,7 +30,7 @@ test("restore puts back the human's values, removes gateway additions and drops 
     PATH: "/changed",
   };
   restorePreGatewayEnv(env);
-  expect(env).toEqual({ ...human, PATH: "/changed" });
+  expect(env).toEqual({ ...human, PATH: "/changed", [PRE_GATEWAY_ENV]: preGatewayEnv(human) });
 });
 
 test("without a marker the human's own gateway variables are untouched", () => {
@@ -40,10 +40,10 @@ test("without a marker the human's own gateway variables are untouched", () => {
   expect(env).toEqual(before);
 });
 
-test("an unreadable marker is dropped without altering anything else", () => {
+test("an unreadable marker leaves the environment unchanged", () => {
   const env = { [PRE_GATEWAY_ENV]: "", ANTHROPIC_BASE_URL: "https://mine.example" };
   restorePreGatewayEnv(env);
-  expect(env as object).toEqual({ ANTHROPIC_BASE_URL: "https://mine.example" });
+  expect(env as object).toEqual({ [PRE_GATEWAY_ENV]: "", ANTHROPIC_BASE_URL: "https://mine.example" });
 });
 
 for (const kind of ["claude", "codex"] as const) {
@@ -73,8 +73,9 @@ test("interactive gateway launches capture the marker inside the launched proces
   expect(result.stdout).toBe("it's secret");
 });
 
-test("direct interactive launches are not wrapped", () => {
-  expect(launchArgv({ command: "claude", args: ["x"] })).toEqual(["claude", "x"]);
+test("direct interactive launches are wrapped", () => {
+  expect(launchArgv({ command: "claude", args: ["x"] }).slice(-2)).toEqual(["claude", "x"]);
+  expect(launchArgv({ command: "claude", args: ["x"] })[0]).toBe("/bin/sh");
 });
 
 test("the CLI restores the environment before anything reads it", () => {
@@ -110,4 +111,29 @@ test("a tmux server started for a workspace gets the current environment, not th
   }) as unknown as typeof spawnSync;
   tmuxEnsureWorkspaceSession("agt_env", "/work", {}, "/bin/sh", spawn);
   expect(environments).toEqual([process.env]);
+});
+
+
+test("fresh agents use the launch snapshot and current Tack variables", () => {
+  const env = { [PRE_GATEWAY_ENV]: JSON.stringify({ HOME: "/human", ANTHROPIC_API_KEY: "human", TACK_OLD: "old", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SSE_PORT: "123" }),
+    CLAUDE_CONFIG_DIR: "/gateway", OPENROUTER_API_KEY: "gateway", CLAUDECODE: "1", ANTHROPIC_BASE_URL: "gateway", TACK_OLD: "new", TACK_NEW: "yes" };
+  expect(freshAgentEnv(env)).toEqual({ HOME: "/human", ANTHROPIC_API_KEY: "human", TACK_OLD: "new", TACK_NEW: "yes" });
+});
+
+test("without a snapshot fresh agents retain human auth and strip Claude session variables", () => {
+  expect(freshAgentEnv({ ANTHROPIC_API_KEY: "human", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SSE_PORT: "1", CLAUDE_CONFIG_DIR: "/human" }))
+    .toEqual({ ANTHROPIC_API_KEY: "human", CLAUDE_CONFIG_DIR: "/human" });
+});
+
+test("gateway launches retain the original snapshot", () => {
+  const model: Model = { key: "m", provider: "p", name: "M", version: "1", runtime: "claude", id: "m", launcher: { bin: "ori", args: [] } };
+  expect(gatewayEnv(model, { [PRE_GATEWAY_ENV]: '{"HOME":"original"}' })?.[PRE_GATEWAY_ENV]).toBe('{"HOME":"original"}');
+});
+
+test("restored markers reach a spawned Tack child", () => {
+  const marker = JSON.stringify({ ANTHROPIC_API_KEY: "human" });
+  const env: Record<string, string | undefined> = { ...process.env, [PRE_GATEWAY_ENV]: marker, ANTHROPIC_API_KEY: "gateway" };
+  restorePreGatewayEnv(env);
+  const child = spawnSync(process.execPath, [join(import.meta.dir, "../../bin/tack.ts"), "__pre-gateway-env"], { env, encoding: "utf8" });
+  expect(child.stdout).toBe(marker);
 });
