@@ -420,6 +420,9 @@ describe("buildPrFixPrompt", () => {
     expect(p).toContain("> Off by one 42");
     expect(p).toContain("relevant and justified");
     expect(p).toContain("report_pr_feedback");
+    expect(p).toContain("Never use `declined` or `not_applicable` for an environment problem");
+    expect(p).toContain("A `blocked` reply is required and never posted");
+    expect(p).toContain("They must never mention your environment, sandbox, tooling");
     expect(p).toMatch(/NEVER push/);
     expect(p).toMatch(/`gh`/);
   });
@@ -1226,6 +1229,24 @@ describe("postFix replies", () => {
       });
     });
   }
+
+  test("blocked feedback of every kind is handled without posting and keeps its reason", async () => {
+    await withGh({}, async (root) => {
+      const session = createSession({ title: "blocked feedback" });
+      upsertSessionPr({ sessionId: session.id, url: `${PR_URL}/${session.id}`, number: 7, state: "open" });
+      const pr = listSessionPrs(session.id)[0]!;
+      const agent = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id });
+      setAgentStatus(agent.id, "done");
+      for (const kind of ["review_thread", "issue_comment", "ci_check"] as const) {
+        const row = insertPrFeedback({ sessionPrId: pr.id, sourceId: kind, sourceKind: kind, inReplyTo: "10", bodyRef: writePrFeedbackArtifact(session.id, pr.id, kind, "body", "feedback") });
+        assignPrFeedback([row.id], agent.id);
+        recordPrFeedbackDecision(row.id, "blocked", writePrFeedbackArtifact(session.id, pr.id, kind, "reply", "install failed"));
+      }
+      await postFix(getAgent(agent.id)!, pr, { path: root } as Project, { prWatch: { autoPush: false, reply: true } } as TackConfig, () => {});
+      expect(() => readFileSync(join(root, "calls"))).toThrow();
+      expect(listAgentPrFeedback(agent.id).every(row => row.handled_at && row.reply_ref && !row.reply_url)).toBe(true);
+    });
+  });
 
   test("non-fixed CI verdicts stay in Tack while fixed CI replies post", async () => {
     await withGh({}, async (root, calls) => {

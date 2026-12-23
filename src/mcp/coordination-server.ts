@@ -165,7 +165,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
           "Report your decision and reply for each PR review, CI check or dependency release item you were asked to handle, by its sourceId. " +
           "Call once before finishing, covering EVERY item. decision: 'fixed' (you changed code and committed), " +
           "'declined' (relevant but not justified / you disagree), or 'not_applicable' (not actionable, e.g. " +
-          "informational, bot noise, or CI failures unrelated to the PR). A fixed item needs a brief reply. For declined reviews explain why unless someone already answered; otherwise leave it empty. " +
+          "informational, bot noise, or CI failures unrelated to the PR), or 'blocked' (you could not assess or act because of your environment or tooling, such as dependency installation failure, unavailable CI logs, network failure, tests unable to run, sandbox or credential denial). A blocked item requires a reason for the supervisor and is never posted. Posted replies must never mention environment or tooling problems. A fixed item needs a brief reply. For declined reviews explain why unless someone already answered; otherwise leave it empty. " +
           "For not_applicable reviews leave it empty by default; reply only with new information. Leave it empty for praise, thanks, acknowledgement, +1, chit-chat, agreement, answers to others, or points settled later. " +
           "Never repeat a human answer or post 'agreed', 'acknowledged', or 'no change needed'. CI and dependency items always need a reply. Only fixed CI replies are posted on the PR; declined and not_applicable CI replies stay in Tack for the supervisor. An empty reply means Tack posts nothing; do not push or call gh yourself.",
         inputSchema: {
@@ -173,8 +173,8 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
             .array(
               z.object({
                 sourceId: z.string().describe("The item's sourceId from your task"),
-                decision: z.enum(["fixed", "declined", "not_applicable"]),
-                reply: z.string().describe("Brief reply adding new information; empty for declined or not_applicable review items when no response is needed; fixed, CI and dependency items require a reply; only fixed CI replies are posted on the PR, other CI replies stay in Tack for the supervisor"),
+                decision: z.enum(["fixed", "declined", "not_applicable", "blocked"]),
+                reply: z.string().describe("Brief reply adding new information; blocked requires a reason for the supervisor and is never posted; posted replies must never mention environment or tooling problems; empty for declined or not_applicable review items when no response is needed; fixed, CI and dependency items require a reply; only fixed CI replies are posted on the PR, other CI replies stay in Tack for the supervisor"),
               }),
             )
             .min(1),
@@ -192,9 +192,9 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
             `Unknown sourceId(s): ${unknown.join(", ")}. Valid ids for your task: ${[...byId.keys()].join(", ") || "(none)"}`,
           );
         }
-        const emptyReplies = items.filter((i) => !i.reply.trim() && (i.decision === "fixed" || ["ci_check", "dependency_release"].includes(byId.get(i.sourceId)!.source_kind))).map((i) => i.sourceId);
+        const emptyReplies = items.filter((i) => !i.reply.trim() && ((i.decision === "fixed" || i.decision === "blocked") || ["ci_check", "dependency_release"].includes(byId.get(i.sourceId)!.source_kind))).map((i) => i.sourceId);
         if (emptyReplies.length > 0) {
-          throw new Error(`A non-empty reply is required for fixed, CI check, or dependency items: ${emptyReplies.join(", ")}`);
+          throw new Error(`A non-empty reply is required for fixed, blocked, CI check, or dependency items: ${emptyReplies.join(", ")}`);
         }
         for (const item of items) {
           const row = byId.get(item.sourceId)!;

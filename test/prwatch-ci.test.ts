@@ -66,7 +66,8 @@ describe("CI prompt and replies", () => {
     expect(prompt).toContain("verified by the next CI run");
     expect(prompt).toContain("`run_task`");
     expect(prompt).toContain("Never commit a speculative");
-    expect(prompt).toContain("`declined`");
+    expect(prompt).toContain("report `blocked` with the reason");
+    expect(prompt).toContain("If a local command fails to run because of your environment, report `blocked`");
     expect(prompt).not.toContain("Read the log excerpt");
     expect(prompt).toContain("`not_applicable`");
     expect(prompt).toContain("Never disable, skip or weaken tests, linters or CI config");

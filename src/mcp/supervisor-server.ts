@@ -99,10 +99,10 @@ export function liveBaselineSourceIds(
 ): string[] {
   const resolved = new Set(threads?.filter(t => t.isResolved).flatMap(t =>
     (t.comments?.nodes ?? []).map(c => String(c.databaseId))) ?? []);
-  return rows.filter(r => r.baselined_at && r.decision === "not_applicable" && r.handled_at &&
+  return rows.filter(r => r.decision === "blocked" || (r.baselined_at && r.decision === "not_applicable" && r.handled_at &&
     !r.fix_agent_id && !r.reply_ref && !r.reply_url &&
     (r.source_kind !== "review_thread" || (threads !== null && !resolved.has(r.source_id))) &&
-    (r.source_kind !== "ci_check" || (fixCi && ciIds.has(r.source_id))))
+    (r.source_kind !== "ci_check" || (fixCi && ciIds.has(r.source_id)))))
     .map(r => r.source_id);
 }
 
@@ -1025,7 +1025,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "review feedback and failing CI checks (pending, and handled with the decision + reply link), and the pr_fix agents Tack " +
         "spawned to address it, each with its run history (a PR's fix agent is reused across fix runs). jiraTickets lists the " +
         "session's linked Jira tickets with their status and the latest completion-check verdict (result, reason, at; null if never checked). Tack handles PR feedback, merge conflicts and failing CI automatically — use this to report " +
-        "on it. Read-only by default; refresh updates PR statuses immediately and wakes or starts the watcher " +
+        "on it. blocked lists items the fix agent could not act on because of its environment; they are never posted to GitHub. Tell the human, and retry with fix_pr once the environment is fixed. Read-only by default; refresh updates PR statuses immediately and wakes or starts the watcher " +
         "only if PRs remain open. Feedback handling happens asynchronously in the watcher. For any change " +
         "to an open PR (human follow-ups, a persistent conflict, a failed run), call fix_pr to update the same PR branch.",
       inputSchema: { refresh: z.boolean().optional().default(false) },
@@ -1055,7 +1055,9 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
             replyUrl: f.reply_url,
             fixAgentId: f.fix_agent_id,
           });
+          const blocked = feedback.filter(f => f.decision === "blocked").map(f => ({ sourceId: f.source_id, kind: f.source_kind, url: f.url, reason: f.reply_ref ? readArtifact(f.reply_ref) : "" }));
           return {
+            ...(blocked.length ? { blocked } : {}),
             number: pr.number,
             url: pr.url,
             title: pr.title,

@@ -150,6 +150,14 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     expect(selectReferencedPrFeedback(feedback, "Revisit 102", eligible, true).context.map(f => f.source_id)).toEqual(["102"]);
     expect(eligible.sort()).toEqual(["101", "IC_1", "R_1", "ci:sha1:CI/test"]);
     expect(liveBaselineSourceIds(feedback, [thread, resolved], new Set(), true)).not.toContain("ci:sha1:CI/test");
+    getDb().prepare("UPDATE pr_feedback SET decision = 'blocked', reply_ref = 'reason', fix_agent_id = 'agent' WHERE session_pr_id = ? AND source_id IN ('101', 'IC_1')").run(row.id);
+    const blockedRows = listPrFeedback(row.id);
+    const blockedEligible = liveBaselineSourceIds(blockedRows, null, new Set(), false);
+    expect(selectReferencedPrFeedback(blockedRows, "Fix 101", blockedEligible, true).reopen).toEqual(["101"]);
+    expect(selectReferencedPrFeedback(blockedRows, `Fix ${linkedComment.url}`, blockedEligible, true).reopen).toEqual(["101"]);
+    expect(reopenBaselinedPrFeedback(row.id, ["101"])).toHaveLength(1);
+    expect(listUnassignedPrFeedback(row.id).map(f => f.source_id)).toContain("101");
+    getDb().prepare("UPDATE pr_feedback SET decision = 'not_applicable', handled_at = baselined_at, fix_agent_id = NULL, reply_ref = NULL WHERE session_pr_id = ? AND source_id IN ('101', 'IC_1')").run(row.id);
     const reopened = reopenBaselinedPrFeedback(row.id, eligible);
     expect(reopened).toHaveLength(4);
     expect(listUnassignedPrFeedback(row.id)).toHaveLength(4);

@@ -20,9 +20,9 @@ import * as configLoad from "../src/config/load";
 import { migrate } from "../src/db/migrate";
 import {
   approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getDb, listSessionPrs,
-  listPrFixAgents, listPrFixRuns, listAgentPrFeedback, listUnassignedPrFeedback, listPrFeedback, insertBaselinePrFeedback, insertPrFeedback, assignPrFeedback, markPrFeedbackHandled, setSessionPrStatus, markAgentPostFixed, setAgentCost, setAgentResumeRef, setAgentError, setAgentStatus, setAgentUsage, setAgentWorktree, upsertSessionPr,
+  listPrFixAgents, listPrFixRuns, listAgentPrFeedback, listUnassignedPrFeedback, listPrFeedback, insertBaselinePrFeedback, insertPrFeedback, assignPrFeedback, recordPrFeedbackDecision, markPrFeedbackHandled, setSessionPrStatus, markAgentPostFixed, setAgentCost, setAgentResumeRef, setAgentError, setAgentStatus, setAgentUsage, setAgentWorktree, upsertSessionPr,
 } from "../src/db";
-import { readArtifact, writePrDescription, readPrDescription } from "../src/artifacts/store";
+import { readArtifact, writePrDescription, readPrDescription, writePrFeedbackArtifact } from "../src/artifacts/store";
 import { prContinuationDecision, prFixBusy, prFixLineageLabel, prLineageHead, spawnPrFixAgent } from "../src/prwatch/watch";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { runSupervisorServer } from "../src/mcp/supervisor-server";
@@ -540,6 +540,9 @@ test("failed reuse launch rebaselines referenced reopened feedback", async () =>
 test("check_prs lists each fix agent's run history", async () => {
   const { session, project, config, fix, pr } = await firstFix();
   await spawnPrFixAgent(session, pr, project, config, fixOpts);
+  const blocked = insertPrFeedback({ sessionPrId: pr.id, sourceId: "blocked-review", sourceKind: "review_thread", url: "https://example.com/comment", bodyRef: "body" });
+  recordPrFeedbackDecision(blocked.id, "blocked", writePrFeedbackArtifact(session.id, pr.id, blocked.source_id, "reply", "install failed"));
+  markPrFeedbackHandled(blocked.id);
   mocks.push(spyOn(configLoad, "loadConfig").mockResolvedValue(config));
   mocks.push(spyOn(McpServer.prototype, "connect").mockResolvedValue());
   const register = spyOn(McpServer.prototype, "registerTool"); mocks.push(register);
@@ -547,6 +550,8 @@ test("check_prs lists each fix agent's run history", async () => {
   const handler = register.mock.calls.find(c => c[0] === "check_prs")![2] as unknown as
     (args: { refresh: boolean }) => Promise<{ content: Array<{ text: string }> }>;
   const out = JSON.parse((await handler({ refresh: false })).content[0]!.text);
+  expect(out.prs[0].blocked).toEqual([{ sourceId: "blocked-review", kind: "review_thread", url: "https://example.com/comment", reason: "install failed" }]);
+  expect(out.prs[0].handledFeedback.some((f: { sourceId: string }) => f.sourceId === "blocked-review")).toBe(true);
   expect(out.prs[0].fixAgents).toHaveLength(1);
   expect(out.prs[0].fixAgents[0]).toMatchObject({
     id: fix.id, status: "pending",

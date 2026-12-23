@@ -273,10 +273,12 @@ test("report_pr_feedback accepts empty declined and not_applicable reviews, but 
     const call = register.mock.calls.find(([name]) => name === "report_pr_feedback")!;
     const schema = (call[1] as any).inputSchema.items;
     const handler = call[2] as unknown as (value: unknown) => Promise<unknown>;
-    for (const invalid of [{ sourceId: "review", decision: "fixed", reply: " " }, ...["fixed", "declined", "not_applicable"].map(decision => ({ sourceId: "ci", decision, reply: "" }))]) {
+    for (const invalid of [{ sourceId: "review", decision: "fixed", reply: " " }, { sourceId: "review", decision: "blocked", reply: " " }, ...["fixed", "declined", "not_applicable"].map(decision => ({ sourceId: "ci", decision, reply: "" }))]) {
       await expect(handler({ items: schema.parse([{ sourceId: "review", decision: "declined", reply: "" }, invalid]) })).rejects.toThrow("reply");
       expect(listPrFeedback(f.downstream.id).every(row => row.decision === "pending" && !row.reply_ref)).toBe(true);
     }
+    await handler({ items: schema.parse([{ sourceId: "review", decision: "blocked", reply: "install failed" }]) });
+    expect(listPrFeedback(f.downstream.id).find(row => row.id === review.id)).toMatchObject({ decision: "blocked", reply_ref: expect.any(String) });
     for (const decision of ["declined", "not_applicable"]) {
       await handler({ items: schema.parse([{ sourceId: "review", decision, reply: "  " }]) });
       expect(listPrFeedback(f.downstream.id).find(row => row.id === review.id)).toMatchObject({ decision, reply_ref: expect.any(String) });
