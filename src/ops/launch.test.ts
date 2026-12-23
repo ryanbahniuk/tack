@@ -1,9 +1,22 @@
 import { expect, test } from 'bun:test';
-import { opsContext, opsDecision, opsLaunchPlan, opsRunOptions, opsStale, opsState } from './launch';
+import { OPS_RESTART_MESSAGE, opsContext, opsDecision, opsLaunchPlan, opsRunOptions, opsStale, opsState } from './launch';
 import { statusHintText } from '../session/tmux';
 import { TACK_HOME } from '../paths';
 import { ClaudeRuntime } from '../runtimes/claude';
 import type { Model } from '../config/schema';
+
+test('ops re-checks session status instead of repeating earlier turns', () => {
+  expect(OPS_RESTART_MESSAGE).toContain('state may have changed while you were down');
+  expect(OPS_RESTART_MESSAGE).toContain('re-check it');
+  expect(OPS_RESTART_MESSAGE).toContain('recent_activity');
+  expect(opsContext()).toContain('status mentioned earlier may be stale');
+  expect(opsContext()).toContain('re-checking it with tools');
+  expect(opsContext()).toContain('in the same turn');
+  for (const guidance of [OPS_RESTART_MESSAGE, opsContext()]) {
+    expect(guidance).toContain('list_sessions');
+    expect(guidance).toContain('show_session');
+  }
+});
 
 test('ops attaches to a live TUI and otherwise resumes a stored conversation', () => {
   expect(opsDecision(true, 'ref', false)).toBe('attach');
