@@ -573,7 +573,7 @@ const CI_LOG_MAX_BYTES = 20_000;
 
 export type CircleCiTarget =
   | { kind: "job"; slug: string; job: string }
-  | { kind: "workflow"; workflowId: string };
+  | { kind: "workflow"; workflowId: string; jobId?: string };
 
 const CIRCLE_VCS = "github|gh|bitbucket|bb|circleci";
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -590,6 +590,8 @@ export function parseCircleCiUrl(url: string): CircleCiTarget | null {
   if (host === "circleci.com" && (m = /^\/gh\/([^/]+)\/([^/]+)\/(\d+)$/.exec(path))) return job(`gh/${m[1]}/${m[2]}`, m[3]!);
   if ((m = new RegExp(`^/pipelines/(${CIRCLE_VCS})/([^/]+)/([^/]+)/[^/]+/workflows/[^/]+/jobs/(\\d+)$`).exec(path))) return job(`${m[1]}/${m[2]}/${m[3]}`, m[4]!);
   if ((m = new RegExp(`^/jobs/(${CIRCLE_VCS})/([^/]+)/([^/]+)/(\\d+)$`).exec(path))) return job(`${m[1]}/${m[2]}/${m[3]}`, m[4]!);
+  if ((m = new RegExp(`^/workflow/(${UUID})/job/(${UUID})$`).exec(path))) return { kind: "workflow", workflowId: m[1]!, jobId: m[2]! };
+  if ((m = new RegExp(`^/workflow/(${UUID})$`).exec(path))) return { kind: "workflow", workflowId: m[1]! };
   m = new RegExp(`(?:^|/)(?:workflows|workflow-run)/(${UUID})(?:/|$)`).exec(path);
   return m ? { kind: "workflow", workflowId: m[1]! } : null;
 }
@@ -637,9 +639,9 @@ function jobNamesMatch(jobName: string, checkName: string): boolean {
   return !!a && !!b && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`));
 }
 
-interface CircleWorkflowJob { name?: string; status?: string; job_number?: number; project_slug?: string }
+interface CircleWorkflowJob { id?: string; name?: string; status?: string; job_number?: number; project_slug?: string }
 
-async function circleCiWorkflowJobs(workflowId: string, checkName: string, token: string, fetcher: typeof fetch): Promise<CircleWorkflowJob[]> {
+async function circleCiWorkflowJobs(workflowId: string, checkName: string, token: string, fetcher: typeof fetch, jobId?: string): Promise<CircleWorkflowJob[]> {
   const jobs: CircleWorkflowJob[] = [];
   let pageToken: string | undefined;
   for (let page = 0; page < 5; page++) {
@@ -651,6 +653,8 @@ async function circleCiWorkflowJobs(workflowId: string, checkName: string, token
     if (!pageToken) break;
   }
   const runnable = jobs.filter(job => job.job_number !== undefined && job.project_slug);
+  const matched = jobId ? runnable.find(job => job.id?.toLowerCase() === jobId.toLowerCase()) : undefined;
+  if (matched) return [matched];
   const named = runnable.filter(job => job.name && jobNamesMatch(job.name, checkName));
   if (named.length) return named;
   return runnable.filter(job => ["failed", "infrastructure_fail", "timedout"].includes(job.status ?? ""));
@@ -675,7 +679,7 @@ async function circleCiLog(target: CircleCiTarget, checkName: string, fetcher: t
   const parts: string[] = [];
   if (target.kind === "job") parts.push(await circleCiJobLog(target.slug, target.job, token, fetcher));
   else {
-    const jobs = await circleCiWorkflowJobs(target.workflowId, checkName, token, fetcher);
+    const jobs = await circleCiWorkflowJobs(target.workflowId, checkName, token, fetcher, target.jobId);
     const logs = await Promise.all(jobs.map(job => circleCiJobLog(job.project_slug!, job.job_number!, token, fetcher)));
     logs.forEach((log, i) => { if (log.trim()) parts.push(jobs.length > 1 ? `[job: ${jobs[i]!.name ?? jobs[i]!.job_number}]\n${log}` : log); });
   }
