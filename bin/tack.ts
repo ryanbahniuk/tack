@@ -38,7 +38,6 @@ import {
   removeProjectFromConfig,
   setModelsPricingInConfig,
   setRoleInConfig,
-  setRuntimeVersionsInConfig,
   updateProjectInConfig,
 } from "../src/config/edit";
 import {
@@ -127,6 +126,7 @@ import {
   MODELS_DEV_URL,
   replacementFor,
   selectRuntime,
+  syncRuntimePins,
   type EnsureResult,
 } from "../src/runtimes";
 import type { Pricing } from "../src/config/schema";
@@ -324,28 +324,19 @@ const runtimeSync = defineCommand({
     const config = await requireConfig();
     const kinds = args.runtime ? [asRuntimeKind(String(args.runtime))] : RUNTIME_KINDS;
 
-    // Only re-pin runtimes that are actually pinned — syncing is about reconciling an
-    // existing pin with reality, not minting one for an unpinned runtime.
-    const versionByKind = new Map<RuntimeKind, string>();
-    for (const kind of kinds) {
-      if (!config.runtimes[kind]?.version) {
+    const { results, changed } = await syncRuntimePins(config, CONFIG_PATH, kinds);
+    for (const result of results) {
+      const { kind } = result;
+      if (result.status === "unpinned") {
         console.log(`${pc.cyan(kind.padEnd(7))} ${pc.dim("unpinned — nothing to sync")}`);
-        continue;
-      }
-      try {
-        const r = resolveRuntime(config, kind);
-        versionByKind.set(kind, r.version);
-      } catch (err) {
-        console.log(`${pc.cyan(kind.padEnd(7))} ${pc.red("unavailable")}  ${pc.dim((err as Error).message)}`);
+      } else if (result.status === "unavailable") {
+        console.log(`${pc.cyan(kind.padEnd(7))} ${pc.red("unavailable")}  ${pc.dim(result.error)}`);
+      } else {
+        const label = result.status === "pinned" ? pc.green(`pinned → ${result.version}`) : pc.dim(`already ${result.version}`);
+        console.log(`${pc.cyan(kind.padEnd(7))} ${label}`);
       }
     }
-
-    const changed = await setRuntimeVersionsInConfig(CONFIG_PATH, versionByKind);
-    for (const [kind, version] of versionByKind) {
-      const label = changed.includes(kind) ? pc.green(`pinned → ${version}`) : pc.dim(`already ${version}`);
-      console.log(`${pc.cyan(kind.padEnd(7))} ${label}`);
-    }
-    if (changed.length > 0) console.log(pc.dim(`\nUpdated ${CONFIG_PATH}`));
+    if (changed) console.log(pc.dim(`\nUpdated ${CONFIG_PATH}`));
   },
 });
 
