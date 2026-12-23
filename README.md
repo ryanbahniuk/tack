@@ -489,7 +489,7 @@ export default ({
 | `personas` | `[]` | Reviewer lenses for persona reviews. |
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
-| `agentSandbox` | unset | `{ allowedDomains, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use (see [Agent sandbox](#agent-sandbox)). Changed by ops with confirmation or via `tack config edit`. |
+| `agentSandbox` | unset | `{ allowedDomains, allowLocalBinding, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use. `allowLocalBinding` (default `false`, Claude only) opens all localhost ports on macOS; Codex and Grok ignore it (see [Agent sandbox](#agent-sandbox)). Changed by ops with confirmation or via `tack config edit`. |
 | `supervisorConnectors` | `[]` | Explicit claude.ai connector tools available to the supervisor. Changed by ops with confirmation or via `tack config edit`. |
 | `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only: stdio `{ name, command, args?, env? }` or HTTP `{ name, url, headers? }`. Changed by ops with confirmation or via `tack config edit`. |
 | `prWatch` | see below | Background PR polling and auto-fix. |
@@ -548,6 +548,15 @@ agentSandbox: {
 },
 ```
 
+- `allowLocalBinding: true` (default `false`) lets Claude worktree agents reach
+  services on localhost, such as Postgres on `localhost:5432`. It sets Claude
+  Code's `sandbox.network.allowLocalBinding`, which is not a port list: on macOS it
+  opens **all** localhost ports to sandboxed commands and also lets them listen on
+  ports (a non-loopback listener is reachable from other machines). An
+  unauthenticated localhost service can act for a command outside the sandbox. It
+  has no effect on Linux or WSL2. **Codex and Grok ignore it.** It is on if either
+  the top-level or the project's block sets it `true`; a project's `false` does not
+  override a top-level `true`.
 - Each list defaults to `[]`; `~` is expanded. A project's
   `projects[].agentSandbox` is unioned with the top-level block for that project's
   agents, so put repo-specific registries there.

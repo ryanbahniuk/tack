@@ -168,6 +168,7 @@ export function effectiveAgentSandbox(config: TackConfig, projectName: string): 
   const union = (key: "allowedDomains" | "readPaths" | "writePaths") => [...new Set(blocks.flatMap((b) => b[key]))];
   return {
     allowedDomains: union("allowedDomains"), readPaths: union("readPaths"), writePaths: union("writePaths"),
+    ...(blocks.some((b) => b.allowLocalBinding) ? { allowLocalBinding: true } : {}),
     unsandboxedCommands: [...new Set([...(config.agentSandbox?.unsandboxedCommands ?? DEFAULT_UNSANDBOXED_COMMANDS), ...(project?.unsandboxedCommands ?? [])])],
   };
 }
