@@ -232,7 +232,7 @@ export function insideTmux(): boolean {
 export function statusHintText(sessionId: string, prefix: string, nested: boolean, reopenCommand?: string): string {
   const keys = nested ? `${prefix} ${prefix}` : prefix;
   return reopenCommand !== undefined
-    ? ` #[bold]tack#[default] ops  ·  detach: ${keys} d  ·  new session: ${keys} ${TMUX_NEW_SESSION_KEY}  ·  reopen: ${reopenCommand} `
+    ? ` #[bold]tack#[default] ops  ·  detach: ${keys} d  ·  new session: ${keys} ${TMUX_NEW_SESSION_KEY}  ·  tack bug: ${keys} ${TMUX_TACK_BUG_KEY}  ·  reopen: ${reopenCommand} `
     : ` #[bold]tack#[default] ${sessionId}  ·  detach: ${keys} d  ·  new session: ${keys} ${TMUX_NEW_SESSION_KEY}  ·  tack bug: ${keys} ${TMUX_TACK_BUG_KEY}  ·  resume: ${keys} ${TMUX_RESUME_KEY} `;
 }
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { OPS_RESTART_MESSAGE, opsContext, opsDecision, opsLaunchPlan, opsRunOptions, opsStale, opsState } from './launch';
+import { OPS_RESTART_MESSAGE, opsAttachEnv, opsContext, opsDecision, opsLaunchPlan, opsRunOptions, opsStale, opsState } from './launch';
 import { statusHintText } from '../session/tmux';
 import { TACK_HOME } from '../paths';
 import { ClaudeRuntime } from '../runtimes/claude';
@@ -95,4 +95,11 @@ test('ops can read the Tack home while Claude retains its write restrictions', (
   const settings = JSON.parse(args[args.indexOf('--settings') + 1]!);
   expect(settings.permissions.deny).toContain('Edit');
   expect(settings.permissions.deny).toContain('Write');
+});
+
+test('ops attach marks the client and clears the session marker', () => {
+  expect(opsAttachEnv({ TACK_ATTACHED_SESSION: 'old', OTHER: 'value' }, true)).toEqual({ TACK_ATTACHED_OPS: '1', OTHER: 'value' });
+  expect(opsAttachEnv({ TACK_ATTACHED_SESSION: 'old', TACK_ATTACHED_OPS: '1', OTHER: 'value' }, false)).toEqual({ OTHER: 'value' });
+  expect(statusHintText('ops', 'C-b', false, 'tack ops')).toContain('tack bug: C-b B');
+  expect(statusHintText('ops', 'C-b', false, 'tack ops')).not.toContain('C-b R');
 });
