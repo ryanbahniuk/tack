@@ -1,4 +1,5 @@
 import { launchArgv } from "../runtimes/gateway";
+import { QUIET_RUNTIME_DRIFT_ENV, withoutQuietRuntimeDrift } from "../runtimes/resolve";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,7 +103,7 @@ export function tmuxEnsureWorkspaceSession(agentId: string, cwd: string, env: Re
   const name = tmuxWorkspaceSessionName(agentId);
   try {
     if (spawn("tmux", tmuxArgs("has-session", "-t", `=${name}`), { stdio: "ignore", timeout: 3000 }).status === 0) return true;
-    return spawn("tmux", tmuxArgs("new-session", "-d", "-s", name, "-c", cwd, "env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), shell), { env: process.env, stdio: "ignore", timeout: 3000 }).status === 0;
+    return spawn("tmux", tmuxArgs("new-session", "-d", "-s", name, "-c", cwd, "env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), shell), { env: withoutQuietRuntimeDrift(), stdio: "ignore", timeout: 3000 }).status === 0;
   } catch { return false; }
 }
 
@@ -181,17 +182,21 @@ export function tmuxListSessions(spawn: typeof spawnSync = spawnSync): Set<strin
  * following `;`-chained `set-option` commands — there's no `--` terminator. Spec env
  * is applied with an `env` prefix on the pane command rather than tmux's `-e` (which
  * older tmux lacks, and which wouldn't reach a pane spawned by a running server).
+ * The quiet-drift variable travels only in that prefix: a server started with it
+ * would hand it to every later pane, including CLI-started ones and shells.
  */
 export function tmuxEnsureSession(sessionId: string, cwd: string, spec: InteractiveSpec, reopenCommand?: string): boolean {
   const name = tmuxSessionName(sessionId);
   if (tmuxHasSession(name)) return true;
-  const envPrefix = spec.env
-    ? ["env", ...Object.entries(spec.env).map(([k, v]) => `${k}=${v}`)]
+  const quiet = process.env[QUIET_RUNTIME_DRIFT_ENV];
+  const env = quiet ? { ...spec.env, [QUIET_RUNTIME_DRIFT_ENV]: quiet } : spec.env;
+  const envPrefix = env
+    ? ["env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`)]
     : [];
   const created = spawnSync(
     "tmux",
     tmuxArgs("new-session", "-d", "-s", name, "-c", cwd, ...envPrefix, ...launchArgv(spec)),
-    { env: process.env, stdio: "ignore" },
+    { env: withoutQuietRuntimeDrift(), stdio: "ignore" },
   );
   if (created.status !== 0) return false;
   tmuxBindNewSessionKey();

@@ -16,6 +16,9 @@ export {
   managedRuntimeBin,
   managedRuntimeDir,
   DEFAULT_VERSION_POLICY,
+  QUIET_RUNTIME_DRIFT_ENV,
+  quietRuntimeDriftWarnings,
+  withoutQuietRuntimeDrift,
   type ResolvedRuntime,
 } from "./resolve";
 export {
