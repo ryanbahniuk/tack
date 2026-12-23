@@ -348,7 +348,7 @@ export async function gitAsync(
     stdin: opts.stdin === undefined ? "ignore" : new Blob([opts.stdin]),
     stdout: "pipe",
     stderr: "pipe",
-    ...(opts.env ? { env: opts.env } : {}),
+    env: opts.env ?? process.env,
   });
   // Kill on timeout rather than abandoning the promise, so a hung fetch can't leak a
   // git process past the caller giving up on it.

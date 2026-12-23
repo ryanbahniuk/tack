@@ -5,7 +5,7 @@ import { modelForRole, resolveModel } from '../config/load';
 import type { TackConfig } from '../config/schema';
 import { LOGS_DIR, opsDir, TACK_HOME } from '../paths';
 import { selectRuntime, resolveModelRuntime, pricingFor } from '../runtimes';
-import { checkGatewaySupervisor } from '../runtimes/gateway';
+import { checkGatewaySupervisor, launchArgv } from '../runtimes/gateway';
 import { costFromPricing } from '../runtimes/pricing';
 import { upsertOperationalConversation } from '../db';
 import type { RunOptions } from '../runtimes/types';
@@ -86,7 +86,7 @@ export async function launchOps(config: TackConfig, restart = false): Promise<{ 
     useTmux = available && tmuxEnsureSession('ops', cwd, spec, 'tack ops');
   }
   if (useTmux) tmuxSetStatusHint('ops', 'tack ops');
-  const command = useTmux ? ['tmux', ...tmuxAttachArgs(name)] : [spec!.command, ...spec!.args];
+  const command = useTmux ? ['tmux', ...tmuxAttachArgs(name)] : launchArgv(spec!);
   const env = useTmux ? tmuxClientEnv() : { ...process.env, ...spec!.env };
   delete env.TACK_ATTACHED_SESSION;
   const proc = Bun.spawn(command, { cwd, env, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' });

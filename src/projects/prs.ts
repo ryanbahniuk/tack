@@ -85,7 +85,7 @@ interface ProcResult {
  * — but a missing binary still surfaces as a rejected spawn, which callers catch.
  */
 async function run(cmd: string[], cwd: string): Promise<ProcResult> {
-  const proc = Bun.spawn(cmd, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(cmd, { cwd, env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -209,7 +209,7 @@ export async function fetchPrForLink(repoPath: string, number: number): Promise<
 async function ghPrListAsync(repoPath: string): Promise<GhPr[]> {
   const proc = Bun.spawn(
     ["gh", "pr", "list", "--state", "all", "--limit", "200", "--json", "number,url,title,state,headRefName,mergeable,mergedAt"],
-    { cwd: repoPath, stdout: "pipe", stderr: "pipe" },
+    { cwd: repoPath, env: process.env, stdout: "pipe", stderr: "pipe" },
   );
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(proc.stdout).text(),

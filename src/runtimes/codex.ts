@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { gatewayCommand, checkGatewayLauncher } from "./gateway";
+import { gatewayCommand, gatewayEnv, checkGatewayLauncher } from "./gateway";
 import { isHttpMcpServer, ModelSchema, type Model } from "../config/schema";
 import { versionFromId } from "./catalog";
 import type {
@@ -71,7 +71,7 @@ export class CodexRuntime implements Runtime {
       const cmd = this.buildCmd(opts);
       const stream = streamJson(cmd, {
         cwd: opts.cwd,
-        env: opts.env,
+        env: gatewayEnv(opts.model, opts.env),
         logPath: opts.logPath,
         signal: opts.signal,
       });
@@ -175,10 +175,10 @@ export class CodexRuntime implements Runtime {
     // can't pre-assign an id, so a fresh interactive run has no sessionRef.
     if (opts.resume && opts.sessionRef) {
       const [command, ...args] = gatewayCommand(opts.model, opts.bin, ["resume", opts.sessionRef, ...flags, ...prompt]);
-      return { command: command!, args };
+      return { command: command!, args, ...(opts.model.launcher ? { gateway: true } : {}) };
     }
     const [command, ...args] = gatewayCommand(opts.model, opts.bin, [...flags, ...prompt]);
-    return { command: command!, args };
+    return { command: command!, args, ...(opts.model.launcher ? { gateway: true } : {}) };
   }
 
   /**

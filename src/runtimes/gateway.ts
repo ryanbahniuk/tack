@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { basename } from "node:path";
 import type { Model } from "../config/schema";
+import { selfCommand } from "../process/self";
+import type { InteractiveSpec } from "./types";
 
 const MIN_ORI_VERSION = [0, 15, 6] as const;
 
@@ -37,6 +39,48 @@ export function gatewayCommand(model: Model, bin: string, args: string[]): strin
   if (!model.launcher) return [bin, ...args];
   return [model.launcher.bin, ...model.launcher.args, "--model", model.id,
     ...(model.effort ? ["--reasoning-effort", model.effort] : []), "--", ...args];
+}
+
+export const PRE_GATEWAY_ENV = "TACK_PRE_GATEWAY_ENV";
+
+const GATEWAY_VARS = new Set([
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+  "CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK",
+  "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+  "ENABLE_TOOL_SEARCH",
+]);
+const isGatewayVar = (name: string) => name.startsWith("ANTHROPIC_") || GATEWAY_VARS.has(name);
+
+type Env = Record<string, string | undefined>;
+
+export function preGatewayEnv(env: Env = process.env): string {
+  return JSON.stringify(Object.fromEntries(Object.entries(env).filter(([name]) => isGatewayVar(name))));
+}
+
+export function restorePreGatewayEnv(env: Env = process.env): void {
+  const marker = env[PRE_GATEWAY_ENV];
+  if (marker === undefined) return;
+  delete env[PRE_GATEWAY_ENV];
+  let saved: unknown;
+  try { saved = JSON.parse(marker); } catch { return; }
+  if (!saved || typeof saved !== "object") return;
+  for (const name of Object.keys(env)) if (isGatewayVar(name)) delete env[name];
+  Object.assign(env, saved);
+}
+
+export function gatewayEnv(model: Model, env?: Record<string, string>): Record<string, string> | undefined {
+  if (!model.launcher) return env;
+  return { ...env, [PRE_GATEWAY_ENV]: preGatewayEnv({ ...process.env, ...env }) };
+}
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+export function launchArgv(spec: InteractiveSpec, snapshot = selfCommand(["__pre-gateway-env"])): string[] {
+  if (!spec.gateway) return [spec.command, ...spec.args];
+  // Captured inside the launched process: a tmux pane has the tmux server's env, not
+  // ours, and passing the values as arguments would expose API keys in `ps`.
+  const read = [snapshot.command, ...snapshot.args].map(shellQuote).join(" ");
+  return ["/bin/sh", "-c", `${PRE_GATEWAY_ENV}="$(${read})"; export ${PRE_GATEWAY_ENV}; exec "$@"`, "sh", spec.command, ...spec.args];
 }
 
 export function checkGatewayLauncher(model: Model): void {

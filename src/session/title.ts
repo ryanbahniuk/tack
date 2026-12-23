@@ -109,7 +109,10 @@ export async function generateSessionTitle(config: TackConfig, sessionId: string
     logPath: join(cwd, "title.log"),
   }), { kind: "title", sessionId, model })) {
     if (ev.type === "text") out += ev.text;
-    else if (ev.type === "done") summary = ev.summary ?? "";
+    else if (ev.type === "done") {
+      if (!ev.ok) throw new Error(`Titling session ${sessionId} failed: ${out || ev.summary || "no output"}`);
+      summary = ev.summary ?? "";
+    }
     else if (ev.type === "error") throw new Error(ev.message);
   }
 

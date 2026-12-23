@@ -8,7 +8,7 @@ export function openUrl(url: string): void {
         ? ["cmd", "/c", "start", "", url]
         : ["xdg-open", url];
   try {
-    Bun.spawn(cmd, { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    Bun.spawn(cmd, { env: process.env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   } catch {
     /* no opener available — the URL is still visible on screen to copy */
   }
