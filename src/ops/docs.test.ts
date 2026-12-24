@@ -1,13 +1,15 @@
 import { expect, test } from 'bun:test';
 import { docsIndex, findSection, parseSections, searchDocs } from './docs';
 
-test('embedded README and SPEC contain sections and exclude fenced shell comments', () => {
+test('embedded README, SPEC and GUARDRAILS contain sections and exclude fenced shell comments', () => {
   const index = docsIndex();
   expect(index.some(s => s.doc === 'readme')).toBe(true);
   expect(index.some(s => s.doc === 'spec')).toBe(true);
+  expect(index.some(s => s.doc === 'guardrails')).toBe(true);
   expect(index.some(s => s.heading.startsWith('Always use a throwaway state root'))).toBe(false);
   expect(findSection('readme', index.find(s => s.doc === 'readme')!.id).text.length).toBeGreaterThan(0);
   expect(findSection('spec', index.find(s => s.doc === 'spec')!.id).text.length).toBeGreaterThan(0);
+  expect(findSection('guardrails', 'Supervisor').text.length).toBeGreaterThan(0);
 });
 
 test('fenced headings stay in their parent and parent sections include subsections', () => {

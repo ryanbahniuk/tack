@@ -1,7 +1,8 @@
 import readme from '../../README.md' with { type: 'text' };
 import spec from '../../SPEC.md' with { type: 'text' };
+import guardrails from '../../GUARDRAILS.md' with { type: 'text' };
 
-export type Doc = 'readme' | 'spec';
+export type Doc = 'readme' | 'spec' | 'guardrails';
 export type Section = { doc: Doc; id: string; heading: string; level: number; text: string };
 
 export function parseSections(doc: Doc, markdown: string): Section[] {
@@ -31,7 +32,7 @@ export function parseSections(doc: Doc, markdown: string): Section[] {
   });
 }
 
-const sections = [...parseSections('readme', readme), ...parseSections('spec', spec)];
+const sections = [...parseSections('readme', readme), ...parseSections('spec', spec), ...parseSections('guardrails', guardrails)];
 export function docsIndex(source: Section[] = sections) {
   return source.map(({ doc, id, heading, level }) => ({ doc, id, heading, level }));
 }
