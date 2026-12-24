@@ -1,14 +1,15 @@
 import { bootDependencies } from "../boot/dependencies";
 import { prepareAgent } from "../agent/execute";
 import type { TackConfig } from "../config/schema";
-import { getAgent, getDb, getSession, listAgents, listSessionPrs, setAgentError, setAgentStatus, setAgentWorktree } from "../db";
+import { getAgent, getDb, getSession, listAgents, listSessionPrs, releasePrimaryLock, setAgentError, setAgentStatus, setAgentWorktree } from "../db";
 import { checkModelOffered } from "../runtimes/availability";
-import { ensurePrWorktree } from "../worktree/worktree";
+import { acquirePrimaryWorktree, ensurePrWorktree } from "../worktree/worktree";
 import { carryOverScreenshots, readScreenshotManifest, readScreenshotPublish, readChecks, writeChecks, writeFrontend } from "../screenshot/attach";
 import { bringClientsToScreenshot, returnClientsToSupervisor, screenshotAttachCommand, screenshotModel, screenshotSessionNote, startScreenshotTmux } from "../screenshot/session";
 import { isTerminalAgentStatus } from "../cli/follow";
 import { stopAgent } from "./lifecycle";
 import { resolveSessionPr } from "./pr-ref";
+import { isAlive } from "../process/self";
 
 /**
  * Starts an attended screenshot session for one open session PR (supervisor
@@ -62,20 +63,33 @@ export function startScreenshot(
   writeFrontend(sessionId, agent.id, selected.name);
   let worktreePath: string;
   try {
-    const worktree = (deps.worktree ?? ensurePrWorktree)(project.path, session.id, agent.id, pr.head_branch);
+    const worktree = deps.worktree ? deps.worktree(project.path, session.id, agent.id, pr.head_branch)
+      : acquirePrimaryWorktree(project.path, session.id, project.name, pr.head_branch, agent.id, process.pid);
     setAgentWorktree(agent.id, worktree.path, worktree.branch);
-    getDb().prepare("UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
+    getDb().prepare("UPDATE agents SET diff_base = ? WHERE id = ?").run(worktree.base, agent.id);
     worktreePath = worktree.path;
   } catch (error) {
+    releasePrimaryLock(session.id, project.name, agent.id);
     setAgentError(agent.id, `Could not check out ${tag}: ${(error as Error).message}`);
     setAgentStatus(agent.id, "failed");
     throw error;
   }
-  const unpublished = [...shots].reverse().find((a) => ["not_published", "failed"].includes(readScreenshotPublish(sessionId, a.id)?.status ?? ""));
-  const carried = unpublished ? carryOverScreenshots(sessionId, unpublished.id, agent.id).length : 0;
-  if (unpublished) writeChecks(sessionId, agent.id, readChecks(sessionId, unpublished.id));
-  const launched = (deps.launch ?? startScreenshotTmux)(sessionId, { id: agent.id, worktree_path: worktreePath });
-  const switchedClients = launched && switchClients ? (deps.bringClients ?? bringClientsToScreenshot)(sessionId, agent.id) : 0;
+  let carried = 0;
+  let launched: boolean;
+  try {
+    const unpublished = [...shots].reverse().find((a) => ["not_published", "failed"].includes(readScreenshotPublish(sessionId, a.id)?.status ?? ""));
+    carried = unpublished ? carryOverScreenshots(sessionId, unpublished.id, agent.id).length : 0;
+    if (unpublished) writeChecks(sessionId, agent.id, readChecks(sessionId, unpublished.id));
+    launched = (deps.launch ?? startScreenshotTmux)(sessionId, { id: agent.id, worktree_path: worktreePath });
+  }
+  catch (error) {
+    releasePrimaryLock(session.id, project.name, agent.id);
+    setAgentError(agent.id, (error as Error).message);
+    setAgentStatus(agent.id, "failed");
+    throw error;
+  }
+  let switchedClients = 0;
+  try { if (launched && switchClients) switchedClients = (deps.bringClients ?? bringClientsToScreenshot)(sessionId, agent.id); } catch {}
   return {
     switchedClients,
     frontend: selected.name,
@@ -111,6 +125,7 @@ export function stopScreenshot(
   let returnedClients = 0;
   try { returnedClients = (deps.returnClients ?? returnClientsToSupervisor)(sessionId, agentId); } catch {}
   (deps.stop ?? stopAgent)(agentId);
+  if (!isAlive(agent.pid)) releasePrimaryLock(sessionId, agent.project_name, agentId);
   const attachedScreenshots = readScreenshotManifest(sessionId, agentId).length;
   const pr = agent.session_pr_id ? listSessionPrs(sessionId).find((p) => p.id === agent.session_pr_id)?.number ?? null : null;
   return {
