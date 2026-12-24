@@ -298,7 +298,7 @@ describe("migration from session READMEs", () => {
     try {
       migrate(db);
       db.exec(`DROP TABLE primary_worktree_locks;
-        DELETE FROM _migrations WHERE version = 41;
+        DELETE FROM _migrations WHERE version >= 41;
         INSERT INTO sessions (id, title, status, created_at, updated_at, readme_url)
         VALUES ('s', 'Saved', 'active', 't', 't', 'https://example.com/page');
         INSERT INTO session_projections (id, session_id, connection, kind, format, url, created_at, updated_at)
@@ -310,12 +310,28 @@ describe("migration from session READMEs", () => {
     } finally { db.close(); }
   });
 
+  test("upgrades a database that applied review-only links as migration 41", () => {
+    const db = new Database(":memory:");
+    try {
+      migrate(db);
+      db.exec(`DROP TABLE primary_worktree_locks;
+        DELETE FROM _migrations WHERE version = 42;
+        UPDATE _migrations SET name = 'session_pr_review_only' WHERE version = 41;`);
+      migrate(db);
+      expect(db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'primary_worktree_locks'").get())
+        .toEqual({ name: "primary_worktree_locks" });
+      expect(db.query("SELECT version, name FROM _migrations WHERE version >= 41 ORDER BY version").all()).toEqual([
+        { version: 41, name: "primary_worktree_locks" }, { version: 42, name: "session_pr_review_only" },
+      ]);
+    } finally { db.close(); }
+  });
+
   test("upgrades a database that already applied the primary lock migration as version 40", () => {
     const db = new Database(":memory:");
     try {
       migrate(db);
       db.exec(`DROP TABLE session_projections;
-        DELETE FROM _migrations WHERE version = 41;
+        DELETE FROM _migrations WHERE version >= 41;
         UPDATE _migrations SET name = 'primary_worktree_locks' WHERE version = 40;
         INSERT INTO sessions (id, title, status, created_at, updated_at, readme_url)
         VALUES ('s', 'Saved', 'active', 't', 't', 'https://example.com/page');
@@ -326,6 +342,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT holder_agent_id FROM primary_worktree_locks").all()).toEqual([{ holder_agent_id: "agent" }]);
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
         { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
+        { version: 42, name: "session_pr_review_only" },
       ]);
       migrate(db);
       expect(db.query("SELECT COUNT(*) AS count FROM session_projections").get()).toEqual({ count: 1 });

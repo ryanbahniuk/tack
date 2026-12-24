@@ -261,7 +261,8 @@ export class ClaudeRuntime implements Runtime {
     // this tool" line; a permissions `ask` rule in (4) backs it up so the prompt is
     // guaranteed even against the server-wide allow rules.
     if (opts.approvalTools?.length) {
-      const reason = opts.approvalPrompt ?? "Approve this action?";
+      for (const tool of opts.approvalTools) {
+      const reason = opts.approvalPrompts?.[tool] ?? opts.approvalPrompt ?? "Approve this action?";
       const payload = JSON.stringify({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -271,8 +272,8 @@ export class ClaudeRuntime implements Runtime {
       });
       // A plain hook command echoes the decision JSON on stdout for Claude to read.
       const command = shellJoin(["printf", "%s", payload]);
-      for (const tool of opts.approvalTools)
-        preToolUse.push({ matcher: tool, hooks: [{ type: "command", command }] });
+      preToolUse.push({ matcher: tool, hooks: [{ type: "command", command }] });
+      }
     }
     for (const hook of opts.preToolUseHooks ?? [])
       preToolUse.push({ matcher: hook.matcher, hooks: [{ type: "command", command: shellJoin([hook.command, ...hook.args]) }] });

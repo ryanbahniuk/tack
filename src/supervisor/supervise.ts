@@ -33,6 +33,7 @@ import { uuid } from "../util/id";
 import {
   SUPERVISOR_APPROVAL_PROMPT,
   SUPERVISOR_APPROVAL_TOOLS,
+  SUPERVISOR_ALWAYS_APPROVAL_TOOLS,
   SUPERVISOR_MCP_NAME,
   SUPERVISOR_TOOL_TIMEOUT_SEC,
   SUPERVISOR_PLAN_APPROVAL_TOOL,
@@ -352,9 +353,9 @@ export async function superviseInteractive(opts: {
     onTurnError: selfCommand(["__turn-error", session.id]),
     // With auto-open off, keep opening a PR behind an explicit per-call human ok even
     // after plan approval. With it on (default), open_pr rides the server-wide allow.
-    ...(config.autoOpenPrs
-      ? {}
-      : { approvalTools: SUPERVISOR_APPROVAL_TOOLS, approvalPrompt: SUPERVISOR_APPROVAL_PROMPT }),
+    approvalTools: [...SUPERVISOR_ALWAYS_APPROVAL_TOOLS, ...(config.autoOpenPrs ? [] : SUPERVISOR_APPROVAL_TOOLS)],
+    approvalPrompt: SUPERVISOR_APPROVAL_PROMPT,
+    approvalPrompts: Object.fromEntries(SUPERVISOR_ALWAYS_APPROVAL_TOOLS.map((tool) => [tool, "Post these comments on the PR?"])),
     logPath: join(LOGS_DIR, session.id, "supervisor.log"),
   };
   const spec = runtime.interactiveCommand(runOpts);

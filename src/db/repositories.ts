@@ -242,6 +242,7 @@ export interface SessionPrRow {
   body_ref: string | null;
   /** When `link_pr` adopted this existing PR into the session; null for PRs Tack opened. */
   linked_at: string | null;
+  review_only: number;
   /** This PR's own auto-fix switch (1/0). Effective auto-fix also needs the
    * session's `pr_fix_enabled`; see `prAutoFixEnabled`. */
   pr_fix_enabled: number;

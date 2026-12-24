@@ -677,6 +677,39 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     }
   });
 
+  test("explicit comments carry attribution and reply to the thread root", async () => {
+    const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+    const configModule = await import("../src/config/load");
+    const { approveSessionPlan } = await import("../src/db");
+    const { runSupervisorServer } = await import("../src/mcp/supervisor-server");
+    const prId = freshPr();
+    const sessionId = (getDb().query("SELECT session_id FROM session_prs WHERE id = ?").get(prId) as { session_id: string }).session_id;
+    approveSessionPlan(sessionId);
+    insertPrFeedback({ sessionPrId: prId, sourceId: "123", sourceKind: "review_thread", inReplyTo: "999", bodyRef: "/unused" });
+    const cfg = { projects: [{ name: "app", path: "/unused" }] } as unknown as TackConfig;
+    const reply = spyOn(prs, "postReviewThreadReply").mockResolvedValue("reply-url");
+    const review = spyOn(prs, "postPrReview").mockResolvedValue("review-url");
+    const issue = spyOn(prs, "postIssueComment").mockResolvedValue("issue-url");
+    let state = "OPEN";
+    const spies = [reply, review, issue, spyOn(prs, "ghViewerLogin").mockResolvedValue("me"),
+      spyOn(prs, "fetchPrForLink").mockImplementation(async () => ({ state, mergedAt: null }) as Awaited<ReturnType<typeof prs.fetchPrForLink>>),
+      spyOn(configModule, "loadConfig").mockResolvedValue(cfg), spyOn(McpServer.prototype, "connect").mockResolvedValue()];
+    const register = spyOn(McpServer.prototype, "registerTool");
+    try {
+      await runSupervisorServer(sessionId);
+      const tool = (name: string) => register.mock.calls.find((call) => call[0] === name)![2] as unknown as (args: unknown) => Promise<unknown>;
+      await tool("post_pr_comments")({ pr: 7, body: "Hello", inline: [{ path: "a", line: 1, side: "RIGHT", body: "Inline" }], replies: [{ sourceId: "123", body: "Reply" }] });
+      expect(reply.mock.calls[0]![2]).toBe("123");
+      for (const body of [issue.mock.calls[0]![2], review.mock.calls[0]![2][0]!.body, reply.mock.calls[0]![3]]) {
+        expect(body).toContain(agentAttribution("me"));
+        expect(body).toContain(PR_WATCH_MARKER);
+      }
+      for (state of ["CLOSED", "MERGED"]) await expect(tool("post_pr_comments")({ pr: 7, body: "No" })).rejects.toThrow();
+      getDb().query("UPDATE session_prs SET review_only = 1 WHERE id = ?").run(prId);
+      await expect(tool("fix_pr")({ pr: 7 })).rejects.toThrow(/post_pr_comments/);
+    } finally { register.mockRestore(); for (const spy of spies.reverse()) spy.mockRestore(); }
+  });
+
   test("a supervisor fix_pr posts a new thread reply on a comment an earlier run already answered", async () => {
     const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
     const configModule = await import("../src/config/load");
