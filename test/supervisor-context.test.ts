@@ -247,3 +247,12 @@ test("supervisor distinguishes installer, Bun and PATH sandbox failures", () => 
   const body = context(true);
   for (const phrase of ["/**/credentials/**", "regenerate any hand-written migration or structure dump", "exact per-project `unsandboxedCommands` entry"]) expect(body).toContain(phrase);
 });
+
+describe("supervisor context: reading PR code", () => {
+  test("points at read_pr for questions about a PR's code, including a linked one, without a plan", () => {
+    const body = context(false);
+    expect(body).toContain("- `read_pr` —");
+    expect(body).toContain("Never tell the human the diff is");
+    expect(body).toContain("is answered with `read_pr`");
+  });
+});

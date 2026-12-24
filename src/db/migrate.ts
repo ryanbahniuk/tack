@@ -35,6 +35,37 @@ function copySessionReadmes(db: Database): void {
   }
 }
 
+const projectionSchema = `
+    CREATE TABLE IF NOT EXISTS session_projections (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      connection TEXT NOT NULL, kind TEXT NOT NULL, format TEXT NOT NULL, title TEXT, source_ref TEXT, url TEXT,
+      hand_edited INTEGER NOT NULL DEFAULT 0, content_hash TEXT, error TEXT, generated_at TEXT, edited_at TEXT,
+      published_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_projections_session ON session_projections(session_id);
+`;
+
+const primaryLockSchema = `
+    CREATE TABLE IF NOT EXISTS primary_worktree_locks (
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      project_name TEXT NOT NULL,
+      holder_agent_id TEXT NOT NULL,
+      pid INTEGER NOT NULL,
+      acquired_at TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('run', 'manual')),
+      PRIMARY KEY (session_id, project_name)
+    );
+  `;
+
+function recoverProjectionMigration(db: Database): void {
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_projections'").get();
+  if (!table) {
+    db.exec(projectionSchema);
+    copySessionReadmes(db);
+    db.prepare("UPDATE _migrations SET name = 'session_projections' WHERE version = 40 AND name IN ('primary_worktree_locks', 'session_pr_author')").run();
+  }
+}
+
 /**
  * New Tack's schema. Two entities only — Session and Agent (no Run). Every column
  * that could hold a large blob is a `*_ref` path into the artifacts directory,
@@ -542,15 +573,17 @@ const migrations: Migration[] = [
     );
     CREATE INDEX IF NOT EXISTS todos_open_position ON todos (completed_at, position);
   ` },
-  { version: 40, name: "session_projections", sql: `
-    CREATE TABLE IF NOT EXISTS session_projections (
-      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-      connection TEXT NOT NULL, kind TEXT NOT NULL, format TEXT NOT NULL, title TEXT, source_ref TEXT, url TEXT,
-      hand_edited INTEGER NOT NULL DEFAULT 0, content_hash TEXT, error TEXT, generated_at TEXT, edited_at TEXT,
-      published_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS session_projections_session ON session_projections(session_id);
-  `, run: copySessionReadmes },
+  { version: 40, name: "session_projections", sql: projectionSchema, run: copySessionReadmes },
+  { version: 41, name: "primary_worktree_locks", sql: primaryLockSchema, run: recoverProjectionMigration },
+  { version: 42, name: "session_pr_review_only", sql: primaryLockSchema, run: (db) => {
+    db.prepare("UPDATE _migrations SET name = 'primary_worktree_locks' WHERE version = 41 AND name = 'session_pr_review_only'").run();
+  }, addColumns: [{ table: "session_prs", column: "review_only", type: "INTEGER NOT NULL DEFAULT 0" }] },
+  { version: 43, name: "session_pr_author", sql: ``, addColumns: [
+    { table: "session_prs", column: "author_login", type: "TEXT" },
+    { table: "session_prs", column: "review_only", type: "INTEGER NOT NULL DEFAULT 0" },
+  ], run: (db) => {
+    db.prepare("UPDATE _migrations SET name = 'session_pr_review_only' WHERE version = 42 AND name = 'session_pr_author'").run();
+  } },
 ];
 
 /** Applies any pending migrations in a single transaction. */

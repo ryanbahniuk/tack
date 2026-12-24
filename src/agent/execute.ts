@@ -25,6 +25,7 @@ import {
   setAgentUsage,
   setAgentWorktree,
   getSessionPr,
+  getPrimaryLock,
   type AgentKind,
   type AgentRow,
   type SessionRow,
@@ -33,7 +34,7 @@ import { getDb } from "../db";
 import { appendAgentArtifact, readArtifact, writeAgentArtifact } from "../artifacts/store";
 import { buildAgentContext } from "../context/build";
 import { TASK_TIMEOUT_MS } from "./task";
-import { ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, sessionWorktreesRoot, worktreeDiff, type Worktree } from "../worktree/worktree";
+import { acquirePrimaryWorktree, ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, primaryWorktreePath, sessionWorktreesRoot, worktreeDiff, type Worktree } from "../worktree/worktree";
 import { routedPricing, resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
 import { selfCommand } from "../process/self";
@@ -90,7 +91,7 @@ export function prepareAgent(input: {
 export async function* runAgent(
   agentId: string,
   config: TackConfig,
-  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch } = {},
+  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch; signal?: AbortSignal } = {},
 ): AsyncGenerator<AgentEvent, { ok: boolean; agent: AgentRow }> {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
@@ -137,7 +138,8 @@ export async function* runAgent(
   setAgentWorktree(agent.id, worktree.path, worktree.branch);
 
   // Persist the baseline for later review spawns as well as continuations.
-  getDb().prepare("UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
+  getDb().prepare(agent.kind === "pr_fix" && worktree.path === primaryWorktreePath(agent.session_id, project.name)
+    ? "UPDATE agents SET diff_base = ? WHERE id = ?" : "UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
   const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
   const persona = agent.kind === "review" ? resolvePersona(config, agent.persona ?? "") : undefined;
   const shared = latestSharedContext(session.id);
@@ -226,6 +228,7 @@ export async function* runAgent(
     mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }],
     logPath,
     sandbox,
+    signal: options.signal,
   })) {
     if (firstEvent) { firstEvent = false; setPhase("waiting for first response"); }
     if (!firstResponse && ev.type !== "session") {
@@ -303,9 +306,14 @@ export async function* runAgent(
  * or its own reset to the PR head (fresh), each with that run's `diff_base`.
  */
 function agentWorktree(agent: AgentRow, repoPath: string, project: string, config: TackConfig, onPhase: (label: string) => void): Worktree {
+  if (agent.worktree_path === primaryWorktreePath(agent.session_id, project) && (agent.continues_agent_id || agent.continuation_prompt_ref)) {
+    const lock = getPrimaryLock(agent.session_id, project);
+    if (lock?.holder_agent_id !== agent.id || lock.pid !== process.pid)
+      throw new Error(`Continuation ${agent.id} no longer holds its primary worktree lock`);
+  }
   // Never replace a disappeared lineage cwd with a cold checkout: the runtime
   // conversation is tied to the original directory.
-  if ((agent.continues_agent_id || agent.continuation_prompt_ref) &&
+  if ((agent.continues_agent_id || (agent.continuation_prompt_ref && (agent.kind !== "pr_fix" || agent.worktree_path))) &&
       (!agent.worktree_path || !existsSync(agent.worktree_path)))
     throw new Error(`Continuation worktree for ${agent.id} is missing`);
   if (agent.continues_agent_id) {
@@ -336,7 +344,9 @@ function agentWorktree(agent: AgentRow, repoPath: string, project: string, confi
     const pr = agent.session_pr_id ? getSessionPr(agent.session_pr_id) : null;
     if (!pr?.head_branch)
       throw new Error(`PR-fix agent ${agent.id} has no PR head branch to work on (session_pr_id=${agent.session_pr_id})`);
-    return ensurePrWorktree(repoPath, agent.session_id, agent.id, pr.head_branch);
+    if (existsSync(join(sessionWorktreesRoot(agent.session_id), agent.id)))
+      return ensurePrWorktree(repoPath, agent.session_id, agent.id, pr.head_branch);
+    return acquirePrimaryWorktree(repoPath, agent.session_id, project, pr.head_branch, agent.id, process.pid);
   }
   return ensureWorktree(repoPath, agent.session_id, agent.id, project, config, onPhase);
 }

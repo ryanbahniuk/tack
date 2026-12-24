@@ -29,6 +29,7 @@ import {
   getAgent,
   insertPrFeedback,
   listAgentPrFeedback,
+  listPrFixAgents,
   listUnassignedPrFeedback,
   setAgentWorktree,
   createSession,
@@ -47,6 +48,25 @@ import { createWakeableSleep, postFix, prFixCommitSubject, triggerPrWatch, prFix
 import * as prs from "../src/projects/prs";
 import { writePrDescription, readPrDescription, readArtifact, writePrFeedbackArtifact } from "../src/artifacts/store";
 import type { Project, RuntimeKind, TackConfig } from "../src/config/schema";
+
+test("a PR fix waits on the same pending record while its primary is held", async () => {
+  const { acquirePrimaryLock, releasePrimaryLock } = await import("../src/db");
+  const { runAgentToCompletion } = await import("../src/agent/detached");
+  const session = createSession({ title: "locked fix" });
+  upsertSessionPr({ sessionId: session.id, projectName: "app", number: 7, url: `${PR_URL}/${session.id}`, state: "open", headBranch: "pr" });
+  const pr = listSessionPrs(session.id)[0]!;
+  const agent = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id, model: "test" });
+  const cfg = { projects: [{ name: "app", path: "/missing-primary-test" }], models: [{ key: "test", id: "test", runtime: "codex" }], roles: { agent: ["test"] }, prWatch: { enabled: false } } as unknown as TackConfig;
+  expect(acquirePrimaryLock(session.id, "app", "human", process.pid, "manual").ok).toBe(true);
+  const running = runAgentToCompletion(agent.id, cfg, { preflight: { modelKey: "test", runtime: "codex", bin: "codex", version: "test", modelOffered: true } });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(getAgent(agent.id)).toMatchObject({ status: "pending", activity: expect.stringContaining("human") });
+    expect(listPrFixAgents(pr.id).map(a => a.id)).toEqual([agent.id]);
+  } finally { releasePrimaryLock(session.id, "app", "human"); }
+  await running;
+  expect(getAgent(agent.id)?.status).toBe("failed");
+});
 
 const SIGNATURE = "— Sent from octo's AI agent";
 
@@ -574,6 +594,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       spyOn(configModule, "loadConfig").mockResolvedValue(cfg),
       spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }),
       spyOn(detached, "spawnAgentRunner").mockReturnValue(123),
+      spyOn(prs, "ghViewerLogin").mockResolvedValue("bob"),
       spyOn(prs, "fetchPrStatus").mockResolvedValue(status({ comments: [{ id: "IC_context", author: { login: "reviewer" }, body: "Please consider this." }, { id: "IC_answer", author: { login: "author" }, body: "The author already answered." }] })),
       spyOn(prs, "fetchReviewThreads").mockResolvedValue([]),
       spyOn(watch, "spawnPrWatcher").mockReturnValue(null),
@@ -584,11 +605,13 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     try {
       await runSupervisorServer(pr.session_id);
       const call = register.mock.calls.find(([name]) => name === "fix_pr")!;
-      const fix = call[2] as unknown as (args: { pr: number; prompt?: string; fresh?: boolean }) => Promise<{
+      const fix = call[2] as unknown as (args: { pr: number; prompt?: string; fresh?: boolean; allowOtherAuthor?: boolean }) => Promise<{
         content: Array<{ text: string }>;
       }>;
       expect(prFixCapReached(prId, cfg)).toEqual({ reached: true, runs: 1 });
-      const result = await fix({ pr: 7, prompt: "Please rename the widget", fresh: true });
+      getDb().query("UPDATE session_prs SET linked_at = ?, author_login = ?, pr_fix_enabled = 0 WHERE id = ?").run("now", "alice", prId);
+      await expect(fix({ pr: 7 })).rejects.toThrow("authored by @alice");
+      const result = await fix({ pr: 7, prompt: "Please rename the widget", fresh: true, allowOtherAuthor: true });
       expect(JSON.parse(result.content[0]!.text)).toMatchObject({
         agentId: failed.id, requeued: true, lineage: "fresh", continued: null, fallbackReason: "fresh requested",
       });
@@ -599,6 +622,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       expect(listPrFixAgents(prId)).toHaveLength(1);
       expect(listPrFixRuns(failed.id).map((r) => r.origin)).toEqual(["auto", "supervisor"]);
       expect(prFixCapReached(prId, cfg)).toEqual({ reached: true, runs: 1 });
+      getDb().query("UPDATE session_prs SET author_login = NULL WHERE id = ?").run(prId);
       await expect(fix({ pr: 7 })).rejects.toThrow("already running or awaiting its push/replies");
     } finally {
       register.mockRestore();
@@ -655,6 +679,39 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       register.mockRestore();
       for (const spy of spies.reverse()) spy.mockRestore();
     }
+  });
+
+  test("explicit comments carry attribution and reply to the thread root", async () => {
+    const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+    const configModule = await import("../src/config/load");
+    const { approveSessionPlan } = await import("../src/db");
+    const { runSupervisorServer } = await import("../src/mcp/supervisor-server");
+    const prId = freshPr();
+    const sessionId = (getDb().query("SELECT session_id FROM session_prs WHERE id = ?").get(prId) as { session_id: string }).session_id;
+    approveSessionPlan(sessionId);
+    insertPrFeedback({ sessionPrId: prId, sourceId: "123", sourceKind: "review_thread", inReplyTo: "999", bodyRef: "/unused" });
+    const cfg = { projects: [{ name: "app", path: "/unused" }] } as unknown as TackConfig;
+    const reply = spyOn(prs, "postReviewThreadReply").mockResolvedValue("reply-url");
+    const review = spyOn(prs, "postPrReview").mockResolvedValue("review-url");
+    const issue = spyOn(prs, "postIssueComment").mockResolvedValue("issue-url");
+    let state = "OPEN";
+    const spies = [reply, review, issue, spyOn(prs, "ghViewerLogin").mockResolvedValue("me"),
+      spyOn(prs, "fetchPrForLink").mockImplementation(async () => ({ state, mergedAt: null }) as Awaited<ReturnType<typeof prs.fetchPrForLink>>),
+      spyOn(configModule, "loadConfig").mockResolvedValue(cfg), spyOn(McpServer.prototype, "connect").mockResolvedValue()];
+    const register = spyOn(McpServer.prototype, "registerTool");
+    try {
+      await runSupervisorServer(sessionId);
+      const tool = (name: string) => register.mock.calls.find((call) => call[0] === name)![2] as unknown as (args: unknown) => Promise<unknown>;
+      await tool("post_pr_comments")({ pr: 7, body: "Hello", inline: [{ path: "a", line: 1, side: "RIGHT", body: "Inline" }], replies: [{ sourceId: "123", body: "Reply" }] });
+      expect(reply.mock.calls[0]![2]).toBe("123");
+      for (const body of [issue.mock.calls[0]![2], review.mock.calls[0]![2][0]!.body, reply.mock.calls[0]![3]]) {
+        expect(body).toContain(agentAttribution("me"));
+        expect(body).toContain(PR_WATCH_MARKER);
+      }
+      for (state of ["CLOSED", "MERGED"]) await expect(tool("post_pr_comments")({ pr: 7, body: "No" })).rejects.toThrow();
+      getDb().query("UPDATE session_prs SET review_only = 1 WHERE id = ?").run(prId);
+      await expect(tool("fix_pr")({ pr: 7 })).rejects.toThrow(/post_pr_comments/);
+    } finally { register.mockRestore(); for (const spy of spies.reverse()) spy.mockRestore(); }
   });
 
   test("a supervisor fix_pr posts a new thread reply on a comment an earlier run already answered", async () => {
@@ -1546,6 +1603,7 @@ describe("postFix outcomes", () => {
         local("update-ref", "refs/tack-base/fix", base);
         local("remote", "add", "origin", join(root, "remote.git"));
         local("push", "origin", "HEAD:refs/heads/pr");
+        if (outcome === "pushed") local("branch", "tack/stale", base);
         if (outcome === "push_rejected") {
           // Advance the remote along a divergent history; postFix must never force.
           local("commit", "--allow-empty", "-m", "remote advance");
@@ -1555,7 +1613,8 @@ describe("postFix outcomes", () => {
         // Exercise the safety-net commit, not just already-committed work.
         if (outcome !== "no_changes") writeFileSync(join(repo, "fix.txt"), "fixed\n");
         const { a, pr } = setup();
-        setAgentWorktree(a.id, repo, "tack/fix");
+        setAgentWorktree(a.id, repo, outcome === "pushed" ? "tack/stale" : "tack/fix");
+        if (outcome === "pushed") getDb().prepare("UPDATE agents SET diff_base = ? WHERE id = ?").run(base, a.id);
         writePrDescription(pr.session_id, a.id, "base", "old");
         writePrDescription(pr.session_id, a.id, "proposed", "new");
         const fetch = spyOn(prs, "fetchPrBody").mockResolvedValue("old");

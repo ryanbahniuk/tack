@@ -316,6 +316,99 @@ describe("publishing runtime", () => {
 });
 
 describe("migration from session READMEs", () => {
+  test("upgrades the projection migration without copying existing projections again", () => {
+    const db = new Database(":memory:");
+    try {
+      migrate(db);
+      db.exec(`DROP TABLE primary_worktree_locks;
+        DELETE FROM _migrations WHERE version >= 41;
+        INSERT INTO sessions (id, title, status, created_at, updated_at, readme_url)
+        VALUES ('s', 'Saved', 'active', 't', 't', 'https://example.com/page');
+        INSERT INTO session_projections (id, session_id, connection, kind, format, url, created_at, updated_at)
+        VALUES ('p', 's', 'local', 'local', 'html', 'https://example.com/page', 't', 't');`);
+      migrate(db);
+      expect(db.query("SELECT id FROM session_projections").all()).toEqual([{ id: "p" }]);
+      expect(db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'primary_worktree_locks'").get())
+        .toEqual({ name: "primary_worktree_locks" });
+    } finally { db.close(); }
+  });
+
+  test("upgrades a database that applied review-only links as migration 41", () => {
+    const db = new Database(":memory:");
+    try {
+      migrate(db);
+      db.exec(`DROP TABLE primary_worktree_locks;
+        DELETE FROM _migrations WHERE version >= 42;
+        UPDATE _migrations SET name = 'session_pr_review_only' WHERE version = 41;`);
+      migrate(db);
+      expect(db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'primary_worktree_locks'").get())
+        .toEqual({ name: "primary_worktree_locks" });
+      expect(db.query("SELECT version, name FROM _migrations WHERE version >= 41 ORDER BY version").all()).toEqual([
+        { version: 41, name: "primary_worktree_locks" }, { version: 42, name: "session_pr_review_only" },
+        { version: 43, name: "session_pr_author" },
+      ]);
+    } finally { db.close(); }
+  });
+
+  test("upgrades a database that applied the PR author migration as version 42", () => {
+    const db = new Database(":memory:");
+    try {
+      migrate(db);
+      db.exec(`ALTER TABLE session_prs DROP COLUMN review_only;
+        DELETE FROM _migrations WHERE version >= 43;
+        UPDATE _migrations SET name = 'session_pr_author' WHERE version = 42;`);
+      migrate(db);
+      expect(db.query("SELECT review_only, author_login FROM session_prs").all()).toEqual([]);
+      expect(db.query("SELECT version, name FROM _migrations WHERE version >= 42 ORDER BY version").all()).toEqual([
+        { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
+      ]);
+    } finally { db.close(); }
+  });
+
+  test("upgrades a database that already applied the primary lock migration as version 40", () => {
+    const db = new Database(":memory:");
+    try {
+      migrate(db);
+      db.exec(`DROP TABLE session_projections;
+        DELETE FROM _migrations WHERE version >= 41;
+        UPDATE _migrations SET name = 'primary_worktree_locks' WHERE version = 40;
+        INSERT INTO sessions (id, title, status, created_at, updated_at, readme_url)
+        VALUES ('s', 'Saved', 'active', 't', 't', 'https://example.com/page');
+        INSERT INTO primary_worktree_locks (session_id, project_name, holder_agent_id, pid, acquired_at, kind)
+        VALUES ('s', 'app', 'agent', 123, 't', 'run');`);
+      migrate(db);
+      expect(db.query("SELECT session_id, url FROM session_projections").all()).toEqual([{ session_id: "s", url: "https://example.com/page" }]);
+      expect(db.query("SELECT holder_agent_id FROM primary_worktree_locks").all()).toEqual([{ holder_agent_id: "agent" }]);
+      expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
+        { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
+        { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
+      ]);
+      migrate(db);
+      expect(db.query("SELECT COUNT(*) AS count FROM session_projections").get()).toEqual({ count: 1 });
+    } finally { db.close(); }
+  });
+
+  test("upgrades a database that applied the PR author migration as version 40", () => {
+    const db = new Database(":memory:");
+    try {
+      migrate(db);
+      db.exec(`DROP TABLE session_projections; DROP TABLE primary_worktree_locks;
+        DELETE FROM _migrations WHERE version >= 41;
+        UPDATE _migrations SET name = 'session_pr_author' WHERE version = 40;
+        INSERT INTO sessions (id, title, status, created_at, updated_at, readme_url)
+        VALUES ('s', 'Saved', 'active', 't', 't', 'https://example.com/page');
+        INSERT INTO session_prs (id, session_id, url, author_login, created_at, updated_at)
+        VALUES ('p', 's', 'https://example.com/pr', 'alice', 't', 't');`);
+      migrate(db);
+      expect(db.query("SELECT author_login FROM session_prs WHERE id = 'p'").get()).toEqual({ author_login: "alice" });
+      expect(db.query("SELECT session_id, url FROM session_projections").all()).toEqual([{ session_id: "s", url: "https://example.com/page" }]);
+      expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
+        { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
+        { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
+      ]);
+    } finally { db.close(); }
+  });
+
   test("copies each session's README into one projection and leaves the old columns", () => {
     const db = new Database(":memory:"); migrate(db);
     db.exec("DROP TABLE session_projections; DELETE FROM _migrations WHERE version >= 40");

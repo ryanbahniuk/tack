@@ -9,7 +9,7 @@ import { ConfigSchema } from "../src/config/schema";
 import { CHROME_PATH_DEPRECATION, loadConfig } from "../src/config/load";
 import {
   createAgent, createSession, deleteSession, getAgent, getDb, getSessionPr, listSessionDocuments, listSessionPrs,
-  setAgentActivity, setAgentStatus, setAgentWorktree, upsertSessionPr, type AgentRow,
+  setAgentActivity, setAgentStatus, setAgentWorktree, upsertSessionPr, acquirePrimaryLock, type AgentRow,
 } from "../src/db";
 import * as store from "../src/artifacts/store";
 import { agentScreenshotsDir, readArtifact } from "../src/artifacts/store";
@@ -57,6 +57,13 @@ function fixture(opts: { state?: string; kind?: AgentRow["kind"] } = {}) {
 
 const CLAUDE = { key: "m", provider: "anthropic", name: "M", version: "1", runtime: "claude", id: "m" };
 const CODEX = { key: "gpt", provider: "openai", name: "G", version: "1", runtime: "codex", id: "gpt" };
+
+test("screenshot refuses a primary held by another agent", () => {
+  const { session } = fixture({ kind: null });
+  expect(acquirePrimaryLock(session.id, "web", "holding-agent", process.pid).ok).toBe(true);
+  expect(() => startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: () => ({ ok: true }) }))
+    .toThrow("holding-agent");
+});
 
 function config(boot = true, over: { models?: object[]; agent?: string[] } = {}): TackConfig {
   return {
