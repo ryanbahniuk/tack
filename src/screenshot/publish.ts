@@ -6,7 +6,7 @@ import { getAgent, getSessionDocument, getSessionPr, setAgentError, setSessionPr
 import { writeSessionPrBody } from "../artifacts/store";
 import { parseGithubPrUrl } from "../projects/prs";
 import { runGh, type GhRunner } from "../prwatch/dependency";
-import { readScreenshotManifest, readScreenshotPublish, writeScreenshotPublish, type ScreenshotPublishRecord } from "./attach";
+import { readScreenshotManifest, readScreenshotPublish, readChecks, readFrontend, type VerificationCheck, writeScreenshotPublish, type ScreenshotPublishRecord } from "./attach";
 
 export const SCREENSHOTS_START = "<!-- tack:screenshots:start -->";
 export const SCREENSHOTS_END = "<!-- tack:screenshots:end -->";
@@ -28,11 +28,12 @@ function oneLine(text: string): string {
  * Pairs the first end marker with the nearest start before it, so a stray start
  * marker can't swallow the text between it and a later block.
  */
-export function upsertScreenshotSection(body: string, entries: { caption: string; url: string }[]): string {
-  const section = entries.length
+export function upsertScreenshotSection(body: string, entries: { caption: string; url: string }[], checks: VerificationCheck[] = [], frontend = ""): string {
+  const counts = (status: VerificationCheck["status"]) => checks.filter(c => c.status === status).length;
+  const section = entries.length || checks.length
     ? [
         SCREENSHOTS_START,
-        "## Screenshots",
+        ...(checks.length ? ["## Frontend verification", "", `Frontend: ${oneLine(frontend)} · ${counts("pass")} pass, ${counts("fail")} fail, ${counts("blocked")} blocked`, "", ...[...checks].sort((a, b) => Number(b.status === "fail") - Number(a.status === "fail")).map(c => `- ${{ pass: "✅", fail: "❌", blocked: "⚠️" }[c.status]} ${oneLine(c.title)}: ${oneLine(c.expected)} → ${oneLine(c.actual)}`), "", "### Screenshots"] : ["## Screenshots"]),
         "",
         ...entries.flatMap((e, i) => [
           ...(i ? [""] : []),
@@ -102,9 +103,10 @@ export async function publishScreenshots(config: TackConfig, agentId: string, de
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
   const sessionId = agent.session_id;
   const entries = readScreenshotManifest(sessionId, agentId);
+  const checks = readChecks(sessionId, agentId);
   const urls: Record<string, string> = {};
   const save = (record: Omit<ScreenshotPublishRecord, "at" | "urls">) => writeScreenshotPublish(sessionId, agentId, { ...record, urls });
-  if (!entries.length) return save({ status: "no_screenshots" });
+  if (!entries.length && !checks.length) return save({ status: "no_screenshots" });
   const scratch = mkdtempSync(join(tmpdir(), "tack-screenshot-publish-"));
   try {
     const pr = agent.session_pr_id ? getSessionPr(agent.session_pr_id) : null;
@@ -117,7 +119,7 @@ export async function publishScreenshots(config: TackConfig, agentId: string, de
     const view = () => gh(["api", `${repo}/pulls/${ref.number}`], cwd).then((out) => JSON.parse(out) as { body?: string | null; base?: { ref?: string } });
     const base = (await view()).base?.ref ?? pr.base_branch;
     if (!base) throw new Error(`Could not determine the base branch of #${ref.number}.`);
-    await ensureScreenshotBranch(gh, cwd, repo, branch, base);
+    if (entries.length) await ensureScreenshotBranch(gh, cwd, repo, branch, base);
     for (const entry of entries) {
       const doc = getSessionDocument(entry.docId);
       const file = doc?.local_ref && existsSync(doc.local_ref) ? doc.local_ref : entry.file;
@@ -127,7 +129,7 @@ export async function publishScreenshots(config: TackConfig, agentId: string, de
     }
     // Re-read the body right before writing so edits made during the upload survive.
     const live = (await view()).body ?? "";
-    const next = upsertScreenshotSection(live, entries.map((e) => ({ caption: e.caption, url: urls[e.docId]! })));
+    const next = upsertScreenshotSection(live, entries.map((e) => ({ caption: e.caption, url: urls[e.docId]! })), checks, readFrontend(sessionId, agentId));
     if (next !== live) await gh(["api", "-X", "PATCH", `${repo}/pulls/${ref.number}`, "-f", `body=${next}`], cwd);
     setSessionPrBodyRef(pr.id, writeSessionPrBody(sessionId, pr.id, next));
     return save({ status: "published" });

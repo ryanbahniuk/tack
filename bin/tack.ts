@@ -1838,12 +1838,14 @@ const sessionReview = defineCommand({
   },
 });
 const sessionScreenshot = defineCommand({
-  meta: { name: "screenshot", description: "Start an attended Claude in Chrome screenshot session for a session PR (--pr), attach to one (--attach), or stop one (--stop)" },
+  meta: { name: "verify", description: "Start an attended Claude in Chrome verification session for a session PR (--pr), attach to one (--attach), or stop one (--stop)" },
   args: {
     session: { type: "positional" },
     pr: { type: "string", description: "The session PR: number or URL" },
     prompt: { type: "string", description: "What to show" },
     model: { type: "string", description: "A claude model key" },
+    frontend: { type: "string", description: "Frontend project" },
+    replace: { type: "boolean", description: "Replace an active verification" },
     attach: { type: "string", description: "Attach to a screenshot session by agent id" },
     stop: { type: "string", description: "Stop a screenshot session by agent id" },
   },
@@ -1857,11 +1859,13 @@ const sessionScreenshot = defineCommand({
     }
     if (args.attach) { process.exitCode = await attachScreenshotSession(config, id, String(args.attach)); return; }
     if (!args.pr) { console.error("Give --pr <number|url> to start a session, or --attach <agentId> to join one."); process.exitCode = 1; return; }
-    const started = startScreenshot(config, id, { pr: String(args.pr), prompt: args.prompt ?? "The main screens and states this PR changes.", model: args.model });
-    console.log(pc.dim(`Screenshot session ${started.agentId} for PR #${started.pr ?? "?"} (${started.model}). Have Chrome open with the Claude in Chrome extension connected.`));
+    if (!args.prompt?.trim()) { console.error("Give --prompt <text> describing what to verify."); process.exitCode = 1; return; }
+    const started = startScreenshot(config, id, { pr: String(args.pr), prompt: args.prompt, model: args.model, frontend: args.frontend, replace: args.replace });
+    console.log(pc.dim(`Verification session ${started.agentId} for PR #${started.pr ?? "?"} (${started.model}). Have Chrome open with the Claude in Chrome extension connected.`));
     process.exitCode = await attachScreenshotSession(config, id, started.agentId);
   },
 });
+const sessionScreenshotAlias = defineCommand({ ...sessionScreenshot, meta: { name: "screenshot", description: "Alias of session verify" } });
 const sessionPrFix = defineCommand({
   meta: { name: "pr-fix", description: "Show or set session PR auto-fix" },
   args: { session: { type: "positional" }, state: { type: "positional", required: false } },
@@ -1994,7 +1998,7 @@ const session = defineCommand({
     alias: "sessions",
     description: "Create sessions and manage them (resume, restart, show, servers, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, screenshot, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
   },
-  subCommands: { servers: sessionServers, server: sessionServers, boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, docs: sessionDocs, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, screenshot: sessionScreenshot, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
+  subCommands: { servers: sessionServers, server: sessionServers, boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, docs: sessionDocs, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, verify: sessionScreenshot, screenshot: sessionScreenshotAlias, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
   default: "list",
 });
 

@@ -2,11 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { TackConfig } from "../config/schema";
 import type { GhRunner } from "../prwatch/dependency";
-import { MAX_SCREENSHOTS, attachScreenshot } from "./attach";
+import { MAX_SCREENSHOTS, attachScreenshot, recordCheck } from "./attach";
 import { bootForAgent, type BootDeps } from "./boot";
 import { finishScreenshots } from "./publish";
 
-export const SCREENSHOT_TOOLS = ["boot_app", "attach_screenshot", "finish_screenshots"] as const;
+export const SCREENSHOT_TOOLS = ["boot_app", "attach_screenshot", "record_check", "finish_verification", "finish_screenshots"] as const;
 
 export interface ScreenshotToolDeps {
   loadConfig: () => Promise<TackConfig>;
@@ -40,16 +40,17 @@ export function registerScreenshotTools(server: McpServer, sessionId: string, ag
     inputSchema: { path: z.string().describe("Absolute path of the saved screenshot"), caption: z.string().min(1) },
   }, async ({ path, caption }) => json(attachScreenshot({ sessionId, agentId, path, caption, config: await deps.loadConfig() })));
 
-  server.registerTool("finish_screenshots", {
-    description:
-      "Publish the attached screenshots to the PR description (Tack uploads them with gh; never the PR branch). " +
-      "Call once, after attaching. Calling it again returns the recorded outcome.",
-    inputSchema: {},
-  }, async () => {
+  server.registerTool("record_check", {
+    description: "Record or replace a verification check by title, up to 30 checks.",
+    inputSchema: { title: z.string().trim().min(1), expected: z.string().trim().min(1), actual: z.string().trim().min(1), status: z.enum(["pass", "fail", "blocked"]), steps: z.string().optional(), screenshotPath: z.string().optional() },
+  }, async (check) => json(recordCheck(sessionId, agentId, check)));
+
+  const finish = async () => {
     const record = await finishScreenshots(await deps.loadConfig(), agentId, { gh: deps.gh });
-    const next = record.status === "failed"
-      ? "Publishing failed. Tell the human the error verbatim; they can call finish_screenshots again after fixing it, or exit and rerun later."
-      : "Done. Tell the human the screenshots are published (or that there were none) and that they can exit this session (/exit).";
-    return json({ ...record, next });
-  });
+    return json({ ...record, next: record.status === "failed" ? "Publishing failed. Report the error verbatim." : "Tell the human the result and that they can /exit." });
+  };
+  for (const name of ["finish_verification", "finish_screenshots"] as const) server.registerTool(name, {
+    description: name === "finish_screenshots" ? "Alias of finish_verification." : "Publish verification checks and screenshots to the PR description, with human approval.",
+    inputSchema: {},
+  }, finish);
 }

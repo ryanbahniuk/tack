@@ -1,9 +1,10 @@
+import { bootDependencies } from "../boot/dependencies";
 import { prepareAgent } from "../agent/execute";
 import type { TackConfig } from "../config/schema";
 import { getAgent, getDb, getSession, listAgents, listSessionPrs, setAgentError, setAgentStatus, setAgentWorktree } from "../db";
 import { checkModelOffered } from "../runtimes/availability";
 import { ensurePrWorktree } from "../worktree/worktree";
-import { carryOverScreenshots, readScreenshotManifest, readScreenshotPublish } from "../screenshot/attach";
+import { carryOverScreenshots, readScreenshotManifest, readScreenshotPublish, readChecks, writeChecks, writeFrontend } from "../screenshot/attach";
 import { bringClientsToScreenshot, returnClientsToSupervisor, screenshotAttachCommand, screenshotModel, screenshotSessionNote, startScreenshotTmux } from "../screenshot/session";
 import { isTerminalAgentStatus } from "../cli/follow";
 import { stopAgent } from "./lifecycle";
@@ -20,7 +21,7 @@ import { resolveSessionPr } from "./pr-ref";
 export function startScreenshot(
   config: TackConfig,
   sessionId: string,
-  { pr: ref, prompt, model, switchClients, replace }: { pr: number | string; prompt: string; model?: string; switchClients?: boolean; replace?: boolean },
+  { pr: ref, prompt, frontend, model, switchClients, replace }: { pr: number | string; prompt: string; frontend?: string; model?: string; switchClients?: boolean; replace?: boolean },
   deps: { checkModel?: typeof checkModelOffered; worktree?: typeof ensurePrWorktree; launch?: typeof startScreenshotTmux; bringClients?: typeof bringClientsToScreenshot; stop?: typeof stopScreenshot } = {},
 ) {
   const session = getSession(sessionId);
@@ -34,6 +35,21 @@ export function startScreenshot(
   if (!project) throw new Error(`${tag} belongs to unknown project "${pr.project_name ?? "?"}".`);
   if (!project.boot)
     throw new Error(`Project ${project.name} has no boot configuration, so Tack can't start its app. Ask the human to add \`boot\` to it with \`tack config edit\`.`);
+  let selected = frontend ? config.projects.find(p => p.name === frontend) : undefined;
+  if (frontend && (!selected?.frontend || !selected.boot)) throw new Error(`Frontend ${frontend} must be a configured frontend project with boot.`);
+  if (!frontend && project.frontend) selected = project;
+  if (!selected) {
+    const matches = config.projects.filter(p => p.frontend && p.boot && bootDependencies(config, p.name).includes(project.name));
+    if (matches.length > 1) throw new Error(`Several frontend projects match: ${matches.map(p => p.name).join(", ")}; pass frontend.`);
+    selected = matches[0];
+  }
+  let fallbackNote = "";
+  if (!selected) {
+    const url = project.boot.url ?? (project.boot.recipe ? config.bootRecipes[project.boot.recipe]?.url : undefined);
+    if (!url) throw new Error(`No frontend found and project ${project.name} has no boot URL. Pass frontend, or mark a project frontend: true with boot.dependsOn naming ${project.name}.`);
+    selected = project;
+    fallbackNote = `No frontend: true project was found; using the PR's own app (${project.name}). `;
+  }
   const shots = listAgents(sessionId).filter((a) => a.kind === "screenshot" && a.session_pr_id === pr.id);
   const busy = shots.find((a) => a.status === "pending" || a.status === "running");
   if (busy && !replace)
@@ -43,6 +59,7 @@ export function startScreenshot(
   if (!offered.ok) throw new Error(`Refusing to screenshot: ${offered.message}`);
   if (busy) (deps.stop ?? stopScreenshot)(sessionId, busy.id);
   const agent = prepareAgent({ session, project, model: m, kind: "screenshot", sessionPrId: pr.id, prompt: prompt.trim() });
+  writeFrontend(sessionId, agent.id, selected.name);
   let worktreePath: string;
   try {
     const worktree = (deps.worktree ?? ensurePrWorktree)(project.path, session.id, agent.id, pr.head_branch);
@@ -56,10 +73,12 @@ export function startScreenshot(
   }
   const unpublished = [...shots].reverse().find((a) => ["not_published", "failed"].includes(readScreenshotPublish(sessionId, a.id)?.status ?? ""));
   const carried = unpublished ? carryOverScreenshots(sessionId, unpublished.id, agent.id).length : 0;
+  if (unpublished) writeChecks(sessionId, agent.id, readChecks(sessionId, unpublished.id));
   const launched = (deps.launch ?? startScreenshotTmux)(sessionId, { id: agent.id, worktree_path: worktreePath });
   const switchedClients = launched && switchClients ? (deps.bringClients ?? bringClientsToScreenshot)(sessionId, agent.id) : 0;
   return {
     switchedClients,
+    frontend: selected.name,
     agentId: agent.id,
     pr: pr.number,
     model: m.key,
@@ -67,9 +86,9 @@ export function startScreenshot(
     launched,
     ...(busy ? { replaced: busy.id } : {}),
     ...(carried ? { carriedOver: carried } : {}),
-    note: switchedClients > 0
+    note: fallbackNote + (switchedClients > 0
       ? "Tack switched the human’s terminal to the screenshot session and will return them to this supervisor session when it ends. They need Chrome open with the Claude in Chrome extension connected."
-      : screenshotSessionNote(launched),
+      : screenshotSessionNote(launched)),
   };
 }
 
