@@ -206,13 +206,17 @@ function removeSessionGitState(sessionId: string, config: TackConfig): void {
     try { removeWorktree({ repo, path: a.worktree_path ?? "", branch: a.branch, base: a.diff_base ?? "" }); repos.add(repo); }
     catch (error) { console.error(error); }
   }
+  const snapshots = sessionSnapshotsRoot(sessionId);
+  const snapshotNames = existsSync(snapshots) ? readdirSync(snapshots) : [];
   for (const project of config.projects) {
-    const root = sessionSnapshotsRoot(sessionId);
-    const prPaths = existsSync(root) ? readdirSync(root).filter(name => name.startsWith(`${project.name}@pr-`) && /^\d+$/.test(name.slice(`${project.name}@pr-`.length))) : [];
-    for (const name of prPaths) {
-      try { spawnSync("git", ["update-ref", "-d", `refs/tack/pr/${name.slice(`${project.name}@pr-`.length)}`], { cwd: project.path }); } catch {}
+    const prNames = snapshotNames.filter(name => name.startsWith(`${project.name}@pr-`));
+    for (const name of prNames) {
+      const number = name.slice(`${project.name}@pr-`.length);
+      if (/^\d+$/.test(number)) {
+        try { spawnSync("git", ["update-ref", "-d", `refs/tack/pr/${number}`], { cwd: project.path }); } catch {}
+      }
     }
-    for (const detached of [join(root, project.name), dependencyCheckoutPath(sessionId, project.name), ...prPaths.map(name => join(root, name))]) {
+    for (const detached of [join(snapshots, project.name), ...prNames.map(name => join(snapshots, name)), dependencyCheckoutPath(sessionId, project.name)]) {
       if (!existsSync(detached)) continue;
       try { removeDetachedWorktree(project.path, detached); repos.add(project.path); }
       catch (error) { console.error(error); }

@@ -64,7 +64,7 @@ import { checkModelOffered } from "../runtimes/availability";
 import { spawnAgentRunner } from "../agent/detached";
 import { spawnSessionTitler } from "../session/title";
 import { manualWorkspaceDiff } from "../session/manual";
-import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot, syncProjectsPrSnapshot } from "../worktree/worktree";
 import {
   ghViewerLogin,
   enrichCiLogs,
@@ -72,6 +72,7 @@ import {
   fetchReviewThreads,
   normalizeFeedback,
   openSessionPr,
+  parseGithubPrUrl,
 } from "../projects/prs";
 import {
   isWatchablePr,
@@ -92,7 +93,7 @@ import { setPrFix } from "../session/pr-fix";
 import { JIRA_KEY_RE, jiraTicketUrl } from "../projects/jira";
 import { linkSessionPr, unlinkSessionPr } from "../session/link-pr";
 import { documentListing, linkSessionDocument, listDocumentsForSession, unlinkSessionDocument } from "../session/documents";
-import { linkSessionReadme, unlinkSessionReadme } from "../session/readme";
+import { linkProjection, listProjections, requireProjection, unlinkProjection } from "../projection";
 import { APPROVAL_ELICITATION_TIMEOUT_MS, approvalForm } from "./approval-form";
 
 /** Select untouched baselines still actionable in the current GitHub snapshot. */
@@ -461,10 +462,50 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       );
       for (const pr of new Map((requestedPrs ?? []).map(pr => [`${pr.project}#${pr.number}`, pr])).values()) {
         const project = config.projects.find(p => p.name === pr.project)!;
-        const r = await syncPrSnapshot(project.path, sessionId, project.name, pr.number);
+        const r = await syncProjectsPrSnapshot(project.path, sessionId, project.name, pr.number);
         results.push({ project: project.name, pr: pr.number, ...r, ...(!r.fetched ? { note: "fetch failed or timed out; snapshot is at the last-fetched commit" } : {}) } as typeof results[number]);
       }
       return text(results);
+    },
+  );
+
+  server.registerTool(
+    "read_pr",
+    {
+      title: "Read pull request",
+      description:
+        "Read the code of a session PR, including one adopted with link_pr, merged or closed: its diff, 200 lines " +
+        "per page, and `path`, a read-only snapshot at the PR head for reading surrounding files. `diffFiles` lists " +
+        "every changed file; pass `path` to read one file or directory and `offset` (from `nextOffset`) to page " +
+        "through a truncated diff.",
+      inputSchema: {
+        pr: z.union([z.number().int(), z.string()]).describe("The session PR: its number (18 or \"#18\") or its URL — see check_prs"),
+        path: z.string().optional(),
+        offset: z.number().int().nonnegative().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ pr: ref, path, offset }) => {
+      const config = await reloader.get();
+      requireSession();
+      const pr = resolveSessionPr(listSessionPrs(sessionId), ref);
+      const number = pr.number ?? parseGithubPrUrl(pr.url)?.number;
+      if (number == null) throw new Error(`PR ${pr.url} has no number recorded, so it can't be fetched.`);
+      const project = config.projects.find((p) => p.name === pr.project_name);
+      if (!project) throw new Error(`PR #${number} belongs to unknown project "${pr.project_name ?? "?"}".`);
+      const snapshot = await syncPrSnapshot(project.path, sessionId, project.name, {
+        number, headBranch: pr.head_branch, baseBranch: pr.base_branch,
+      });
+      const { diff, ...rest } = snapshot;
+      return text({
+        number,
+        url: pr.url,
+        title: pr.title,
+        state: pr.state,
+        headBranch: pr.head_branch,
+        ...rest,
+        ...readDiffPage(diff, { path, offset, tool: "read_pr" }),
+      });
     },
   );
 
@@ -1176,24 +1217,40 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     },
   );
 
-  // README links are local bookkeeping, neither plan-gated nor approval-gated.
+  // Projection bookkeeping is local, neither plan-gated nor approval-gated.
   server.registerTool(
-    "link_readme",
+    "list_projections",
     {
-      title: "Link session README",
-      description: "Set or replace this session's README link to an existing page URL (e.g. a claude.ai artifact) when the human asks, or to make a page you published for this session its README; publishing usually links it already. Local only; no network or model call. A later tack session readme regenerate republishes into that URL.",
-      inputSchema: { url: z.string().describe("Existing page URL to link as this session's README") },
-    },
-    async ({ url }) => { requireSession(); return text({ ok: true, ...linkSessionReadme(sessionId, url) }); },
-  );
-  server.registerTool(
-    "unlink_readme",
-    {
-      title: "Unlink session README",
-      description: "Clear this session's README link when the human asks. Local only; no network or model call. A linked URL would otherwise be republished into by a later tack session readme regenerate.",
+      title: "List session projections",
+      description: "List this session's projections: its content published (or linked) at third-party locations. Local only.",
       inputSchema: {},
     },
-    async () => { requireSession(); return text({ ok: true, ...unlinkSessionReadme(sessionId) }); },
+    async () => { requireSession(); return text({ ok: true, projections: listProjections(sessionId) }); },
+  );
+  server.registerTool(
+    "link_projection",
+    {
+      title: "Link a projection",
+      description: "Record an existing page URL (e.g. a claude.ai artifact) as one of this session's projections when the human asks; pages you publish from your artifacts directory are recorded automatically. Local only; no network or model call. A later tack projection refresh republishes into that URL.",
+      inputSchema: {
+        url: z.string().describe("Existing page URL"),
+        connection: z.string().optional().describe("Connection name; defaults to the first connection that owns the URL"),
+      },
+    },
+    async ({ url, connection }) => { requireSession(); return text({ ok: true, ...linkProjection(await reloader.get(), sessionId, url, { connection }) }); },
+  );
+  server.registerTool(
+    "unlink_projection",
+    {
+      title: "Unlink a projection",
+      description: "Remove one of this session's projections when the human asks. Never deletes the published page or local file.",
+      inputSchema: { projectionId: z.string().describe("Projection id from list_projections") },
+    },
+    async ({ projectionId }) => {
+      requireSession();
+      if (requireProjection(projectionId).session_id !== sessionId) throw new Error(`Projection ${projectionId} belongs to another session`);
+      return text({ ok: true, removed: unlinkProjection(projectionId) });
+    },
   );
 
   // Documents are local bookkeeping, neither plan-gated nor approval-gated.

@@ -32,7 +32,7 @@ describe("classifyDocument", () => {
   });
 
   test("a configured custom Confluence site counts only under /wiki/", () => {
-    const config = { readme: { publisher: "local" as const, confluence: { site: "https://wiki.example.com" } } };
+    const config = { connections: [{ name: "local", kind: "local" as const }, { name: "wiki", kind: "confluence" as const, site: "https://wiki.example.com" }] };
     expect(classifyDocument("https://wiki.example.com/wiki/spaces/X/pages/1", config).kind).toBe("confluence");
     expect(classifyDocument("https://wiki.example.com/other", config).kind).toBe("url");
     expect(classifyDocument("https://wiki.example.com/wiki/spaces/X/pages/1").kind).toBe("url");

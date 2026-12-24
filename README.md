@@ -98,7 +98,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 
 1. Pressing `c` puts you in the supervisor's own interactive chat (Claude Code or Codex). Describe the problem you are trying to solve.
 2. The supervisor reads Tack-owned snapshots of the relevant repos and proposes a plan. An **approval prompt** appears. If it doesn't, type `/approve` in the chat or run `tack session approve <session>`.
-3. Agents spawn in their own worktrees. Detach with `prefix d` or exit the chat to get back to the dashboard. Agents show up in its Session → Agent → PR tree with cost and liveness. Press `enter` or `o` on a session to rejoin its supervisor.
+3. Workers and reviewers spawn in their own worktrees. PR fixes and verification sessions borrow the session's primary worktree for that project. Detach with `prefix d` or exit the chat to get back to the dashboard. Agents show up in its Session → Agent → PR tree with cost and liveness. Press `enter` or `o` on a session to rejoin its supervisor.
 4. When the work is done, the supervisor commits, pushes and opens **draft PRs**, one per unit of work, and a PR watch process takes over from there. When `commit.gpgsign` is enabled, Tack signs unsigned agent commits before pushing. If post-fix signing is blocked, unlock the signing agent; Tack retries automatically for 24 hours. `wait_for_agents` waits for post-fix processing and reports when signing needs attention.
 
 ---
@@ -106,7 +106,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 ## Before your first session
 
 - **This spends real money.** Every supervisor and agent run is billed to your runtime logins. You can see per-session cost in `tack dashboard` and `tack session list`.
-- **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch, and each agent works in its own worktree.
+- **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch; workers have their own worktrees and PR fixes and verification sessions share a locked primary per project.
 - **PRs open without asking, by default.** With `autoOpenPrs: true`, the supervisor commits, pushes and opens draft PRs on its own. Set `autoOpenPrs: false` and it asks first, then confirms each PR before opening it.
 - **PR watch acts on its own.** For every open PR it fixes review comments from allowed authors (`prWatch.allowAuthors`; an explicit `fix_pr` reads comments from anyone), failing CI and merge conflicts, pushes, refreshes an out-of-date PR description and replies on GitHub. Once a draft is addressed and green, it marks the PR ready to review. To turn this off, use these settings:
   - `prWatch.enabled: false`: no watcher at all.
@@ -150,7 +150,7 @@ supervisorMcpServers: [
   - HTTP servers such as Glean are signed in by the runtime CLI. With a claude supervisor, open the interactive supervisor (`tack session resume <session>`), run `/mcp`, pick `glean` and complete the browser sign-in. Claude Code caches the token and later runs, headless ones included, reuse it. With a codex supervisor, run `codex mcp login glean` once.
 - **Permissions:** a mounted server's tools are auto-allowed under the supervisor's read-only posture, including any write tools the server exposes. Only mount servers you're comfortable with it calling.
 - **Tickets:** with `jira` set, the supervisor links the tickets a session works on. `tack dashboard` refreshes their status every 2 minutes (`t` → `p` polls now, `t` → `o` opens a session's tickets, `t` → `t` lists every session's tickets, archived included) and `tack session show` lists them. `cloudId` is optional and falls back to the server's `CONFLUENCE_CLOUD_ID`.
-- **Existing PRs:** paste a GitHub PR URL (in one of your configured projects) into any message to the supervisor and Tack adopts it into the session automatically (`autoLinkPrs`, default on), telling the supervisor what it linked; the supervisor calls `link_pr` only for URLs that weren't auto-linked, and never opens a second PR; follow-up changes go onto that PR's branch via `fix_pr`. Like ticket linking it's local bookkeeping (read-only `gh` calls, never a write to GitHub). Feedback and failing CI that predate the link count as already handled; `fix_pr` includes existing comments automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change. To post a reply of your own, ask the supervisor: it names the comment in `fix_pr`, which works on comments an earlier run already handled too. The watcher never auto-promotes a linked draft, and fork or merged/closed PRs are refused. `unlink_pr` drops one linked by mistake; the dashboard tags linked PRs `linked`.
+- **Existing PRs:** paste a GitHub PR URL (in one of your configured projects) into any message to the supervisor and Tack adopts it into the session automatically (`autoLinkPrs`, default on), telling the supervisor what it linked; the supervisor calls `link_pr` only for URLs that weren't auto-linked, and never opens a second PR; follow-up changes go onto that PR's branch via `fix_pr`. Like ticket linking it's local bookkeeping (read-only `gh` calls, never a write to GitHub). Feedback and failing CI that predate the link count as already handled; `fix_pr` includes existing comments automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change. To post a reply of your own, ask the supervisor: it names the comment in `fix_pr`, which works on comments an earlier run already handled too. The watcher never auto-promotes a linked draft, and fork or merged/closed PRs are refused. `unlink_pr` drops one linked by mistake; the dashboard tags linked PRs `linked`. To review a session PR's code or answer a question about it, the supervisor calls its read-only `read_pr` tool, which pages through the diff (merged and closed PRs included) and checks the PR head out into a snapshot it can read; no plan or agent is needed.
 
 ---
 
@@ -186,7 +186,7 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | `O` | Open the global ops agent (`tack ops`); detach and reopen to continue and refresh stale code or config. Use `tack ops --restart` to force a reload |
 | `v` | Agents picker: `enter`/`o`/`v` shows output (a live follow for running agents), `e` edits a worktree, `n` opens the `T` shell picker |
 | `T` | Shell picker for the selected session: one row per open/draft PR (`PR #N <title> · <project>`, reusing its PR workspace when one exists), then existing scratch workspaces, then `New scratch · <project>`. `enter` opens `$SHELL` in it (creating it first if needed), `e` opens your editor instead, `D` discards the workspace after a `y` confirmation that names any uncommitted or unpushed work; `j`/`k` move, `esc`/`q` cancel |
-| `S` | Session actions: `c` new, `m` view amendments, `D` README actions, `L` documents (`a` add a URL or file path, `o` open, `x` remove after a confirm), `r` restart, `b` Servers panel, `h` hold/unhold, `f` session PR auto-fix on/off (independent of hold), `x` stop, `a` archive/unarchive, `d` delete. Restart asks first, parks the supervisor in tmux, revives dropped agents and restarts a dead or stale PR watcher. README actions offer `r` refresh (regenerate and republish to the current destination, or the default; asks first and names it), `o` open, `c` copy and `p` publish to… (pick Claude Artifact / Confluence / Google Doc / local, then confirm); open and copy need an existing README |
+| `S` | Session actions: `c` new, `m` view amendments, `D` Projections, `L` documents (`a` add a URL or file path, `o` open, `x` remove after a confirm), `r` restart, `b` Servers panel, `h` hold/unhold, `f` session PR auto-fix on/off (independent of hold), `x` stop, `a` archive/unarchive, `d` delete. Restart asks first, parks the supervisor in tmux, revives dropped agents and restarts a dead or stale PR watcher. The Projections menu lists the session's projections (`✎` = hand edited): `n` new (pick a connection), `r` refresh (asks first; a hand-edited one asks to overwrite), `e` edit in your editor (with `dashboard.shellInTmux`, detach to return to the dashboard), `p` republish without regenerating, `o` open, `c` copy link, `x` unlink |
 | `t` | Ticket actions: `o` open this session's tickets, `t` browse all tickets, `c` check tickets now (refreshes Jira statuses for every listed session, then re-runs the completion check for the selected session). The tickets view: every Jira ticket linked to any session, archived ones included whatever `z` says (open work first, newest link first), with its session and state. `f` cycles the status filter (all, open, in progress, to do, done), `a` hides or shows archived sessions, `/` filters by ticket key or title and session id or title (`enter` keeps it, `esc` clears it). `enter`/`o` opens a ticket, `g` jumps to its session (showing archived sessions if needed), `P` polls the filtered tickets’ sessions; `esc`/`q` goes back |
 | `p` | PR actions menu. First pick the target: `All PRs (N)` or one PR (skipped when the session has a single PR; PRs with their own auto-fix off say `pr-fix off`). Then pick an action: `o` open in the browser (every PR for All PRs), `c` copy the link (single PR only), `p` poll now, `R` review with a persona, `s` squash and rebase a single PR onto its base, `f` toggle auto-fix (the session switch for All PRs, that PR's own switch otherwise). `j`/`k` + `enter` also work; `esc`/`q` cancels |
 | `a` | Archive, or unarchive (asks first); also in Session actions. Archiving asks first when it would close open PRs |
@@ -216,7 +216,7 @@ Insights covers archived sessions regardless of the `z` filter. It shows session
 
 ### Operational cost
 
-Tack makes some LLM calls of its own, outside supervisor and agent runs: session titles, inbox summaries, `tack projects add` summaries, Jira completion checks, README authoring and publishing, and the global ops agent. This is **operational cost**. Tack records it separately and never adds it to a session's or agent's cost. PR-fix and review agents are session work.
+Tack makes some LLM calls of its own, outside supervisor and agent runs: session titles, inbox summaries, `tack projects add` summaries, Jira completion checks, projection authoring and publishing, and the global ops agent. This is **operational cost**. Tack records it separately and never adds it to a session's or agent's cost. PR-fix and review agents are session work.
 
 ```bash
 tack cost              # session work (supervisor + agents), operational total, and a per-kind breakdown
@@ -247,7 +247,7 @@ Bare `tack session` lists sessions. `sessions` is accepted as an alias.
 | `tack session approve <session>` | Approve a plan when the in-chat prompt didn't appear. |
 | `tack session follow <agentId>` | Stream an agent's live transcript. |
 | `tack session poll-prs <session>` | Ask the PR watcher to poll now (starts or wakes it if PRs are open). |
-| `tack session readme <session> [--to <claude-artifact\|confluence\|google-doc\|local> \| --no-publish \| --link <url> \| --unlink] [--open]` | Generate, link or unlink a session README page; `--to` overrides the destination for this run; optionally open it. |
+| `tack session readme <session> […]` | Deprecated alias for [`tack projection`](#projections). `--link` / `--unlink` link a page or unlink the most recent projection; otherwise it refreshes the most recent projection (or creates one); `--to <kind>` picks that kind's connection. |
 | `tack session retitle <session>` | Regenerate the title with the summary model. |
 | `tack session restart <session> \| --all` | Get a session healthy and current after a Tack update (`stale`), sleep, or a lost connection: restart the supervisor (even mid-turn; a pending plan is re-presented), revive dropped agents, restart a dead or stale PR watcher, then park the supervisor detached in tmux and hand the terminal back (attach with `resume`). Without tmux the supervisor stays stopped until `tack session resume`. `--all` covers every active session. `refresh` and `reconnect` remain available as deprecated aliases. |
 | `tack session stop <session>` | Stop the session and its agents. |
@@ -256,6 +256,22 @@ Bare `tack session` lists sessions. `sessions` is accepted as an alias.
 | `tack session unarchive <session>` | Restore it and resume the interrupted agents (then rejoin with `resume`). |
 | `tack session delete <session>` | Close its open Tack-opened PRs, then kill processes, remove its worktrees with their local `tack/...` branches and `refs/tack-base/...` refs, and purge snapshots, artifacts and DB rows. This can't be undone. |
 | `tack prune [--apply] [--include-unpushed]` | Clean up local `tack/<session>/...` and `tack/pr/<session>/...` branches and `refs/tack-base/...` refs that sessions deleted before this cleanup existed left in your project repos. Only sessions no longer in the Tack DB qualify. Dry run by default: lists what it would delete and what it keeps (checked out in a worktree, or `unpushed, kept` when the branch has commits on no remote). `--apply` deletes, then runs `git worktree prune`; `--include-unpushed` also drops unpushed branches. Never touches remote branches. |
+
+### Projections
+
+A projection is a session summary page published through a named [connection](#connections) to claude.ai, Confluence, Google Docs or a local file. A session can have many.
+
+| Command | What it does |
+| --- | --- |
+| `tack projection list <session>` | The session's projections; `✎` marks hand edits. |
+| `tack projection create <session> [--connection <name>] [--no-publish] [--open]` | Author a summary and publish it as a new page. |
+| `tack projection refresh <projection> [--force] [--no-publish] [--open]` | Regenerate and republish in place. Refuses to overwrite hand edits without `--force`. |
+| `tack projection edit <projection> [--no-publish]` | Edit the content in your editor, then republish it as-is with no model call. |
+| `tack projection publish <projection>` | Republish the current local file (e.g. after editing it outside Tack) with no model call. |
+| `tack projection open <projection>` | Open the page, or the local file when unpublished. |
+| `tack projection link <session> <url> [--connection <name>]` | Record an existing page. No model or network call. |
+| `tack projection unlink <projection>` | Forget it. The page and local file are kept. |
+| `tack projection connections` | List connections and mark the default. |
 
 ### Documents
 
@@ -298,6 +314,8 @@ tack session shell <session> --new [project]  # shell in a new scratch workspace
 tack session shell <session> [agent]          # shell in an existing workspace or agent worktree (--force if running)
 tack session discard <session> <id> [--force] # remove a workspace's worktree, local branch and row
 tack session edit <session> [agent]           # open a worktree in $VISUAL / $EDITOR (fallback vim, then vi)
+tack session edit <session> --project <name>  # edit the project's primary worktree
+tack session edit <session> --pr <n>          # check out the PR head in its project's primary
 tack session edit <session> [agent] --force   # allowed even if the agent is pending or running
 tack session edit <session> --print-path      # just print the path
 tack session edit <session> --new [project]   # create a scratch workspace and open it in your editor
@@ -332,13 +350,14 @@ tack session edit <session> --new [project]   # create a scratch workspace and o
   $TACK_BASE_REF HEAD`), so `git log --oneline $TACK_BASE_REF..HEAD` works anywhere.
   Either is left unset when it can't be resolved. Scratch and agent branches never
   get an upstream, so a stray `git push` can't land on the default branch.
-- `discard` refuses when an open PR was opened from the workspace. It also refuses
+- `discard` refuses primary worktrees and workspaces with an open PR. It also refuses
   when the workspace holds uncommitted or untracked changes, or local commits (past
   its fork point, or ahead of `origin/<branch>` for a PR workspace), unless you pass
   `--force`. It never deletes or pushes a remote branch.
-- You can omit the agent when the session has only one worktree, and the project
-  when only one qualifies. Tack never commits or pushes for you. Editing or opening
-  a shell in a running agent's worktree asks you to confirm with `y` (`--force` on the CLI).
+- Without an agent, `edit` considers the session's primary and scratch worktrees;
+  when several exist it lists them and asks for a choice. `--project` selects a
+  primary and `--pr` checks out a PR in its project's primary. Tack never commits
+  or pushes manual edits. Primaries refuse an editor while a run holds the lock.
 
 ### Persona reviews and PR auto-fix
 
@@ -378,12 +397,10 @@ chat, use `/review <persona> [focus…]` and `/pr-fix [on|off]`.
   are reported without changes. `maxFixRunsPerDay` caps automatic runs per PR per
   rolling 24h; failed runs count, and supervisor `fix_pr` runs are exempt. Bot
   PR-summary comments are ignored.
-- **Agent reuse.** With `agentReuse.enabled`, later fixes on a PR reuse its existing
-  fix agent — same agent id, same conversation and worktree — when its last run
-  succeeded, finished within `maxIdleHours` on the same runtime, and its worktree
-  fast-forwards to the PR head. Otherwise a new fix agent continues the PR's last
-  successful conversation (the fix agent's or the PR author's) when it qualifies,
-  or starts fresh. The daily cap counts runs, so reuse doesn't get around it.
+- **Agent reuse.** Later fixes reuse the PR's fix agent record. Primary-worktree runs
+  start from the current PR head and serialize with verification and manual editing.
+  Existing per-agent worktrees keep their continuation behavior. The daily cap counts
+  runs, so reuse doesn't get around it.
 - **Replies.** Inline review comments get a reply in their own thread. Replies to
   conversation comments and review summaries are batched into one top-level comment
   per fix run, which quotes and links each original and cites the pushed fixes. CI
@@ -489,6 +506,8 @@ export default ({
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
 | `agentSandbox` | unset | `{ allowedDomains, allowLocalBinding, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use. `allowLocalBinding` (default `false`, Claude only) opens all localhost ports on macOS; Codex and Grok ignore it (see [Agent sandbox](#agent-sandbox)). Changed by ops with confirmation or via `tack config edit`. |
+| `connections` | built-ins | Named [publishing destinations](#connections) for projections. |
+| `projections` | unset | `{ defaultConnection }`. |
 | `supervisorConnectors` | `[]` | Explicit claude.ai connector tools available to the supervisor. Changed by ops with confirmation or via `tack config edit`. |
 | `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only: stdio `{ name, command, args?, env? }` or HTTP `{ name, url, headers? }`. Changed by ops with confirmation or via `tack config edit`. |
 | `prWatch` | see below | Background PR polling and auto-fix. |
@@ -658,7 +677,7 @@ agentSandbox: {
 | --- | --- | --- |
 | `key` | yes | Stable handle that roles reference, version-qualified (e.g. `opus-5`). |
 | `provider` / `name` / `version` | yes | Describe the model, e.g. `anthropic` / `Opus` / `5`. |
-| `runtime` | yes | `claude`, `codex` or `grok`. grok can't back the `supervisor` or `readme` role; config load rejects that. |
+| `runtime` | yes | `claude`, `codex` or `grok`. grok can't back the `supervisor` or `projection` role; config load rejects that. |
 | `id` | yes | Passed to the CLI (`claude --model <id>` / `codex exec -m <id>` / `grok -m <id>`). |
 | `effort` | no | `low` · `medium` · `high` · `xhigh` · `max`. |
 | `pricing` | no | USD per 1M tokens (`inputPer1M`, `outputPer1M`, `cacheReadPer1M`, `cacheWritePer1M`). **Codex and grok models need this to report a cost**; Claude reports cost directly. |
@@ -714,12 +733,12 @@ models: [
 ```
 
 Use an OpenRouter model ID available to your account (`openai/x` is a placeholder).
-These models can serve every role, including supervisor and README authoring, as
+These models can serve every role, including supervisor and projection authoring, as
 well as reviews and PR fixes. A Claude supervisor on a gateway needs ori ≥ 0.15.6,
 so that Tack's `--settings` (permissions and hooks) reach Claude; Tack checks this
 at launch for the default `ori` launcher and never invokes a custom wrapper to do
 so. A gateway supervisor has no Artifact tool, so it can't publish pages in-session
-(use `tack session readme`). Connectors, artifact publishing and screenshot
+(use `tack projection create`). Connectors, artifact publishing and screenshot
 sessions still use a Claude model without a gateway. Grok cannot use this gateway.
 
 Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
@@ -787,9 +806,9 @@ runtimes: {
 
 Grok Build (`grok`) is supported for **headless runs only**: worker agents, PR-fix
 agents, persona reviews and the read-only `summary` role (titles, project
-descriptions, Jira checks). The supervisor, ops and README authoring need attended
+descriptions, Jira checks). The supervisor, ops and projection authoring need attended
 hooks that only Claude implements, so config load rejects a grok model on the
-`supervisor` or `readme` role (`readme` falls back to `supervisor`).
+`supervisor` or `projection` role (`projection` falls back to `supervisor`).
 
 - **Install is verify-only.** Grok Build ships only as a piped shell installer,
   which Tack never runs. `tack runtimes install` and `tack init` just check `grok`
@@ -835,7 +854,7 @@ hooks that only Claude implements, so config load rejects a grok model on the
   ```
 
   When sync re-pins a role whose model is gone, it stays on the same runtime
-  where it can. It never moves `supervisor` or `readme` onto grok.
+  where it can. It never moves `supervisor` or `projection` onto grok.
 - **Cost** is computed from reported tokens × the model's `pricing`.
 
 ### Personas
@@ -967,19 +986,23 @@ Keep these files private with `chmod 600 ~/.tack/boot.env ~/.tack/boot/<project>
 Each project boots from its single eligible session worktree. If several distinct worktrees exist, Tack asks which to use; if none exist, it uses a dependency checkout: a detached worktree of its default branch under `<worktrees>/<session>/deps/<project>`, reused for the rest of the session. A dependency already running in the session is left alone; one held by another session goes through the usual steal confirmation. Stopping a project leaves its dependencies running. Mark projects `frontend: true` with a boot URL to open their booted apps using `w` in the dashboard or `tack session servers open <session>`.
 
 
-Session READMEs are generated only when requested with `tack session readme` or the dashboard `S` → `D` menu's refresh / publish-to actions (after confirmation). `roles.readme` accepts a model key or non-empty list and defaults to `roles.supervisor`. `readme.publisher` sets the default destination: `"claude-artifact"` (a private claude.ai artifact; the default when Claude is configured or available), `"confluence"` (a private page in your personal Confluence space), `"google-doc"` (an unshared Google Doc in your My Drive) or `"local"`. Override it for one run with `--to <publisher>` or the dashboard `S` → `D` → `p` picker. A refresh with no override republishes to whichever destination owns the session's current README URL, falling back to the default; publishing somewhere else replaces the session's single README URL and leaves the old page in place. Artifacts and local pages are authored as HTML (`readme.html`); Confluence and Google Docs as Markdown (`readme.md`).
+#### Connections
 
 ```ts
-readme: {
-  publisher: "confluence",
-  confluence: { site: "acme.atlassian.net", spaceKey: "ENG", parentId: "12345", mcpServer: "Atlassian" }, // all optional; default: your personal space
-  googleDoc: { folderId: "1AbC…", mcpServer: "claude_ai_Google_Drive", tools: ["mcp__claude_ai_Google_Drive__…"] }, // all optional; default: My Drive
-},
+connections: [
+  { name: "team-wiki", kind: "confluence", site: "acme.atlassian.net", spaceKey: "ENG", parentId: "12345", mcpServer: "Atlassian" }, // settings optional; default: your personal space
+  { name: "drive", kind: "google-doc", folderId: "1AbC…", mcpServer: "claude_ai_Google_Drive", tools: ["mcp__claude_ai_Google_Drive__…"] }, // settings optional; default: My Drive
+],
+projections: { defaultConnection: "team-wiki" },
 ```
 
-The Confluence and Google Docs publishers require the claude runtime and the matching connector already set up in your Claude Code (the Atlassian MCP for Confluence, the Google Drive connector for Docs); Tack holds no credentials and makes no direct API calls. It runs a headless, read-only `claude -p` turn that loads your own MCP servers and connectors and may call only `Read` plus the listed connector tools: for Confluence, `atlassianUserInfo`, `getAccessibleAtlassianResources`, `getConfluenceSpaces`, `getConfluencePage`, `createConfluencePage` and `updateConfluencePage` on `readme.confluence.mcpServer` (default `Atlassian`); for Google Docs, the whole `readme.googleDoc.mcpServer` server (default `claude_ai_Google_Drive`) unless `readme.googleDoc.tools` names specific tools. Run `claude mcp list` to find your server names. Confluence pages are created with `isPrivate: true`; Google Docs are never shared. If the run can't confirm the page is private, Tack keeps the URL and prints a warning to check its sharing settings.
+A connection `kind` is `claude-artifact`, `confluence`, `google-doc` or `local`; names match `[A-Za-z0-9_.-]+` and must be unique. Every kind you don't declare has a built-in connection named after it, so no configuration is required. The default connection is `claude-artifact` when Claude is configured or available, else `local`. `roles.projection` (default `roles.supervisor`) authors the content: HTML for artifacts and local pages, Markdown for Confluence and Google Docs.
 
-**Privacy:** publishing sends session information from the digest, including the contract, PR bodies and agent output excerpts, to the chosen destination: claude.ai as a private artifact, or your organization's internal Atlassian or Google Workspace tenant. Nothing is published unless you explicitly run `tack session readme` or confirm a dashboard refresh / publish. Use `--link <url>` or `--unlink` to manage an existing page, or ask the supervisor to use `link_readme` / `unlink_readme`. Regenerating a linked README republishes into and overwrites that URL; `--no-publish` keeps the link while saving the new page locally. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
+The older `readme.publisher`, `readme.confluence`, `readme.googleDoc` and `roles.readme` settings still load with a deprecation warning: they set the default connection, the built-in connections' settings and `roles.projection`.
+
+The Confluence and Google Docs publishers require the claude runtime and the matching connector already set up in your Claude Code (the Atlassian MCP for Confluence, the Google Drive connector for Docs); Tack holds no credentials and makes no direct API calls. It runs a headless, read-only `claude -p` turn that loads your own MCP servers and connectors and may call only `Read` plus the listed connector tools: for Confluence, `atlassianUserInfo`, `getAccessibleAtlassianResources`, `getConfluenceSpaces`, `getConfluencePage`, `createConfluencePage` and `updateConfluencePage` on the connection's `mcpServer` (default `Atlassian`); for Google Docs, the whole `mcpServer` server (default `claude_ai_Google_Drive`) unless `tools` names specific tools. Run `claude mcp list` to find your server names. Confluence pages are created with `isPrivate: true`; Google Docs are never shared. If the run can't confirm the page is private, Tack keeps the URL and prints a warning to check its sharing settings.
+
+**Privacy:** publishing sends session information from the digest, including the contract, PR bodies and agent output excerpts, to the connection's destination: claude.ai as a private artifact, or your organization's internal Atlassian or Google Workspace tenant. Nothing is published unless you trigger it: a `tack projection` command, a confirmed dashboard action (or saving an edit of an already published projection), or the supervisor publishing an Artifact you asked for. With the claude runtime, such an Artifact is recorded as a projection automatically; the supervisor can also use `list_projections`, `link_projection` and `unlink_projection`.
 
 Jira checks are off by default. Set `jira.watch.mode` to `evaluate` to record verdicts locally, or `update` to let the Jira watcher transition met tickets to a Done-category status and add one comment. In update mode, `jira.watch.start` (default true) also moves a linked To Do ticket to In Progress and assigns it to the authenticated Jira user when it's unassigned. The check treats merged PRs from every session linked to the same ticket (archived ones too) as evidence, so a ticket split across sessions can pass. Run `tack session jira-check <id> [--dry-run] [--force]` for an inline check, or press `t` → `c` ("Check tickets now") in the dashboard to refresh statuses for the listed sessions and then re-check even a ticket already judged at the latest merge; both still require this session's PRs to be merged or closed (`--force` skips that).
 

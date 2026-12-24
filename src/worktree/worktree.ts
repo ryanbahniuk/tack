@@ -2,8 +2,9 @@ import { isBaseCacheFresh, recordBaseCacheFreshness } from "./base-freshness";
 import type { TackConfig } from "../config/schema";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SNAPSHOTS_DIR, WORKTREES_DIR } from "../paths";
+import { acquirePrimaryLock, releasePrimaryLock, type PrimaryWorktreeLock } from "../db";
 
 export interface Worktree {
   repo: string;
@@ -27,6 +28,58 @@ function git(args: string[], cwd: string): string {
  * same project within one session without colliding. */
 export function sessionWorktreesRoot(sessionId: string): string {
   return join(WORKTREES_DIR, sessionId);
+}
+
+export function primaryWorktreePath(sessionId: string, project: string): string {
+  if (!project || project === "." || project === ".." || /[/\\]/.test(project)) throw new Error(`Invalid project name: ${project}`);
+  return join(sessionWorktreesRoot(sessionId), "primary", project);
+}
+
+export class PrimaryWorktreeLocked extends Error {
+  constructor(public holder: PrimaryWorktreeLock) {
+    super(`Primary worktree is held by ${holder.holder_agent_id} (${holder.kind}, pid ${holder.pid})`);
+  }
+}
+
+export function createPrimaryWorktree(repo: string, sessionId: string, project: string): Worktree {
+  assertRepoRoot(repo);
+  const path = primaryWorktreePath(sessionId, project);
+  const branch = `tack/${sessionId}/primary`;
+  const base = resolveStartPoint(repo);
+  mkdirSync(join(sessionWorktreesRoot(sessionId), "primary"), { recursive: true });
+  const previous = tryResolveCommit(repo, `refs/heads/${branch}`);
+  if (previous) git(["update-ref", prFixBackupRef("manual", `${Date.now()}-${process.pid}`), previous], repo);
+  git(["worktree", "add", "--no-track", "-B", branch, path, base], repo);
+  git(["update-ref", baseRef(branch), base], repo);
+  return { repo, path, branch, base };
+}
+
+export function acquirePrimaryWorktree(repo: string, sessionId: string, project: string, prBranch: string, holder: string, pid: number, kind: "run" | "manual" = "run"): Worktree {
+  const path = primaryWorktreePath(sessionId, project);
+  const lock = acquirePrimaryLock(sessionId, project, holder, pid, kind);
+  if (!lock.ok) throw new PrimaryWorktreeLocked(lock.holder);
+  try {
+    assertRepoRoot(repo);
+    if (existsSync(path) && git(["status", "--porcelain"], path))
+      throw new Error(`Primary worktree for ${project} has uncommitted or untracked changes; preserve them before switching PRs`);
+    git(["fetch", "origin", `+refs/heads/${prBranch}:refs/remotes/origin/${prBranch}`], repo);
+    const base = git(["rev-parse", `refs/remotes/origin/${prBranch}^{commit}`], repo);
+    const branch = `tack/${sessionId}/primary`;
+    const backup = prFixBackupRef(holder, `${Date.now()}-${process.pid}`);
+    if (existsSync(path)) {
+      git(["update-ref", backup, git(["rev-parse", "HEAD"], path)], path);
+      git(["checkout", "--force", "--no-track", "-B", branch, base], path);
+      git(["reset", "--hard", base], path);
+      git(["clean", "-fd"], path);
+    } else {
+      mkdirSync(join(sessionWorktreesRoot(sessionId), "primary"), { recursive: true });
+      const previous = tryResolveCommit(repo, `refs/heads/${branch}`);
+      if (previous) git(["update-ref", backup, previous], repo);
+      git(["worktree", "add", "--no-track", "-B", branch, path, base], repo);
+    }
+    git(["update-ref", baseRef(branch), base], repo);
+    return { repo, path, branch, base };
+  } catch (err) { releasePrimaryLock(sessionId, project, holder); throw err; }
 }
 
 /** Supervisor snapshot worktrees are scoped per session, then per project (see
@@ -621,7 +674,12 @@ export async function syncSnapshot(repo: string, sessionId: string, project: str
   return { path, ref, sha, fetched };
 }
 
-export async function syncPrSnapshot(repo: string, sessionId: string, project: string, number: number): Promise<SnapshotSync & { baseRef: string; mergeBase: string }> {
+export function syncProjectsPrSnapshot(repo: string, sessionId: string, project: string, number: number): Promise<SnapshotSync & { baseRef: string; mergeBase: string }> {
+  const path = join(sessionSnapshotsRoot(sessionId), `${project}@pr-${number}`);
+  return queuePrSnapshot(path, () => refreshProjectsPrSnapshot(repo, sessionId, project, number));
+}
+
+async function refreshProjectsPrSnapshot(repo: string, sessionId: string, project: string, number: number): Promise<SnapshotSync & { baseRef: string; mergeBase: string }> {
   assertRepoRoot(repo);
   const ref = `refs/tack/pr/${number}`;
   const f = await gitAsync(["fetch", "origin", `+refs/pull/${number}/head:${ref}`], repo, { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -638,13 +696,99 @@ export async function syncPrSnapshot(repo: string, sessionId: string, project: s
   const path = join(root, `${project}@pr-${number}`);
   if (!existsSync(path)) {
     mkdirSync(root, { recursive: true });
-    const r = await gitAsync(["worktree", "add", "--detach", path, sha], repo);
+    const r = await gitAsync(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", path, sha], repo);
     if (r.code !== 0) throw new Error(`failed to create snapshot worktree at ${path}: ${r.err || r.out}`);
   } else {
-    const r = await gitAsync(["checkout", "--detach", "--force", sha], path);
+    const r = await gitAsync(["-c", "core.hooksPath=/dev/null", "checkout", "--detach", "--force", sha], path);
     if (r.code !== 0) throw new Error(`failed to update snapshot worktree at ${path}: ${r.err || r.out}`);
   }
   return { path, ref, sha, fetched, baseRef, mergeBase: base.out };
+}
+
+export interface PrSnapshotSync {
+  path: string;
+  headSha: string;
+  baseSha: string;
+  baseBranch: string;
+  diff: string;
+  fetched: boolean;
+  note?: string;
+}
+
+const prSnapshotQueue = new Map<string, Promise<unknown>>();
+
+/** `syncSnapshot` for a PR: the snapshot sits at the PR head and `diff` is taken from its merge base. */
+function queuePrSnapshot<T>(path: string, run: () => Promise<T>): Promise<T> {
+  const next = (prSnapshotQueue.get(path) ?? Promise.resolve()).catch(() => {}).then(run);
+  prSnapshotQueue.set(path, next);
+  return next;
+}
+
+export function syncPrSnapshot(repo: string, sessionId: string, project: string,
+  pr: { number: number; headBranch: string | null; baseBranch: string | null }): Promise<PrSnapshotSync> {
+  const path = join(sessionSnapshotsRoot(sessionId), `${project}@pr-${pr.number}`);
+  // Parallel read-only tool calls would otherwise race on the refs and the worktree's index.
+  return queuePrSnapshot(path, () => refreshPrSnapshot(repo, path, pr));
+}
+
+async function refreshPrSnapshot(repo: string, path: string,
+  pr: { number: number; headBranch: string | null; baseBranch: string | null }): Promise<PrSnapshotSync> {
+  assertRepoRoot(repo);
+  const baseBranch = pr.baseBranch || remoteDefaultBranch(repo)?.replace(/^origin\//, "");
+  if (!baseBranch) throw new Error(`cannot determine the base branch of PR #${pr.number} in ${repo}`);
+  const fetch = async (source: string, ref: string) => {
+    const { env } = defaultBranchFetch(`origin/${baseBranch}`);
+    const r = await gitAsync(["fetch", "--quiet", "origin", `+${source}:${ref}`], repo, { timeoutMs: FETCH_TIMEOUT_MS, env });
+    return r.code === 0 && !r.timedOut;
+  };
+
+  const branchRef = pr.headBranch ? `refs/remotes/origin/${pr.headBranch}` : null;
+  const pullRef = `refs/remotes/origin/tack-pr/${pr.number}`;
+  let headRef: string | null = null;
+  if (branchRef && await fetch(`refs/heads/${pr.headBranch}`, branchRef)) {
+    headRef = branchRef;
+    // Keeps the pull ref, when present, newer than the branch ref for the offline fallback below.
+    await gitAsync(["update-ref", "-d", pullRef], repo);
+  } else if (await fetch(`refs/pull/${pr.number}/head`, pullRef)) headRef = pullRef;
+  const headFetched = headRef !== null;
+  const headSha = (headRef ? tryResolveCommit(repo, headRef) : null)
+    ?? tryResolveCommit(repo, pullRef) ?? (branchRef ? tryResolveCommit(repo, branchRef) : null);
+  if (!headSha) throw new Error(`cannot fetch the head of PR #${pr.number} from origin, and no earlier fetch of it exists in ${repo}`);
+
+  const baseRemote = `refs/remotes/origin/${baseBranch}`;
+  const baseFetched = await fetch(`refs/heads/${baseBranch}`, baseRemote);
+  const baseTip = tryResolveCommit(repo, baseRemote);
+  if (!baseTip) throw new Error(`cannot fetch base branch ${baseBranch} of PR #${pr.number} from origin, and no earlier fetch of it exists in ${repo}`);
+
+  const run = async (args: string[], cwd = repo) => {
+    const r = await gitAsync(args, cwd, { raw: true });
+    if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.err || r.out.trim()}`);
+    return r.out;
+  };
+  let baseSha = (await run(["merge-base", baseTip, headSha])).trim();
+  // A PR merged with a merge commit is already contained in its base: diff from the base as it was before that merge.
+  if (baseSha === headSha) {
+    const merges = await run(["rev-list", "--ancestry-path", "--merges", "--reverse", "--parents", `${headSha}..${baseTip}`]);
+    const merge = merges.split("\n").map((l) => l.split(" ")).find((c) => c.slice(2).includes(headSha));
+    if (merge) baseSha = (await run(["merge-base", merge[1]!, headSha])).trim();
+  }
+
+  // Hooks stay off: a relative core.hooksPath would run scripts from the PR's own tree.
+  const noHooks = ["-c", "core.hooksPath=/dev/null"];
+  if (!existsSync(path)) {
+    mkdirSync(dirname(path), { recursive: true });
+    await run([...noHooks, "worktree", "add", "--detach", path, headSha]);
+  } else {
+    await run([...noHooks, "checkout", "--detach", "--force", headSha], path);
+  }
+  const diff = await run(["diff", baseSha, headSha]);
+
+  const stale = [...(headFetched ? [] : ["head"]), ...(baseFetched ? [] : ["base"])];
+  const notes = [
+    ...(stale.length ? [`fetch of the ${stale.join(" and ")} failed or timed out; using the last-fetched commit`] : []),
+    ...(baseSha === headSha ? [`the head is already contained in ${baseBranch}, so the diff is empty`] : []),
+  ];
+  return { path, headSha, baseSha, baseBranch, diff, fetched: !stale.length, ...(notes.length ? { note: notes.join("; ") } : {}) };
 }
 
 /** The pinned fork point of a `tack/…` branch, or null if none was recorded. */

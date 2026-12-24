@@ -130,14 +130,11 @@ export function writeBootPlan(sessionId: string, project: string, body: string):
 }
 
 /** Persist the page and its bounded source separately from the database. */
-export function writeSessionReadme(id: string, html: string): string {
-  return write(join(ARTIFACTS_DIR, id, "readme", "readme.html"), html);
+export function writeProjectionContent(sessionId: string, projectionId: string, format: "html" | "markdown", body: string): string {
+  return write(join(ARTIFACTS_DIR, sessionId, "projections", projectionId, `content.${format === "markdown" ? "md" : "html"}`), body);
 }
-export function writeSessionReadmeMarkdown(id: string, markdown: string): string {
-  return write(join(ARTIFACTS_DIR, id, "readme", "readme.md"), markdown);
-}
-export function writeSessionReadmeDigest(id: string, digest: string): string {
-  return write(join(ARTIFACTS_DIR, id, "readme", "digest.md"), digest);
+export function writeProjectionDigest(sessionId: string, projectionId: string, digest: string): string {
+  return write(join(ARTIFACTS_DIR, sessionId, "projections", projectionId, "digest.md"), digest);
 }
 
 export function writeJiraCheckArtifact(sessionId: string, key: string, body: string): string {

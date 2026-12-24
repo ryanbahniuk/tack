@@ -133,7 +133,7 @@ test("full-screen insights wraps the charts in one cyan border with the grid ins
 
 const config = {
   projects: [{ name: "app", path: process.cwd(), boot: { run: "true" } }], personas: [{ name: "strict", description: "strict" }],
-  readme: { publisher: "local" }, prWatch: { intervalSeconds: 3600, enabled: false },
+  prWatch: { intervalSeconds: 3600, enabled: false },
 } as unknown as TackConfig;
 
 const panels: [string, string[], string][] = [
@@ -146,8 +146,8 @@ const panels: [string, string[], string][] = [
   ["tickets panel", ["t", "t"], "esc/q back"],
   ["shell picker", ["T"], "esc/q cancel"],
   ["persona picker", ["p", "\r", "R"], "enter review · esc/q cancel"],
-  ["README actions picker", ["S", "D"], "r/o/c/p · esc/q cancel"],
-  ["README destination picker", ["S", "D", "p"], "a/c/g/l · esc/q cancel"],
+  ["projections picker", ["S", "D"], "x unlink · esc/q cancel"],
+  ["projection connection picker", ["S", "D", "n"], "enter or 1-9 select · esc/q cancel"],
   ["boot worktree picker", ["S", "b", "b"], "enter choose · esc/q cancel"],
 ];
 

@@ -185,7 +185,7 @@ export function autoLinkNote(outcomes: AutoLinkOutcome[]): string | null {
  */
 export async function promptWithAutoLinks(input: {
   sessionId: string;
-  config: Pick<TackConfig, "projects" | "autoLinkPrs"> & Partial<Pick<TackConfig, "autoLinkDocuments" | "readme">>;
+  config: Pick<TackConfig, "projects" | "autoLinkPrs"> & Partial<Pick<TackConfig, "autoLinkDocuments" | "connections">>;
   prompt: string;
   link?: typeof linkSessionPr;
 }): Promise<string> {

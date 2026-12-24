@@ -126,7 +126,7 @@ Two entities — the supervisor delegates directly to agents (there is no
 intermediate "run" layer).
 
 ```
-Session ──has many── Agent ──runs in── Worktree
+Session ──has many── Agent ──runs in── Worktree (agents may share a project primary)
    │                    │
    │                    └── backed by a Runtime (claude|codex) + Model
    │                    └── produces a Diff + (optionally) a PR
@@ -136,7 +136,7 @@ Session ──has many── Agent ──runs in── Worktree
 - **Supervisor** — the persistent planning agent. Investigates read-only, plans,
   delegates, coordinates, reconciles. Runtime-neutral (pinned to a configured
   model). It never edits code itself.
-- **Agent** — one worktree + one runtime process, driven to completion and
+- **Agent** — a runtime process and its assigned worktree, driven to completion and
   resumable. Autonomous inside its worktree.
 - **Runtime** — a thin adapter (`claude` | `codex`) implementing one streaming
   interface. Each model is bound to exactly one runtime in config.
@@ -183,7 +183,9 @@ supervisor reads), `set_shared_context`,
 server-side so the planner doesn't burn tokens polling, and returns early with any
 `pendingAmendments` so the system routes an agent's proposal back to the supervisor
 to adjudicate), `check_conflicts`, `read_agent_output`, `list_amendments`,
-`resolve_amendment`, plus the PR tools `open_pr`, `check_prs`, `await_release` (declare
+`resolve_amendment`, plus the PR tools `open_pr`, `check_prs`, `read_pr` (read-only: a
+session PR's diff, merged and closed included, 200 lines per page, from a detached snapshot
+at its head under the session's snapshots; not plan-gated), `await_release` (declare
 release dependencies on an already-open PR), and `fix_pr` (a
 `pr_fix` agent on an existing session PR's own branch — §11 PR watch). Amendment resolution is therefore orchestrated by the system,
 not by the human — `tack dashboard` only surfaces pending amendments read-only.
@@ -216,8 +218,8 @@ so background agents stay authoritative for their own spend.
 
 Tack's own LLM calls, outside supervisor and agent runs, are **operational cost**:
 session titles (`title`), inbox summaries (`inbox_summary`), `tack projects add`
-summaries (`project_summary`), Jira completion checks (`jira_check`), README
-authoring (`readme`), connector publish runs (`publish`) and the global ops agent
+summaries (`project_summary`), Jira completion checks (`jira_check`), projection
+authoring (`projection`; older `readme` rows report under the same label), connector publish runs (`publish`) and the global ops agent
 (`ops`). PR-fix and review agents stay session work. Operational cost lives only in
 `operational_runs` and is **never** added to `sessions.cost` or `agents.cost`.
 
@@ -292,7 +294,8 @@ only; all large text lives on the filesystem, referenced by path.**
 ~/.tack/
   config.ts                       # user config (plain `export default {…}` object)
   state.db                        # SQLite — metadata + *_ref paths only
-  worktrees/<sessionId>/<agentId>/  # Tack-owned git worktrees
+  worktrees/<sessionId>/<agentId>/  # worker, review and scratch worktrees
+  worktrees/<sessionId>/primary/<project>/  # shared PR-fix and verification checkout
   snapshots/<sessionId>/<project>/  # detached default-branch snapshots the supervisor reads
   context/<sessionId>/*.md        # session-scoped context files (injected by path)
   artifacts/<sessionId>/<agentId>/{prompt,output,diff}.…   # DB *_ref targets
@@ -347,7 +350,7 @@ session_documents(id, session_id→sessions, kind[confluence|google|url|file], s
                   announced_at, created_at, updated_at, UNIQUE(session_id, source))
 ```
 
-`operational_runs(id, kind[title|inbox_summary|project_summary|jira_check|readme|publish|ops],
+`operational_runs(id, kind[title|inbox_summary|project_summary|jira_check|projection|publish|ops],
 session_id, ref, model, cost, cost_source, tokens_input, tokens_output, cache_read,
 cache_write, ok, created_at, updated_at, UNIQUE(kind, ref) WHERE ref IS NOT NULL)`
 records operational cost (§5); `session_id` is attribution only.
@@ -458,7 +461,7 @@ Adapter specifics, hidden behind the interface:
   is defensive — see the field-extraction helpers.
 - **grok** (`src/runtimes/grok.ts`, Grok Build): **headless only in v1**. It backs
   worker, `pr_fix` and review agents and the read-only `summary` role. `loadConfig`
-  rejects grok on `supervisor` / `readme`, whose attended hooks are claude-only.
+  rejects grok on `supervisor` / `projection`, whose attended hooks are claude-only.
   The command is `grok -p <prompt> --output-format streaming-json --no-auto-update
   --cwd <wt> -m <id> [--effort] -s <uuid>`, or `-r <id> [--fork-session]` to
   resume. Write runs use `--always-approve --sandbox tack-agent`. Read-only runs
@@ -710,12 +713,12 @@ models: [
 ```
 
 Use an OpenRouter model ID available to your account (`openai/x` is a placeholder).
-These models can serve every role, including supervisor and README authoring, as
+These models can serve every role, including supervisor and projection authoring, as
 well as reviews and PR fixes. A Claude supervisor on a gateway needs ori ≥ 0.15.6,
 so that Tack's `--settings` (permissions and hooks) reach Claude; Tack checks this
 at launch for the default `ori` launcher and never invokes a custom wrapper to do
 so. A gateway supervisor has no Artifact tool, so it can't publish pages in-session
-(use `tack session readme`). Connectors, artifact publishing and screenshot
+(use `tack projection create`). Connectors, artifact publishing and screenshot
 sessions still use a Claude model without a gateway. Grok cannot use this gateway.
 
 Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
@@ -1017,11 +1020,11 @@ so an ordinary tool call never starts a Tack process.
 
 ### Frontend verification sessions
 
-The supervisor's plan-gated `verify_pr { pr, prompt, frontend?, model?, replace? }` and CLI `tack session verify <session> --pr <n> --prompt <text> [--frontend <project>] [--model <key>] [--replace]` start an attended Claude in Chrome session. `screenshot_pr` and `tack session screenshot` are aliases. Browser tools are denied in every other Claude session Tack launches. The agent kind remains `screenshot`; worktree, tmux and artifact paths remain unchanged.
+The supervisor's plan-gated `verify_pr { pr, prompt, frontend?, model?, replace? }` and CLI `tack session verify <session> --pr <n> --prompt <text> [--frontend <project>] [--model <key>] [--replace]` start an attended Claude in Chrome session. `screenshot_pr` and `tack session screenshot` are aliases. Browser tools are denied in every other Claude session Tack launches. The agent kind remains `screenshot`; it borrows the project's primary worktree.
 
 Before creating a row, start refuses closed or merged PRs, missing head branches, projects without boot, unavailable or non-Claude models, and an active session for the PR unless `replace` is set. An explicit frontend must have `frontend: true` and boot. Otherwise the PR project is selected if it is a frontend, or the unique frontend with boot whose dependency closure includes it. Multiple candidates are refused and listed. If none matches, the PR project is used when its boot or boot recipe has a URL, with a note; otherwise start refuses and explains how to configure a frontend. Tack persists the selection in `verification.json` beside the existing screenshot sidecars.
 
-Start creates the PR-head worktree and parks the attended wrapper in tmux. It returns `{ agentId, pr, frontend, model, attach, launched, switchedClients, note, carriedOver?, replaced? }`; attached supervisor clients are switched to it and returned on exit. Without tmux, attach runs the wrapper in the foreground. The dashboard can attach from the agent picker or Inbox.
+Start locks the session's primary worktree for the PR project, checks out the remote PR head, and parks the attended wrapper in tmux. The lock serializes verification, PR fixes and manual editing; dirty worktrees are never reset. The wrapper releases the lock when it finishes. Start returns `{ agentId, pr, frontend, model, attach, launched, switchedClients, note, carriedOver?, replaced? }`; attached supervisor clients are switched to it and returned on exit. Without tmux, attach runs the wrapper in the foreground. The dashboard can attach from the agent picker or Inbox.
 
 `stop_verification` (alias `stop_screenshot`) ends a pending or running session, returns switched clients, unboots and restores displaced servers, and records `not_published`; an ended row reports `alreadyStopped`. `replace: true` stops the existing row only after all other refusals pass, then starts another. `focus_verification` (alias `focus_screenshot`) switches attached supervisor clients to a live session and refuses ended rows. All three tools are plan-gated. Status and output expose `attached`, `activity`, `frontend`, `screenshots`, `screenshotPublish`, `checks` and `checkSummary`. Unpublished checks and screenshots carry over to the next run on that PR.
 
@@ -1108,7 +1111,7 @@ see two names: a **scratch workspace** (no `session_pr_id`, dashboard label
 fork point pinned) recorded with `status = 'done'`, no runtime/model/pid/
 resume_ref/refs and zero cost. `finished_at` stays NULL so it never reads as unread
 agent work. Omitted projects resolve only when unambiguous (one configured project,
-or one project among the session's agents). `--pr <number>` (with `edit --new`, or on its own with `shell`) creates a PR workspace: it checks out the PR head on a same-named local branch tracking origin, and reuses an existing live workspace. A stale branch with unpushed commits is preserved and refused. The summary shows its PR, ahead/behind counts, push hint, and any in-flight fix warning. Humans commit and push these branches with git; `open_pr` refuses linked rows. For scratch rows the summary says to ask the supervisor for a PR or discard. The supervisor opens a PR from a scratch workspace only when the human asks, never at wrap-up or under `autoOpenPrs`.
+or one project among the session's agents). `edit --project <name>` opens the project primary under a manual lock; `edit --pr <number>` checks the PR head out there under that same lock. The dashboard picker offers primaries and PRs alongside scratch workspaces. A locked or dirty primary cannot be switched to another PR. The older `shell --pr` workspace flow retains its tracked branch. The summary shows its PR, ahead/behind counts, push hint, and any in-flight fix warning. Humans commit and push these branches with git; `open_pr` refuses linked rows. For scratch rows the summary says to ask the supervisor for a PR or discard. The supervisor opens a PR from a scratch workspace only when the human asks, never at wrap-up or under `autoOpenPrs`.
 
 **Shells** (`src/session/shell.ts`). Dashboard `T` (also `v` → `n`) opens one picker for
 the selected session, built by `shellPickerOptions`: one row per open/draft session
@@ -1239,47 +1242,17 @@ Conversation comments and reviews come from paginated GraphQL connections with
 `author { login __typename }`, retaining their existing node ids. Bot detection also
 uses a case-insensitive known-login fallback, stripping any `[bot]` suffix.
 
-The **fix agent** lineage (`spawnPrFixAgent`) prefers, in order:
-
-1. **Reuse** — requeue the PR's latest `pr_fix` row in place, so the dashboard and
-   `check_prs` show one fix agent per PR. Like `prepareContinuation`, it writes a
-   new `continuation_prompt_ref` holding the fix prompt and sets the row pending
-   (`continuation_started_at`, `finished_at`, `error` cleared; `model` set), clears
-   the per-run `post_fixed_at` / `fix_outcome` / `fix_pushed_sha`, sets `fix_origin`
-   to this run's origin and `diff_base` to the fast-forwarded PR head (so the run's
-   diff and post-fix "anything new?" check cover only this run), and assigns the new
-   feedback to the same id. The runner resumes the row's own `resume_ref` in its own
-   worktree; cost and tokens accumulate on the row; the transcript gets a `resumed`
-   marker per run.
-2. **Continue** — a new `pr_fix` row forking the lineage head: the newest PR-fix run
-   with a successful (non-failed/stopped/rejected) post-fix outcome, falling back to
-   the PR owner. It stores `continues_agent_id`, reuses that head's cwd/branch and
-   resume ref, and captures its diff against its own starting commit.
-3. **Fresh** — a new row forked off the PR's current remote head (`createPrWorktree`).
-
-Reuse and continuation share one eligibility check: `agentReuse.enabled` (default
-true), no `fix_pr({ fresh: true })` override, a done row with a resume ref on the
-chosen model's runtime, finished within `agentReuse.maxIdleHours` (default 24), and
-an existing clean worktree that fetches and fast-forwards to `origin/<head_branch>`.
-Reuse additionally needs the latest row to be post-fixed with an outcome other than
-failed/stopped/push_rejected. The result carries `lineage` (`reused` | `continued` |
-`fresh`), `continued` (the conversation's agent id — the reused row itself — or
-null), `fallbackReason` (why fresh) and `reuseFallbackReason` (why the previous row
-wasn't reused); the watcher logs `reused <id>` / `continued <id> in new row <id>` /
-`fresh: <reason>`.
-
-The PR's busy slot is claimed in one IMMEDIATE transaction before any async git
-work — a reused row is made pending with the launcher's pid in that same claim, so
-concurrent launchers see the PR busy and watchers see a live preparer. If the reused
-row's fast-forward (or launch) fails, the row is restored to its exact prior
-terminal state (outcome, sha, latch, diff base, pid…), the feedback handed to it is
-released and its run record deleted, and only then is a new row claimed; the new row
-does not refetch the same head. A failed reuse never leaves the old row pending or
-failed. Post-fix only touches the unhandled items, so an earlier run's handled items
-on a reused row are never replied to twice; release and failure handling likewise
-affect only unhandled items. Claude forks resumed sessions
-when the CLI supports `--fork-session`; Codex resumes its thread directly. No
-native session store is copied or read for continuation. The fix agent is
+The **fix agent** (`spawnPrFixAgent`) reuses the PR's agent row for later runs.
+New runs borrow `worktrees/<session>/primary/<project>` on branch
+`tack/<session>/primary`. A database lock serializes PR fixes, verification and
+manual editing in each project. A waiting fix stays pending on its existing row;
+verification and manual editing report the holder. Acquisition fetches the current
+PR head, refuses a dirty primary, saves the previous HEAD under `refs/tack/backup/`,
+and pins the run's baseline. The runner retains the lock through the watcher's
+non-force push of `HEAD` to the PR head and releases it after post-fix. Older
+per-agent fix worktrees retain their prior reuse and continuation behavior.
+Post-fix only touches unhandled items, so earlier replies are not duplicated.
+The fix agent is
 told to judge each item (fix what's relevant and justified, decline the rest),
 resolve a conflict by `git merge origin/<base>` (never rebase), commit, and call
 `report_pr_feedback` with a decision + 1-3 sentence reply per item. It never pushes
@@ -1531,9 +1504,35 @@ A downstream PR can declare upstream session PRs with `open_pr`'s `awaitsRelease
 Many packages are published by CI straight to a registry without a tag (for example a gem stamped `6.0.<commit timestamp>`). When no release or tag contains the merge, the watcher probes the merge commit's GitHub CI. It reads check runs plus the combined commit status, which is where CircleCI reports, and a zero-count combined status contributes nothing. Success requires at least one signal, everything complete and passing, and the latest completion at least two minutes old, so late jobs can still post. If the repository has no version-shaped tags for the package, a settled green CI queues an unversioned item (`dep:<id>:ci:<sha7>`) at once. If it does tag, Tack waits 30 minutes after CI for a containing tag before assuming the tags are stale. The fix agent updates to the newest published non-prerelease version with the ecosystem's tooling, and confirms the version changed and postdates the merge. If the registry still serves only the old version, it declines. Failed merge-commit CI fails the link, since nothing was published. The signal is GitHub-only; no registry is queried. Dependency fixes honor the session auto-fix switch and one-fix-at-a-time guard but are exempt from the automatic daily cap. Unresolved dependencies keep the watcher alive and block draft promotion; closed upstream PRs, a 24-hour release timeout, and failed fixes are recorded for inspection.
 
 
-## Session READMEs
+## Projections
 
-A human can request a session README from the CLI or dashboard. Tack builds a bounded digest of the session and asks the configured `readme` role to author a self-contained HTML page in a read-only runtime. A separate `PagePublisher` (`src/publish/`) delivers it to one of four destinations: `local` (a `file://` URL), `claude-artifact` (a private Claude Artifact), `confluence` (a private page in the user's personal space or `readme.confluence.spaceKey`) or `google-doc` (an unshared native Google Doc in My Drive or `readme.googleDoc.folderId`). Each publisher declares the `format` its author step must produce (`html` for artifact/local using `README_PAGE_SPEC`, `markdown` for Confluence/Google Docs using `README_DOC_SPEC`) and `owns(url)`. `readme.publisher` is the default; `tack session readme --to` and the dashboard `S` → `D` → `p` picker override it for one run. A refresh with no override picks the publisher that owns the session's current URL, else the default, and passes `existingUrl` only to a publisher that owns it, so it updates in place; switching destination creates a new page and replaces the session's single README URL without deleting the old one. The Confluence and Google Docs publishers follow the artifact pattern: a headless read-only, shell-less `claude -p` run with `RunOptions.inheritUserMcp` (the claude adapter drops `--strict-mcp-config` so the user's own MCP servers and claude.ai connectors load; Codex ignores it) and an `allowTools` list naming only `Read` plus the specific connector tools. Tack makes no direct REST calls and holds no credentials. The run ends with `PUBLISHED_URL:` / `PRIVATE: yes|no|unverified`; Tack takes the last URL the publisher owns and returns a warning unless privacy was confirmed. Publishing sends the digest-derived page to claude.ai or the internal Atlassian / Google Workspace tenant and only happens when the human triggers it. The digest and HTML live in the artifact store; the database stores their refs and publication URL. Use `tack session readme <id> --link <url>` or `--unlink`, or the supervisor tools `link_readme` / `unlink_readme`, to manage an existing page link without a model or network call. Regeneration republishes into and overwrites the linked URL; `--no-publish` keeps the link. To add another destination (e.g. a Codex equivalent of artifacts), implement `PagePublisher`, add its kind to `PUBLISHER_KINDS` and the config enum, and return it from `publisherFor` in `src/publish/index.ts`; the runtime-neutral authoring stage stays unchanged. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
+A **projection** takes a session's content and publishes it to a third-party location through a **connection**. A session can have many.
+
+### Connections
+
+`connections: [{ name, kind, ...settings }]`, where `kind` is `claude-artifact`, `confluence` (`site`, `spaceKey`, `parentId`, `mcpServer`), `google-doc` (`folderId`, `mcpServer`, `tools`) or `local`. Names match `[A-Za-z0-9_.-]+` and are unique. Each kind nothing declares gets a built-in connection named after it. `projections.defaultConnection` names the default, else `claude-artifact` when claude is available, else `local`. Legacy `readme.publisher` maps to the default, and `readme.confluence` / `readme.googleDoc` to the built-in connections' settings, with a deprecation warning. A projection resolves its connection by name, then by kind, and otherwise fails.
+
+`publisherFor(config, connection)` (`src/publish/`) returns a `PagePublisher` with a `format` (`html` for artifact/local, `markdown` for Confluence/Google Docs), `owns(url)` and `publish`. The Confluence and Google Docs publishers run headless read-only, shell-less `claude -p` with `RunOptions.inheritUserMcp` (drops `--strict-mcp-config`; Codex ignores it) and an `allowTools` list naming only `Read` plus the connector tools. Tack makes no direct REST calls and holds no credentials. The run ends with `PUBLISHED_URL:` / `PRIVATE: yes|no|unverified`; Tack warns unless privacy was confirmed. To add a destination, implement `PagePublisher`, add its kind to `PUBLISHER_KINDS`, `kindOwnsUrl` and `ConnectionSchema`, and return it from `publisherFor`.
+
+### Data
+
+`session_projections(id `prj_…`, session_id, connection, kind, format, title, source_ref, url, hand_edited, content_hash, error, generated_at, edited_at, published_at, created_at, updated_at)`. Content lives at `artifacts/<session>/projections/<id>/content.{html,md}` beside `digest.md`; `content_hash` is the sha256 of what Tack last wrote or published. Migration 40 copies each session's old `readme_ref` / `readme_url` into one row without moving files; the old columns remain, unused.
+
+### Operations (`src/projection/`)
+
+- **create** builds the digest, authors it with the `projection` role, writes it and publishes a new page. A failed publish keeps the row and records `error`.
+- **refresh** regenerates and republishes, passing `existingUrl` only to a publisher that owns it.
+- **edit** opens the content in the editor; if it changed, sets `hand_edited` and republishes it as-is to the existing URL with no model call.
+- **publish** republishes the current file with no model call.
+- **link** adopts an HTTP(S) page URL with no local content; linking a URL the session already has returns that projection. **unlink** removes only the row.
+
+**Hand edits:** when `hand_edited` is set, or the file no longer matches `content_hash`, refresh refuses unless forced. Publishing an out-of-band edit marks it hand edited so the protection persists; a forced or ordinary successful refresh clears the flag.
+
+Publishing only happens when a human triggers it: the CLI, the dashboard, or the supervisor's own Artifact publish.
+
+### Surfaces
+
+CLI `tack projection list|create|refresh|edit|publish|open|link|unlink|connections`; dashboard `S` → `D`; supervisor tools `list_projections`, `link_projection`, `unlink_projection` (local, neither plan- nor approval-gated). `tack session readme` remains as a deprecated alias acting on the most recent projection. With the claude runtime, a PostToolUse hook on Artifact records a `claude-artifact` projection for each page the supervisor publishes from its artifacts directory, once per URL.
 
 
 ## Supervisor connectors

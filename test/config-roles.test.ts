@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test, spyOn } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,22 +27,56 @@ afterEach(() => {
 describe("role config", () => {
   test("normalizes legacy strings for every role", async () => {
     const config = await loadConfig(configFile({ supervisor: "a", agent: "b", summary: "c" }));
-    expect(config.roles).toEqual({ supervisor: ["a"], agent: ["b"], summary: ["c"], readme: ["a"] });
+    expect(config.roles).toEqual({ supervisor: ["a"], agent: ["b"], summary: ["c"], projection: ["a"] });
     expect(config.draftPrs).toBe(true);
     expect(config.prWatch.autoReady).toBe(true);
     expect(roleModelKeys(config, "agent")).toEqual(["b"]);
   });
 
-  test("README role and publisher defaults and overrides", async () => {
+  test("projection role and default connection defaults and overrides", async () => {
     const path = configFile({ supervisor: ["a", "b"], agent: "b", summary: "c" });
     let config = await loadConfig(path);
-    expect(config.roles.readme).toEqual(["a", "b"]);
-    expect(config.readme?.publisher).toBe(Bun.which("claude") ? "claude-artifact" : "local");
-    writeFileSync(path, readFileSync(path, "utf8").replace("export default {", 'export default { readme: { publisher: "local" },'));
+    expect(config.roles.projection).toEqual(["a", "b"]);
+    expect(config.projections?.defaultConnection).toBe(Bun.which("claude") ? "claude-artifact" : "local");
+    expect(config.connections?.map(c => c.name)).toEqual(["claude-artifact", "confluence", "google-doc", "local"]);
+    writeFileSync(path, readFileSync(path, "utf8").replace("export default {", 'export default { projections: { defaultConnection: "local" },'));
     config = await loadConfig(path);
-    expect(config.readme?.publisher).toBe("local");
-    await setRoleInConfig(path, "readme", "c");
-    expect((await loadConfig(path)).roles.readme).toEqual(["c"]);
+    expect(config.projections?.defaultConnection).toBe("local");
+    await setRoleInConfig(path, "projection", "c");
+    expect((await loadConfig(path)).roles.projection).toEqual(["c"]);
+  });
+
+  const withExtra = (extra: string, roles: Record<string, unknown> = { supervisor: "a", agent: "b", summary: "c" }) => {
+    const path = configFile(roles);
+    writeFileSync(path, readFileSync(path, "utf8").replace("export default {", `export default { ${extra}`));
+    return path;
+  };
+
+  test("legacy readme settings map onto the default and built-in connections with a warning", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const config = await loadConfig(withExtra('readme: { publisher: "confluence", confluence: { spaceKey: "ENG" }, googleDoc: { folderId: "F" } },', { supervisor: "a", agent: "b", summary: "c", readme: "b" }));
+      expect(config.projections?.defaultConnection).toBe("confluence");
+      expect(config.connections?.find(c => c.name === "confluence")?.spaceKey).toBe("ENG");
+      expect(config.connections?.find(c => c.name === "google-doc")?.folderId).toBe("F");
+      expect(config.roles.projection).toEqual(["b"]);
+      const messages = warn.mock.calls.map(c => String(c[0])).join("\n");
+      for (const key of ["readme.publisher", "readme.confluence", "readme.googleDoc", "roles.readme"]) expect(messages).toContain(`${key} is deprecated`);
+    } finally { warn.mockRestore(); }
+  });
+
+  test("a declared connection replaces the legacy settings and takes the legacy default", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const config = await loadConfig(withExtra('connections: [{ name: "wiki", kind: "confluence" }], readme: { publisher: "confluence", confluence: { spaceKey: "OLD" } },'));
+      expect(config.projections?.defaultConnection).toBe("wiki");
+      expect(config.connections?.filter(c => c.kind === "confluence")).toEqual([{ name: "wiki", kind: "confluence" }]);
+    } finally { warn.mockRestore(); }
+  });
+
+  test("rejects duplicate connection names and an unknown default", async () => {
+    await expect(loadConfig(withExtra('connections: [{ name: "x", kind: "local" }, { name: "x", kind: "confluence" }],'))).rejects.toThrow('Duplicate connection name "x"');
+    await expect(loadConfig(withExtra('projections: { defaultConnection: "nope" },'))).rejects.toThrow('projections.defaultConnection = "nope"');
   });
 
   test("loads explicit draft and auto-ready opt-outs", async () => {
@@ -55,7 +89,7 @@ describe("role config", () => {
 
   test("normalizes arrays and removes duplicates in order", async () => {
     const config = await loadConfig(configFile({ supervisor: ["a"], agent: ["b", "a", "b", "c"], summary: ["c", "c"] }));
-    expect(config.roles).toEqual({ supervisor: ["a"], agent: ["b", "a", "c"], summary: ["c"], readme: ["a"] });
+    expect(config.roles).toEqual({ supervisor: ["a"], agent: ["b", "a", "c"], summary: ["c"], projection: ["a"] });
   });
 
   test("rejects empty lists and empty keys", async () => {

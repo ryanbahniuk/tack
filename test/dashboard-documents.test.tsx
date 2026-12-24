@@ -14,7 +14,7 @@ import * as repositories from "../src/db/repositories";
 import * as opener from "../src/cli/open-url";
 import { linkSessionDocument } from "../src/session/documents";
 
-const config = { projects: [], personas: [], readme: { publisher: "local" }, prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
+const config = { projects: [], personas: [], prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
 
 async function mount(columns: number) {
   const session = createSession({});

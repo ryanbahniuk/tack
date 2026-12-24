@@ -59,11 +59,11 @@ describe("supervisor context: publishable pages", () => {
     expect(written).toBe(body);
   });
 
-  test("a session without a page tool is told to offer `tack session readme` instead", () => {
+  test("a session without a page tool is told to offer `tack projection create` instead", () => {
     buildSupervisorContext("ses_test", { projects: [], autoOpenPrs: true } as unknown as TackConfig, { pagesUnavailable: true });
     expect(written).toContain("You investigate read-only and never touch the filesystem yourself.");
     expect(written).toContain("This session has no page/Artifact tool");
-    expect(written).toContain("`tack session readme ses_test`");
+    expect(written).toContain("`tack projection create ses_test`");
     expect(written).not.toContain("publish it with your page/Artifact tool");
     expect(context(true)).not.toContain("This session has no page/Artifact tool");
   });
@@ -75,8 +75,8 @@ describe("supervisor context: publishable pages", () => {
     expect(written).toContain("write its source with Write/Edit");
     expect(written).toContain("publish it with your page/Artifact tool");
     expect(written).toContain("instead of the scratchpad directory");
-    expect(written).toContain("Tack links it automatically when no README is linked");
-    expect(written).toContain("call `link_readme` only when this page");
+    expect(written).toContain("becomes one of its projections; Tack records it automatically");
+    expect(written).toContain("`link_projection`");
     expect(written).toContain("If a write is refused, rewrite\nthe page there and publish again");
     expect(written).toContain("never\nplans, notes, contracts or code");
     expect(written).toContain('Never tell the human you "can\'t write a file"');
@@ -247,4 +247,13 @@ test("supervisor distinguishes installer, Bun and PATH sandbox failures", () => 
  test("supervisor redirects Rails read-deny failures to listed tasks", () => {
   const body = context(true);
   for (const phrase of ["/**/credentials/**", "regenerate any hand-written migration or structure dump", "exact per-project `unsandboxedCommands` entry"]) expect(body).toContain(phrase);
+});
+
+describe("supervisor context: reading PR code", () => {
+  test("points at read_pr for questions about a PR's code, including a linked one, without a plan", () => {
+    const body = context(false);
+    expect(body).toContain("- `read_pr` —");
+    expect(body).toContain("Never tell the human the diff is");
+    expect(body).toContain("is answered with `read_pr`");
+  });
 });

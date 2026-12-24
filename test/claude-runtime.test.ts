@@ -333,10 +333,10 @@ describe("ClaudeRuntime.interactiveCommand question hooks", () => {
 
   test("page publication hook follows existing PostToolUse hooks without changing PreToolUse", () => {
     const base = settingsOf({ ...gates, ...question, ...permission });
-    const settings = settingsOf({ ...gates, ...question, ...permission, onPagePublished: { command: "tack", args: ["__readme-published", "ses_x", "/tmp/pages"] } });
+    const settings = settingsOf({ ...gates, ...question, ...permission, onPagePublished: { command: "tack", args: ["__projection-published", "ses_x", "/tmp/pages"] } });
     expect(settings.hooks.PreToolUse).toEqual(base.hooks.PreToolUse);
     expect(settings.hooks.PostToolUse).toEqual([...base.hooks.PostToolUse, {
-      matcher: "Artifact", hooks: [{ type: "command", command: "'tack' '__readme-published' 'ses_x' '/tmp/pages'" }],
+      matcher: "Artifact", hooks: [{ type: "command", command: "'tack' '__projection-published' 'ses_x' '/tmp/pages'" }],
     }]);
   });
 

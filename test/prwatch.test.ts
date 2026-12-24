@@ -29,6 +29,7 @@ import {
   getAgent,
   insertPrFeedback,
   listAgentPrFeedback,
+  listPrFixAgents,
   listUnassignedPrFeedback,
   setAgentWorktree,
   createSession,
@@ -47,6 +48,25 @@ import { createWakeableSleep, postFix, prFixCommitSubject, triggerPrWatch, prFix
 import * as prs from "../src/projects/prs";
 import { writePrDescription, readPrDescription, readArtifact, writePrFeedbackArtifact } from "../src/artifacts/store";
 import type { Project, RuntimeKind, TackConfig } from "../src/config/schema";
+
+test("a PR fix waits on the same pending record while its primary is held", async () => {
+  const { acquirePrimaryLock, releasePrimaryLock } = await import("../src/db");
+  const { runAgentToCompletion } = await import("../src/agent/detached");
+  const session = createSession({ title: "locked fix" });
+  upsertSessionPr({ sessionId: session.id, projectName: "app", number: 7, url: `${PR_URL}/${session.id}`, state: "open", headBranch: "pr" });
+  const pr = listSessionPrs(session.id)[0]!;
+  const agent = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id, model: "test" });
+  const cfg = { projects: [{ name: "app", path: "/missing-primary-test" }], models: [{ key: "test", id: "test", runtime: "codex" }], roles: { agent: ["test"] }, prWatch: { enabled: false } } as unknown as TackConfig;
+  expect(acquirePrimaryLock(session.id, "app", "human", process.pid, "manual").ok).toBe(true);
+  const running = runAgentToCompletion(agent.id, cfg, { preflight: { modelKey: "test", runtime: "codex", bin: "codex", version: "test", modelOffered: true } });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(getAgent(agent.id)).toMatchObject({ status: "pending", activity: expect.stringContaining("human") });
+    expect(listPrFixAgents(pr.id).map(a => a.id)).toEqual([agent.id]);
+  } finally { releasePrimaryLock(session.id, "app", "human"); }
+  await running;
+  expect(getAgent(agent.id)?.status).toBe("failed");
+});
 
 const SIGNATURE = "— Sent from octo's AI agent";
 
@@ -1550,6 +1570,7 @@ describe("postFix outcomes", () => {
         local("update-ref", "refs/tack-base/fix", base);
         local("remote", "add", "origin", join(root, "remote.git"));
         local("push", "origin", "HEAD:refs/heads/pr");
+        if (outcome === "pushed") local("branch", "tack/stale", base);
         if (outcome === "push_rejected") {
           // Advance the remote along a divergent history; postFix must never force.
           local("commit", "--allow-empty", "-m", "remote advance");
@@ -1559,7 +1580,8 @@ describe("postFix outcomes", () => {
         // Exercise the safety-net commit, not just already-committed work.
         if (outcome !== "no_changes") writeFileSync(join(repo, "fix.txt"), "fixed\n");
         const { a, pr } = setup();
-        setAgentWorktree(a.id, repo, "tack/fix");
+        setAgentWorktree(a.id, repo, outcome === "pushed" ? "tack/stale" : "tack/fix");
+        if (outcome === "pushed") getDb().prepare("UPDATE agents SET diff_base = ? WHERE id = ?").run(base, a.id);
         writePrDescription(pr.session_id, a.id, "base", "old");
         writePrDescription(pr.session_id, a.id, "proposed", "new");
         const fetch = spyOn(prs, "fetchPrBody").mockResolvedValue("old");
