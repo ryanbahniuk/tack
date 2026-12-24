@@ -24,6 +24,15 @@ test("migration marks only historical linked PR baselines", () => {
 });
 
 
+test("migration adds the nullable supervisor routed model to sessions", () => {
+  const db = new Database(":memory:");
+  migrate(db);
+  db.exec("ALTER TABLE sessions DROP COLUMN supervisor_routed_model; DELETE FROM _migrations WHERE version >= 44");
+  migrate(db);
+  expect(db.query("PRAGMA table_info(sessions)").all()).toContainEqual(expect.objectContaining({ name: "supervisor_routed_model", type: "TEXT", notnull: 0 }));
+  db.close();
+});
+
 test("migration adds the nullable routed model to agents", () => {
   const db = new Database(":memory:");
   migrate(db);

@@ -60,6 +60,47 @@ describe("claudeTranscriptUsage", () => {
   });
 });
 
+describe("claudeTranscriptUsage routed messages", () => {
+  const assistant = (id: string, model: string, output: number) =>
+    line({ type: "assistant", message: { id, model, usage: usage(10, output) } });
+
+  test("come only from assistant lines, once per message id with the last usage", () => {
+    const text = [
+      line({ type: "api-request", message: { id: "req", model: "openrouter/auto-code", usage: usage(1, 1) } }),
+      line({ type: "attachment", model: "openrouter/auto-code" }),
+      assistant("m1", "anthropic/claude-haiku-5.5", 1),
+      assistant("m1", "anthropic/claude-haiku-5.5", 7),
+      assistant("err", "<synthetic>", 0),
+    ].join("\n");
+    expect(claudeTranscriptUsage(text)!.routed).toEqual([
+      { id: "m1", model: "anthropic/claude-haiku-5.5", usage: { input: 10, output: 7, cacheRead: 0, cacheWrite: 0 } },
+    ]);
+  });
+});
+
+describe("routed supervisor cost recovery", () => {
+  const MILLION_IN = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const served = { ...MODEL, key: "served", id: "anthropic/served", pricing: { inputPer1M: 3, outputPer1M: 15 } } as Model;
+  const recover = (model: Model) => {
+    const spy = spyOn(ClaudeRuntime.prototype, "recoverUsage").mockReturnValue({
+      ...MILLION_IN,
+      routed: [{ id: "m1", model: "anthropic/served", usage: MILLION_IN }],
+    });
+    const session = createSession({ supervisorModel: "sup" });
+    recoverSupervisorCost({ session, model, cwd: "/x", sessionRef: "ref", models: [model, served] });
+    spy.mockRestore();
+    return getSession(session.id)!;
+  };
+
+  test("a gateway supervisor records the served model and its rates", () => {
+    expect(recover({ ...MODEL, gateway: "openrouter" })).toMatchObject({ supervisor_routed_model: "anthropic/served", cost: 3 });
+  });
+
+  test("a direct supervisor keeps its own rates and records no routed model", () => {
+    expect(recover(MODEL)).toMatchObject({ supervisor_routed_model: null, cost: 1 });
+  });
+});
+
 describe("supervisor cost recovery", () => {
   const spies: { mockRestore(): void }[] = [];
   afterEach(() => spies.splice(0).forEach((s) => s.mockRestore()));

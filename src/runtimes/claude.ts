@@ -282,7 +282,7 @@ export class ClaudeRuntime implements Runtime {
     // own — `check_agents` still raised a prompt — so this hook is layer (b).
     // It too proved insufficient for `sync_projects` in plan mode; see (4).
     // Exclude approval tools so an allow decision never pre-empts their human gates.
-    if (opts.readOnly && opts.mcpServers?.length) {
+    if (opts.readOnly && !opts.allowTools && opts.mcpServers?.length) {
       const payload = JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" },
       });
@@ -470,7 +470,7 @@ export class ClaudeRuntime implements Runtime {
  * prompt wording.
  */
 export function supervisorAllowRules(opts: RunOptions): string[] {
-  if (!opts.readOnly) return [];
+  if (!opts.readOnly || opts.allowTools) return [];
   return [...new Set((opts.mcpServers ?? []).map((s) => `mcp__${s.name}`))];
 }
 
@@ -692,5 +692,27 @@ export function claudeTranscriptUsage(text: string): RecoveredUsage | null {
     usage.cacheRead += u.cache_read_input_tokens ?? 0;
     usage.cacheWrite += u.cache_creation_input_tokens ?? 0;
   }
+  const routed = claudeTranscriptRoutedMessages(text);
+  if (routed.length) usage.routed = routed;
   return usage;
+}
+
+/** Only assistant lines name the served model; other line types echo the requested one. */
+export function claudeTranscriptRoutedMessages(text: string): RoutedMessage[] {
+  const messages = new Map<string, RoutedMessage>();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let ev: any;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (ev?.type !== "assistant") continue;
+    const { id, model, usage: u } = ev.message ?? {};
+    // Claude Code stamps its own locally generated error replies "<synthetic>".
+    if (typeof id !== "string" || typeof model !== "string" || !model || model === "<synthetic>" || !u) continue;
+    messages.set(id, { id, model, usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 } });
+  }
+  return [...messages.values()];
 }

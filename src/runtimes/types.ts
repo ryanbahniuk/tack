@@ -1,4 +1,5 @@
 import type { McpServer, Model, Pricing, RuntimeKind } from "../config/schema";
+import type { RoutedMessage } from "./routed-pricing";
 
 /** What Tack hands a runtime to execute one agent turn in a worktree. */
 export interface RunOptions {
@@ -175,6 +176,8 @@ export interface RecoveredUsage {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  /** Per-message served models, oldest first, where the transcript names them. */
+  routed?: RoutedMessage[];
 }
 
 /** Where an interactive session's transcript lives, so cost can be recovered. */

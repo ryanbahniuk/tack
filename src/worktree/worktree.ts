@@ -60,8 +60,7 @@ export function acquirePrimaryWorktree(repo: string, sessionId: string, project:
   if (!lock.ok) throw new PrimaryWorktreeLocked(lock.holder);
   try {
     assertRepoRoot(repo);
-    if (existsSync(path) && git(["status", "--porcelain"], path))
-      throw new Error(`Primary worktree for ${project} has uncommitted or untracked changes; preserve them before switching PRs`);
+    parkLeftovers(path, sessionId, project);
     git(["fetch", "origin", `+refs/heads/${prBranch}:refs/remotes/origin/${prBranch}`], repo);
     const base = git(["rev-parse", `refs/remotes/origin/${prBranch}^{commit}`], repo);
     const branch = `tack/${sessionId}/primary`;
@@ -77,6 +76,67 @@ export function acquirePrimaryWorktree(repo: string, sessionId: string, project:
       if (previous) git(["update-ref", backup, previous], repo);
       git(["worktree", "add", "--no-track", "-B", branch, path, base], repo);
     }
+    git(["update-ref", baseRef(branch), base], repo);
+    return { repo, path, branch, base };
+  } catch (err) { releasePrimaryLock(sessionId, project, holder); throw err; }
+}
+
+export function headBranch(path: string): string | null {
+  if (!existsSync(path)) return null;
+  const r = spawnSync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: path, encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() || null : null;
+}
+
+export function parkPrimary(path: string, branch: string, agentId: string): void {
+  if (!existsSync(path) || !git(["status", "--porcelain"], path)) return;
+  git(["add", "-A"], path);
+  const staged = spawnSync("git", ["diff", "--cached", "--quiet"], { cwd: path }).status !== 0;
+  if (!staged && !tryResolveCommit(path, "MERGE_HEAD")) return;
+  git(["-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", `WIP: uncommitted changes from ${agentId}`], path);
+  if (headBranch(path) !== branch) git(["update-ref", prFixBackupRef(agentId, `park-${Date.now()}`), "HEAD"], path);
+}
+
+/** Dirt on a worker or review branch can only be a dead holder's, so it is safe to
+ * commit there. Anywhere else it may be the human's, so refuse. */
+function parkLeftovers(path: string, sessionId: string, project: string): void {
+  if (!existsSync(path) || !git(["status", "--porcelain"], path)) return;
+  const branch = headBranch(path);
+  const owner = branch?.startsWith(`tack/${sessionId}/`) ? branch.slice(`tack/${sessionId}/`.length) : null;
+  if (!branch || !owner || owner === "primary" || owner.includes("/"))
+    throw new Error(`Primary worktree for ${project} has uncommitted or untracked changes; preserve them before switching PRs`);
+  parkPrimary(path, branch, owner);
+}
+
+export type StartPoint = { startPoint: string; base?: string };
+
+export function acquirePrimaryForBranch(repo: string, sessionId: string, project: string,
+  target: { branch: string; startPoint?: string | (() => StartPoint); base?: string },
+  holder: string, pid: number, kind: "run" | "manual" = "run"): Worktree {
+  const path = primaryWorktreePath(sessionId, project);
+  const lock = acquirePrimaryLock(sessionId, project, holder, pid, kind);
+  if (!lock.ok) throw new PrimaryWorktreeLocked(lock.holder);
+  try {
+    assertRepoRoot(repo);
+    const { branch } = target;
+    const present = existsSync(path);
+    if (present) {
+      parkLeftovers(path, sessionId, project);
+      git(["update-ref", prFixBackupRef(holder, `${Date.now()}-${process.pid}`), git(["rev-parse", "HEAD"], path)], path);
+    } else {
+      mkdirSync(join(sessionWorktreesRoot(sessionId), "primary"), { recursive: true });
+      git(["worktree", "prune"], repo);
+    }
+    const tip = tryResolveCommit(repo, `refs/heads/${branch}`);
+    if (tip) {
+      if (present) git(["checkout", "--force", branch], path);
+      else git(["worktree", "add", path, branch], repo);
+      return { repo, path, branch, base: readBaseRef(repo, branch) ?? target.base ?? tip };
+    }
+    if (!target.startPoint) throw new Error(`Branch ${branch} no longer exists`);
+    const start: StartPoint = typeof target.startPoint === "function" ? target.startPoint() : { startPoint: target.startPoint, base: target.base };
+    const base = start.base ?? start.startPoint;
+    if (present) git(["checkout", "--no-track", "-B", branch, start.startPoint], path);
+    else git(["worktree", "add", "--no-track", "-B", branch, path, start.startPoint], repo);
     git(["update-ref", baseRef(branch), base], repo);
     return { repo, path, branch, base };
   } catch (err) { releasePrimaryLock(sessionId, project, holder); throw err; }
@@ -372,19 +432,23 @@ export function ensureRemoteReviewWorktree(repo: string, sessionId: string, agen
   const existing = reuseWorktree(repo, sessionId, agentId);
   if (existing) return existing;
   assertRepoRoot(repo);
-  const base = baseBranch ?? remoteDefaultBranch(repo)?.replace(/^origin\//, "");
-  if (!base) throw new Error("Cannot determine the remote default branch for review");
   const root = sessionWorktreesRoot(sessionId);
   mkdirSync(root, { recursive: true });
   const path = join(root, agentId);
   const branch = `tack/${sessionId}/${agentId}`;
+  const { startPoint: head, base: mergeBase } = remoteReviewStart(repo, headBranch, baseBranch);
+  git(["worktree", "add", "--no-track", "-b", branch, path, head], repo);
+  git(["update-ref", baseRef(branch), mergeBase!], repo);
+  return { repo, path, branch, base: mergeBase! };
+}
+
+export function remoteReviewStart(repo: string, headBranch: string, baseBranch: string | null): StartPoint {
+  const base = baseBranch ?? remoteDefaultBranch(repo)?.replace(/^origin\//, "");
+  if (!base) throw new Error("Cannot determine the remote default branch for review");
   for (const ref of new Set([headBranch, base]))
     git(["fetch", "origin", `+refs/heads/${ref}:refs/remotes/origin/${ref}`], repo);
   const head = `refs/remotes/origin/${headBranch}`;
-  const mergeBase = git(["merge-base", `refs/remotes/origin/${base}`, head], repo);
-  git(["worktree", "add", "--no-track", "-b", branch, path, head], repo);
-  git(["update-ref", baseRef(branch), mergeBase], repo);
-  return { repo, path, branch, base: mergeBase };
+  return { startPoint: head, base: git(["merge-base", `refs/remotes/origin/${base}`, head], repo) };
 }
 
 // Async (`Bun.spawn`) git helpers for the PR watcher, which runs on a timer and so
@@ -883,9 +947,14 @@ export function untrackedFiles(worktreePath: string): string[] {
  * edits) against the recorded fork point, matching `worktreeDiff`, plus untracked
  * files. Empty when the worktree or base is gone.
  */
-export function changedFiles(repo: string, branch: string, worktreePath: string): string[] {
+export function changedFiles(repo: string, branch: string, worktreePath: string, options: { fromRefs?: boolean } = {}): string[] {
   const base = readBaseRef(repo, branch);
-  if (!base || !existsSync(worktreePath)) return [];
+  if (!base) return [];
+  if (options.fromRefs) {
+    const r = spawnSync("git", ["diff", "--name-only", base, `refs/heads/${branch}`], { cwd: repo, encoding: "utf8" });
+    return r.status === 0 ? (r.stdout ?? "").split("\n").map((s) => s.trim()).filter(Boolean) : [];
+  }
+  if (!existsSync(worktreePath)) return [];
   const r = spawnSync("git", ["diff", "--name-only", base], { cwd: worktreePath, encoding: "utf8" });
   if (r.status !== 0) return [];
   const tracked = (r.stdout ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
@@ -921,11 +990,17 @@ export function createReviewWorktree(repo: string, sessionId: string, agentId: s
   mkdirSync(root, { recursive: true });
   const path = join(root, agentId);
   const branch = `tack/${sessionId}/${agentId}`;
-  const start = git(["rev-parse", "--verify", `refs/heads/${reviewedBranch}^{commit}`], repo);
-  const base = git(["rev-parse", "--verify", `${diffBase}^{commit}`], repo);
-  git(["worktree", "add", "--no-track", "-b", branch, path, start], repo);
-  git(["update-ref", baseRef(branch), base], repo);
-  return { repo, path, branch, base };
+  const { startPoint, base } = localReviewStart(repo, reviewedBranch, diffBase);
+  git(["worktree", "add", "--no-track", "-b", branch, path, startPoint], repo);
+  git(["update-ref", baseRef(branch), base!], repo);
+  return { repo, path, branch, base: base! };
+}
+
+export function localReviewStart(repo: string, reviewedBranch: string, diffBase: string): StartPoint {
+  return {
+    startPoint: git(["rev-parse", "--verify", `refs/heads/${reviewedBranch}^{commit}`], repo),
+    base: git(["rev-parse", "--verify", `${diffBase}^{commit}`], repo),
+  };
 }
 
 export function ensureReviewWorktree(repo: string, sessionId: string, agentId: string,

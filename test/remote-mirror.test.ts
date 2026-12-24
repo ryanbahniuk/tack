@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { listMirrorAgents, listMirrorSessions, listRemoteHosts, listSessions } from "../src/db";
+import { migrate } from "../src/db/migrate";
 import { BACKOFF_BASE_MS, BACKOFF_MAX_MS, HostClient } from "../src/remote/client";
 import { RemoteMirror } from "../src/remote/mirror";
 import { box, clearMirror, fakeTransport, host } from "./remote-fake";
@@ -117,4 +119,19 @@ test("a failing session does not fail its host, and unchanged archived sessions 
   expect(boxes.mixed.calls.filter((c) => c === "list_agents")).toHaveLength(1);
   expect(listMirrorAgents("mixed", "ses_old")).toHaveLength(1);
   await mirror.close();
+});
+
+test("a database that applied the mirror migration as 44 still gains the supervisor routed model", () => {
+  const db = new Database(":memory:");
+  try {
+    migrate(db);
+    db.exec(`ALTER TABLE sessions DROP COLUMN supervisor_routed_model;
+      DELETE FROM _migrations WHERE version >= 44;
+      INSERT INTO _migrations (version, name, applied_at) VALUES (44, 'remote_mirror', 't');`);
+    migrate(db);
+    expect(db.query("SELECT supervisor_routed_model FROM sessions").all()).toEqual([]);
+    expect(db.query("SELECT version, name FROM _migrations WHERE version >= 44 ORDER BY version").all()).toEqual([
+      { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" },
+    ]);
+  } finally { db.close(); }
 });

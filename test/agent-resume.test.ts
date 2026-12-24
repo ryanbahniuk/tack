@@ -31,7 +31,7 @@ for (const kind of ["claude", "codex"] as const) {
       if (mode !== "no handle") setAgentResumeRef(agent.id, "prior-conversation");
       mocks.push(spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }));
       mocks.push(spyOn(resolution, "resolveRuntime").mockReturnValue({ kind, bin: kind, version: "test", policy: "off", satisfied: true }));
-      mocks.push(spyOn(worktrees, "ensureWorktree").mockReturnValue({ repo: "/tmp", path: "/tmp", branch: "test", base: "HEAD" }));
+      mocks.push(spyOn(worktrees, "acquirePrimaryForBranch").mockReturnValue({ repo: "/tmp", path: "/tmp", branch: "test", base: "HEAD" }));
       mocks.push(spyOn(worktrees, "worktreeDiff").mockReturnValue(""));
       const seen: RunOptions[] = [];
       const prototype = kind === "claude" ? ClaudeRuntime.prototype : CodexRuntime.prototype;
@@ -66,7 +66,7 @@ test("routed model is saved with transcript changes and cleared before the next 
   const agent = prepareAgent({ session, project, model, prompt: "Task" });
   mocks.push(spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }));
   mocks.push(spyOn(resolution, "resolveRuntime").mockReturnValue({ kind: "claude", bin: "claude", version: "test", policy: "off", satisfied: true }));
-  mocks.push(spyOn(worktrees, "ensureWorktree").mockReturnValue({ repo: "/tmp", path: "/tmp", branch: "test", base: "HEAD" }));
+  mocks.push(spyOn(worktrees, "acquirePrimaryForBranch").mockReturnValue({ repo: "/tmp", path: "/tmp", branch: "test", base: "HEAD" }));
   mocks.push(spyOn(worktrees, "worktreeDiff").mockReturnValue(""));
   let run = 0;
   mocks.push(spyOn(ClaudeRuntime.prototype, "run").mockImplementation(async function* (): AsyncGenerator<AgentEvent> {

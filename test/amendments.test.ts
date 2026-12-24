@@ -67,7 +67,7 @@ async function fixture() {
   mocks.push(spyOn(detached, "spawnAgentRunner").mockReturnValue(123));
   mocks.push(spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }));
   mocks.push(spyOn(resolution, "resolveModelRuntime").mockReturnValue({ kind: "codex", bin: "codex", version: "test", policy: "off", satisfied: true }));
-  mocks.push(spyOn(worktrees, "ensureWorktree").mockReturnValue({ repo: dir, path: dir, branch: "tack/test", base: "base" }));
+  mocks.push(spyOn(worktrees, "acquirePrimaryForBranch").mockReturnValue({ repo: dir, path: dir, branch: "tack/test", base: "base" }));
   mocks.push(spyOn(worktrees, "existingWorktree").mockReturnValue({ repo: dir, path: dir, branch: "tack/test", base: "base" }));
   mocks.push(spyOn(worktrees, "worktreeDiff").mockReturnValue(""));
   mocks.push(spyOn(CodexRuntime.prototype, "run").mockImplementation(async function* (opts: RunOptions): AsyncGenerator<AgentEvent> {

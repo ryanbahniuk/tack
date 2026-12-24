@@ -67,6 +67,25 @@ describe("session digest and authoring", () => {
 });
 
 describe("create and refresh", () => {
+  test("uses the connection model for authoring and publishing", async () => {
+    const claude = { ...model, key: "publisher", runtime: "claude" as const };
+    const connection: Connection = { name: "artifact", kind: "claude-artifact", model: claude.key };
+    const configured = { ...config, models: [model, claude], connections: [connection] };
+    const seen: string[] = [];
+    const publisher = claudeArtifactPublisher(configured, async function* (opts) {
+      seen.push(opts.model.key);
+      yield { type: "text", text: "ARTIFACT_URL: https://claude.ai/artifact/abc" };
+    }, connection);
+    const session = createSession({});
+    await createProjection(configured, session.id, {
+      connection: connection.name, publisher,
+      runAuthor: async function* (opts) {
+        seen.push(opts.model.key);
+        yield { type: "text", text: "<<<PROJECTION_HTML\n<html></html>\nPROJECTION_HTML>>>" };
+      },
+    });
+    expect(seen).toEqual(["publisher", "publisher"]);
+  });
   test("a session holds many projections, each with its own content file and digest", async () => {
     const { session, author, pub, projection } = await created();
     const second = (await createProjection(config, session.id, { runAuthor: author.runAuthor, publisher: pub.publisher, publish: false })).projection;
@@ -231,6 +250,10 @@ describe("connections at runtime", () => {
     const connections: Connection[] = [{ name: "wiki", kind: "confluence" }];
     expect(connectionFor({ connections }, row).name).toBe("wiki");
   });
+  test("a stored name reused by an MCP connection falls back to its publish kind", () => {
+    const connections: Connection[] = [{ name: "gone", kind: "mcp" }, { name: "wiki", kind: "confluence" }];
+    expect(connectionFor({ connections }, row).name).toBe("wiki");
+  });
   test("with no connection of that kind the error names the projection and connection", () => {
     expect(() => connectionFor({ connections: [{ name: "l", kind: "local" }] }, row)).toThrow(/prj_x.*"gone".*confluence/);
   });
@@ -322,7 +345,7 @@ describe("migration from session READMEs", () => {
         .toEqual({ name: "primary_worktree_locks" });
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 41 ORDER BY version").all()).toEqual([
         { version: 41, name: "primary_worktree_locks" }, { version: 42, name: "session_pr_review_only" },
-        { version: 43, name: "session_pr_author" }, { version: 44, name: "remote_mirror" },
+        { version: 43, name: "session_pr_author" }, { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" },
       ]);
     } finally { db.close(); }
   });
@@ -338,7 +361,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT review_only, author_login FROM session_prs").all()).toEqual([]);
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 42 ORDER BY version").all()).toEqual([
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
-        { version: 44, name: "remote_mirror" },
+        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" },
       ]);
     } finally { db.close(); }
   });
@@ -360,7 +383,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
         { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
-        { version: 44, name: "remote_mirror" },
+        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" },
       ]);
       migrate(db);
       expect(db.query("SELECT COUNT(*) AS count FROM session_projections").get()).toEqual({ count: 1 });
@@ -384,7 +407,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
         { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
-        { version: 44, name: "remote_mirror" },
+        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" },
       ]);
     } finally { db.close(); }
   });

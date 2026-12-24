@@ -93,6 +93,16 @@ describe("claude --mcp-config for mixed stdio and http servers", () => {
     expect(cmd).toContain("--strict-mcp-config");
   });
 
+  test("tool allowlists bound inline servers with or without inherited MCP", () => {
+    for (const inheritUserMcp of [false, true]) {
+      const opts: RunOptions = { ...base, readOnly: true, mcpServers: SERVERS, inheritUserMcp, allowTools: ["Read", "mcp__glean__search"] };
+      const cmd = argv(new ClaudeRuntime(), opts);
+      expect(cmd.includes("--strict-mcp-config")).toBe(!inheritUserMcp);
+      expect(cmd.filter((_, i) => cmd[i - 1] === "--allowedTools")).toEqual(["Read", "mcp__glean__search"]);
+      expect(supervisorAllowRules(opts)).toEqual([]);
+    }
+  });
+
   test("the read-only supervisor auto-allows http servers through the hook, settings rules and --allowedTools", () => {
     const opts: RunOptions = { ...base, readOnly: true, mcpServers: SERVERS, approvalTools: ["mcp__tack-supervisor__open_pr"] };
     expect(supervisorAllowRules(opts)).toEqual(["mcp__tack-supervisor", "mcp__glean", "mcp__static"]);
@@ -190,37 +200,33 @@ describe("codex env forwarding to stdio servers", () => {
 });
 
 describe("loadConfig with http servers", () => {
-  test("jira.mcpServer naming an http server fails at load time", async () => {
-    const path = configFile(`supervisorMcpServers: [{ name: "atl", url: "https://mcp.example/mcp" }],
-  jira: { mcpServer: "atl", siteUrl: "https://jira.example" },`);
-    await expect(loadConfig(path)).rejects.toThrow(
-      `jira.mcpServer = "atl" is an HTTP server; Tack's Jira watcher needs a command-based (stdio) server`,
-    );
+  test("jira.connection requires one inline stdio server", async () => {
+    const bad = configFile(`connections: [{ name: "atl", kind: "mcp", mcpServers: [{ name: "atl", url: "https://mcp.example/mcp" }] }], jira: { connection: "atl", siteUrl: "https://jira.example" },`);
+    await expect(loadConfig(bad)).rejects.toThrow("jira.connection");
+    const good = configFile(`connections: [{ name: "atl", kind: "mcp", mcpServers: [{ name: "atl", command: "uvx" }] }], jira: { connection: "atl", siteUrl: "https://jira.example" },`);
+    expect((await loadConfig(good)).jira?.connection).toBe("atl");
   });
-
-  test("stdio commands are still home-expanded and http entries pass through untouched", async () => {
-    const path = configFile(`supervisorMcpServers: [
-    { name: "local", command: "~/bin/mcp" },
-    { name: "glean", url: "${GLEAN_URL}" },
-  ],`);
-    const config = await loadConfig(path);
-    expect(config.supervisorMcpServers).toEqual([
-      { name: "local", command: join(homedir(), "bin/mcp"), args: [] },
-      { name: "glean", url: GLEAN_URL },
-    ]);
+  test("rejects duplicate mounted server names and inherited mounts", async () => {
+    const duplicate = configFile(`connections: [{ name: "one", kind: "mcp", mcpServers: [{ name: "same", command: "a" }] }, { name: "two", kind: "mcp", mcpServers: [{ name: "same", command: "b" }] }],`);
+    await expect(loadConfig(duplicate)).rejects.toThrow("Duplicate mounted MCP server");
+    const inherited = configFile(`connections: [{ name: "one", kind: "mcp", mcpServers: [{ name: "existing" }] }],`);
+    await expect(loadConfig(inherited)).rejects.toThrow("requires inline servers");
+  });
+  test("expands stdio commands and mounts tool-free connections only", async () => {
+    const path = configFile(`connections: [{ name: "both", kind: "mcp", mcpServers: [{ name: "local", command: "~/bin/mcp" }, { name: "glean", url: "${GLEAN_URL}" }] }, { name: "wiki", kind: "confluence", mcpServers: [{ name: "hidden", command: "echo" }] }],`);
+    const { mountedConnectionServers } = await import("../src/config/load");
+    expect(mountedConnectionServers(await loadConfig(path))).toEqual([{ name: "local", command: join(homedir(), "bin/mcp"), args: [] }, { name: "glean", url: GLEAN_URL }]);
   });
 });
 
 test("read_config redaction covers http headers as well as stdio env", () => {
-  const view = redactConfig({
-    supervisorMcpServers: [
-      { name: "s", url: "https://x/mcp", headers: { Authorization: "Bearer t0ken", "X-Team": "eng" } },
-      { name: "a", command: "uvx", env: { TOKEN: "s3cret" } },
-    ],
-  });
+  const view = redactConfig({ connections: [{ name: "x", kind: "mcp", mcpServers: [
+    { name: "s", url: "https://x/mcp", headers: { Authorization: "Bearer t0ken", "X-Team": "eng" } },
+    { name: "a", command: "uvx", env: { TOKEN: "s3cret" } },
+  ] }] });
   expect(JSON.stringify(view)).not.toContain("t0ken");
-  expect(view.supervisorMcpServers).toEqual([
+  expect(view.connections).toEqual([{ name: "x", kind: "mcp", mcpServers: [
     { name: "s", url: "https://x/mcp", headers: { Authorization: "<redacted>", "X-Team": "<redacted>" } },
     { name: "a", command: "uvx", env: { TOKEN: "<redacted>" } },
-  ]);
+  ] }]);
 });

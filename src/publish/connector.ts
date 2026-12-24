@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
-import { resolveModel } from "../config/load";
-import type { TackConfig } from "../config/schema";
+import { resolveModel, inlineConnectionServers } from "../config/load";
+import type { Connection, TackConfig } from "../config/schema";
 import { routedPricing, resolveRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
 import { trackOperational } from "../ops/cost";
@@ -19,15 +19,15 @@ export function publishModel(config: TackConfig, key?: string) {
 }
 
 /** Run a read-only, shell-less claude publish turn and return its final text. */
-export async function runPublishTurn(config: TackConfig, file: string, prompt: string, opts: { allowTools: string[]; inheritUserMcp?: boolean; runner?: PublishRunner; sessionId?: string }): Promise<string> {
+export async function runPublishTurn(config: TackConfig, file: string, prompt: string, opts: { allowTools: string[]; inheritUserMcp?: boolean; runner?: PublishRunner; sessionId?: string; model?: string; connection?: Connection }): Promise<string> {
   const runtime = selectRuntime("claude");
   const bin = opts.runner ? "claude" : resolveRuntime(config, "claude").bin;
-  const model = publishModel(config);
+  const model = publishModel(config, opts.model);
   let text = "", summary = "";
   for await (const ev of trackOperational((opts.runner ?? ((o) => runtime.run(o)))({
     baseEnv: freshAgentEnv(),
     routedPricing: (id) => routedPricing(id, config.models),
-    prompt, cwd: dirname(file), model, bin, readOnly: true, disallowShell: true, addDirs: [dirname(file)], logPath: `${file}.publish.log`, allowTools: opts.allowTools, ...(opts.inheritUserMcp ? { inheritUserMcp: true } : {}) }), { kind: "publish", sessionId: opts.sessionId, model })) {
+    prompt, cwd: dirname(file), model, bin, readOnly: true, disallowShell: true, addDirs: [dirname(file)], logPath: `${file}.publish.log`, allowTools: opts.allowTools, ...(opts.inheritUserMcp || opts.connection?.mcpServers?.some(s => !("command" in s) && !("url" in s)) ? { inheritUserMcp: true } : {}), ...(opts.connection ? { mcpServers: inlineConnectionServers(opts.connection) } : {}) }), { kind: "publish", sessionId: opts.sessionId, model })) {
     if (ev.type === "text") text += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";
     else if (ev.type === "error") throw new Error(ev.message);
@@ -53,4 +53,9 @@ export function connectorResult(text: string, opts: { label: string; owns: (url:
   const { url, privacy } = parsePublishReport(text, opts.owns);
   if (!url) throw new Error(`${opts.label} publisher returned no ${opts.label} URL; the local file remains at ${opts.file}. ${opts.hint}`);
   return privacy === "yes" ? { url } : { url, warning: `${opts.label} page at ${url} was published but its privacy is ${privacy === "no" ? "not private" : "unverified"}; check its sharing settings` };
+}
+
+export function publishTools(connection: Connection, defaults: string[]): string[] {
+  if (!connection.tools) return ["Read", ...defaults];
+  return ["Read", ...connection.tools.map(t => t.name)];
 }

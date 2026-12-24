@@ -53,7 +53,7 @@ import { createSession, deleteSession, listSessionJiraTickets, migrate, setSessi
 import { jiraWatchFinished, jiraWatchPass } from "../src/jirawatch/watch";
 import type { TackConfig } from "../src/config/schema";
 
-const watchConfig = (mode: "off" | "evaluate" | "update", comment = true) => ({ jira: { siteUrl: "https://jira.example", mcpServer: "fake", watch: { mode, comment, start: false, intervalSeconds: 300 } } } as TackConfig);
+const watchConfig = (mode: "off" | "evaluate" | "update", comment = true) => ({ jira: { siteUrl: "https://jira.example", connection: "fake", watch: { mode, comment, start: false, intervalSeconds: 300 } } } as TackConfig);
 const verdict = (confidence = "high") => `\`\`\`json\n${JSON.stringify({ key: "ABC-1", done: true, confidence, reason: "Requirements met", unmet: [] })}\n\`\`\``;
 const refresh = async () => ({ tickets: [], skipped: [], unavailable: false });
 

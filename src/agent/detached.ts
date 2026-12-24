@@ -96,7 +96,6 @@ export async function runAgentToCompletion(agentId: string, config: TackConfig, 
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
   // Before stamping a pid: a manual row must never look like it has a live runner.
   if (agent.kind === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
-  if (agent.kind !== "pr_fix") return runAgentLoop(agentId, config, options);
   const controller = new AbortController();
   const onSignal = () => controller.abort();
   process.once("SIGTERM", onSignal);
@@ -106,7 +105,8 @@ export async function runAgentToCompletion(agentId: string, config: TackConfig, 
     process.off("SIGTERM", onSignal);
     process.off("SIGHUP", onSignal);
     if (controller.signal.aborted) {
-      setAgentStatus(agentId, "stopped");
+      // A restart may already have handed the row to a successor runner.
+      if (getAgent(agentId)?.pid === process.pid) setAgentStatus(agentId, "stopped");
       if (getPrimaryLock(agent.session_id, agent.project_name)?.pid === process.pid)
         releasePrimaryLock(agent.session_id, agent.project_name, agentId);
     }
@@ -137,7 +137,8 @@ async function runAgentLoop(agentId: string, config: TackConfig, options: { resu
       signal,
     })); } catch (error) {
       if (signal?.aborted) return;
-      if (error instanceof PrimaryWorktreeLocked && agent.kind === "pr_fix") {
+      if (error instanceof PrimaryWorktreeLocked) {
+        if (agent.kind !== "pr_fix") setAgentStatus(agentId, "pending");
         setAgentActivity(agentId, `waiting for primary worktree held by ${error.holder.holder_agent_id}`);
         await sleep(3000);
         attempt--;
@@ -150,7 +151,11 @@ async function runAgentLoop(agentId: string, config: TackConfig, options: { resu
         if (current?.worktree_path !== primaryWorktreePath(agent.session_id, agent.project_name))
           releasePrimaryLock(agent.session_id, agent.project_name, agentId);
         void triggerPrWatch(agent.session_id, config).catch(() => {});
-      } else throw error;
+      } else {
+        setAgentError(agentId, error instanceof Error ? error.message : String(error));
+        setAgentStatus(agentId, "failed");
+        throw error;
+      }
     }
     const row = getAgent(agentId);
     if (row?.kind === "pr_fix" && row.worktree_path === primaryWorktreePath(row.session_id, row.project_name) &&

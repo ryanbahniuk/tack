@@ -1,7 +1,8 @@
+import { mountedConnectionServers } from "../config/load";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { LOGS_DIR, sessionDocumentsDir, supervisorCwd, supervisorArtifactsDir } from "../paths";
-import type { TackConfig } from "../config/schema";
+import type { Model, TackConfig } from "../config/schema";
 import type { RunOptions } from "../runtimes/types";
 import { modelForRole, resolveModel } from "../config/load";
 import {
@@ -14,6 +15,7 @@ import {
   setSupervisorTurnStartedAt,
   setSessionUsage,
   setSessionResumeRef,
+  setSessionRoutedModel,
   stampSessionHeartbeat,
   stampSessionSeen,
   type SessionRow,
@@ -22,6 +24,7 @@ import {
   costFromPricing,
   routedPricing,
   pricingFor,
+  priceRoutedUsage,
   resolveModelRuntime,
   selectRuntime,
   type AgentEvent,
@@ -180,7 +183,7 @@ async function* runSupervisor(opts: {
     mcpServers: [
       { name: "tack-supervisor", command: supervisorMcp.command, args: supervisorMcp.args, toolTimeoutSec: SUPERVISOR_TOOL_TIMEOUT_SEC },
       // Extra user-configured servers (e.g. JIRA) the supervisor reads to plan.
-      ...config.supervisorMcpServers,
+      ...mountedConnectionServers(config),
     ],
     logPath,
   })) {
@@ -190,6 +193,8 @@ async function* runSupervisor(opts: {
       // turn usage cover this invocation (also on resume); legacy Codex may emit
       // running totals. Adding to stored usage would mix those semantics.
       setSessionUsage(session.id, ev);
+    } else if (ev.type === "routed") {
+      setSessionRoutedModel(session.id, ev.model);
     } else if (ev.type === "cost") {
       lastCost = ev.usd; // overwrite with the runtime's latest figure
       setSessionCost(session.id, lastCost);
@@ -336,7 +341,7 @@ export async function superviseInteractive(opts: {
       { name: SUPERVISOR_MCP_NAME, command: supervisorMcp.command, args: supervisorMcp.args, toolTimeoutSec: SUPERVISOR_TOOL_TIMEOUT_SEC },
       // Extra user-configured servers (e.g. JIRA); auto-allowed like the Tack server
       // so their read calls don't each raise a prompt (see interactiveCommand).
-      ...config.supervisorMcpServers,
+      ...mountedConnectionServers(config),
     ],
     planApprovalTool: awaitHook ? SUPERVISOR_PLAN_APPROVAL_TOOL : undefined,
     onPlanPresented: awaitHook ? { command: awaitHook.command, args: awaitHook.args } : undefined,
@@ -392,7 +397,7 @@ export async function superviseInteractive(opts: {
   // the session's survival is the discriminator — detach leaves it alive, quitting
   // tears it down. Non-tmux runs can only truly exit.
   const detached = useTmux && tmuxHasSession(tmuxName);
-  recoverSupervisorCost({ session, model, cwd, sessionRef });
+  recoverSupervisorCost({ session, model, cwd, sessionRef, models: config.models });
 
   return { code, detached };
 }
@@ -445,6 +450,7 @@ export function recoverSupervisorCostById(sessionId: string, config: TackConfig)
     model: resolveModel(config, session.supervisor_model),
     cwd: supervisorCwd(sessionId),
     sessionRef: session.resume_ref ?? undefined,
+    models: config.models,
   });
 }
 
@@ -473,12 +479,18 @@ export function recoverSupervisorCost(opts: {
   model: ReturnType<typeof resolveModel>;
   cwd: string;
   sessionRef?: string;
+  models?: Model[];
 }): void {
-  const { session, model, cwd, sessionRef } = opts;
+  const { session, model, cwd, sessionRef, models } = opts;
   const usage = selectRuntime(model.runtime).recoverUsage({ sessionRef, cwd });
   if (!usage) return;
   setSessionUsage(session.id, usage); // Transcript recovery is cumulative, as is recovered cost.
-  const usd = costFromPricing(pricingFor(model), usage);
+  const routed = model.gateway ? usage.routed ?? [] : [];
+  const latest = routed.at(-1);
+  if (latest) setSessionRoutedModel(session.id, latest.model);
+  const usd = latest
+    ? priceRoutedUsage(usage, routed, (id) => routedPricing(id, models), pricingFor(model) ?? undefined)?.usd ?? null
+    : costFromPricing(pricingFor(model), usage);
   if (usd !== null) setSessionCost(session.id, usd);
 }
 

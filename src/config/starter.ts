@@ -45,15 +45,22 @@ export default ({
   },
 
   // Named destinations for session projections (\`tack projection\`, dashboard S → D).
-  // Kinds: claude-artifact, confluence, google-doc, local. Each kind you don't
-  // declare gets a built-in connection named after it, so none of this is required.
-  // Confluence and Google Docs reuse your claude MCP servers/connectors (find names
+  // Kinds: claude-artifact, confluence, google-doc, local, mcp. A publish kind
+  // gets a built-in unless its kind or name is declared, so none of this is required.
+  // Confluence and Google Docs use MCP servers or inherited connections (find names
   // with \`claude mcp list\`) and send the digest-derived page to that tenant only
   // when you explicitly publish. The default is claude-artifact when claude is
   // available, else local.
   // connections: [
-  //   { name: "team-wiki", kind: "confluence", spaceKey: "ENG", mcpServer: "Atlassian" }, // also site, parentId; default: personal space
-  //   { name: "drive", kind: "google-doc", folderId: "1AbC…", mcpServer: "claude_ai_Google_Drive" }, // default: My Drive
+  //   { name: "team-wiki", kind: "confluence", spaceKey: "ENG", mcpServers: [{ name: "Atlassian" }] }, // also site, parentId; default: personal space
+  //   { name: "drive", kind: "google-doc", folderId: "1AbC…", mcpServers: [{ name: "claude_ai_Google_Drive" }] }, // default: My Drive
+  //   { name: "jira", kind: "mcp", mcpServers: [{
+  //     name: "Atlassian", command: "uvx",
+  //     args: ["--refresh", "--from", "git+ssh://git@github.com/1debit/chime-atlassian-mcp@main", "chime-atlassian-mcp"],
+  //     env: { CONFLUENCE_CLOUD_ID: "a40b7113-0103-4597-b693-76b66e0a4614", CONFLUENCE_SITE_URL: "https://chime.atlassian.net" },
+  //   }] },
+  //   { name: "glean", kind: "mcp", mcpServers: [{ name: "glean", url: "https://chime-prod-be.glean.com/mcp/default" }] },
+  //   { name: "drive-tools", kind: "mcp", mcpServers: [{ name: "claude_ai_Google_Drive" }], tools: [{ name: "search", readOnly: true }] },
   // ],
   // projections: { defaultConnection: "team-wiki" },
 
@@ -94,7 +101,7 @@ export default ({
   // AUTH: Tack launches these servers as subprocesses that inherit your environment
   // ($HOME, $PATH, …) — it passes no tokens. A server that caches its own credentials
   // in a user-global file therefore authenticates identically no matter who launches
-  // it. The example below mirrors Chime's chime-atlassian plugin: the proxy caches
+  // it. The Jira example above mirrors Chime's chime-atlassian plugin: the proxy caches
   // OAuth tokens at ~/.cache/chime-atlassian-mcp/atlassian-mcp-tokens.json and
   // auto-refreshes them, so the supervisor rides the SAME cache as your normal Claude
   // session. Seed it once from an interactive client (the plugin, or an interactive
@@ -105,22 +112,6 @@ export default ({
   // HTTP servers take { name, url, headers? } instead of command/args/env. The
   // runtime CLI owns their OAuth sign-in: run /mcp once in an interactive claude
   // supervisor, or \`codex mcp login <name>\`. Never put tokens in headers.
-  supervisorMcpServers: [
-    // { name: "glean", url: "https://chime-prod-be.glean.com/mcp/default" },
-    // {
-    //   name: "Atlassian",
-    //   command: "uvx",
-    //   args: ["--refresh", "--from", "git+ssh://git@github.com/1debit/chime-atlassian-mcp@main", "chime-atlassian-mcp"],
-    //   env: { CONFLUENCE_CLOUD_ID: "a40b7113-0103-4597-b693-76b66e0a4614", CONFLUENCE_SITE_URL: "https://chime.atlassian.net" },
-    // },
-  ],
-
-  // Connect the service to your claude.ai account first; copy exact tool names from /mcp.
-  // supervisorConnectors: [{
-  //   name: "claude_ai_Google_Docs",
-  //   tools: [{ name: "read_document", readOnly: true }, "create_document"],
-  // }],
-
   // PR watch: every session with open PRs polls them in the background. New review
   // comments (bots included), failing CI or a merge conflict spawn a fix agent (roles.agent) that
   // fixes what's warranted — or merges the base branch to resolve the conflict — and
@@ -166,10 +157,10 @@ export default ({
   // Optional session Jira tracking. In update mode the watcher may transition a
   // ticket to Done and add one comment. The supervisor links tickets a session works on;
   // \`tack dashboard\` refreshes their status read-only through the server named by
-  // \`mcpServer\` (one of supervisorMcpServers above, reusing its cached auth), and
+  // \`connection\` (a connection with one inline stdio server), and
   // \`siteUrl\` builds the browse links. \`cloudId\` is optional: it falls back to
   // that server's CONFLUENCE_CLOUD_ID env, then to asking the server.
-  // jira: { mcpServer: "Atlassian", siteUrl: "https://chime.atlassian.net", watch: { mode: "off", intervalSeconds: 300, comment: true } },
+  // jira: { connection: "jira", siteUrl: "https://chime.atlassian.net", watch: { mode: "off", intervalSeconds: 300, comment: true } },
 });
 `;
 

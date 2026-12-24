@@ -719,7 +719,7 @@ const rolesSet = defineCommand({
     model: { type: "positional", required: true, description: "Model key(s) from config, space- or comma-separated" },
   },
   async run({ args }) {
-    const role = args.role === "readme" ? "projection" : String(args.role);
+    const role = String(args.role);
     // Citty keeps ALL positional values in `_`, including the named role/model.
     const models = [...new Set(args._.slice(1).flatMap((value) => String(value).split(",")))];
     if (!(ROLE_KEYS as string[]).includes(role)) {
@@ -1332,7 +1332,7 @@ const sessionResume = defineCommand({
       return process.exit(1);
     }
     const prompt = refreshedSupervisor ? [RESTART_MESSAGE, message].filter(Boolean).join("\n\n") : message ?? "";
-    console.log(`${pc.dim("supervisor")} ${pc.bold(existing.id)} ${pc.dim(`· ${existing.supervisor_model ?? "?"} (${existing.runtime ?? "?"})`)} ${pc.dim("· resuming")}`);
+    console.log(`${pc.dim("supervisor")} ${pc.bold(existing.id)} ${pc.dim(`· ${existing.supervisor_model ?? "?"}${existing.supervisor_routed_model ? ` → ${existing.supervisor_routed_model}` : ""} (${existing.runtime ?? "?"})`)} ${pc.dim("· resuming")}`);
     const { detached } = await superviseInteractive({ session: existing, prompt, resume: true, config });
     reportInteractiveOutcome(id, detached, config);
   },
@@ -1498,7 +1498,7 @@ const sessionShow = defineCommand({
     if (s.title) console.log(`  ${s.title}`);
     for (const row of listProjections(id)) console.log(`  Projection ${projectionLine(row)}`);
     console.log(
-      pc.dim(`  ${s.supervisor_model ?? "?"} (${s.runtime ?? "?"})  ·  ${s.created_at}`),
+      pc.dim(`  ${s.supervisor_model ?? "?"}${s.supervisor_routed_model ? ` → ${s.supervisor_routed_model}` : ""} (${s.runtime ?? "?"})  ·  ${s.created_at}`),
     );
     console.log(
       `  cost ${usd(cost.total)} ${pc.dim(`(supervisor ${cost.supervisor.toFixed(4)} + agents ${cost.agents.toFixed(4)} + connectors ${cost.connectors.toFixed(4)})`)}`,
@@ -1892,7 +1892,7 @@ const sessionEdit = defineCommand({
       target = resolveEditTarget(candidates, args.agent, existsSync, { force: args.force });
       if (target.ok && target.path === primaryWorktreePath(id, target.agent.project_name)) {
         try {
-          const agent = openManualPrimary(await loadConfig(), id, target.agent.project_name);
+          const agent = openManualPrimary(await loadConfig(), id, target.agent.project_name, undefined, args.agent ? target.agent : undefined);
           target = { ok: true, agent, path: agent.worktree_path! };
         } catch (err) { console.error(pc.red((err as Error).message)); return process.exit(1); }
       }
@@ -1966,7 +1966,7 @@ const sessionShell = defineCommand({
       path = agent.worktree_path!;
     } else ({ agent, path } = target);
     if (path === primaryWorktreePath(id, agent.project_name)) {
-      try { agent = openManualPrimary(config, id, agent.project_name); path = agent.worktree_path!; }
+      try { agent = openManualPrimary(config, id, agent.project_name, undefined, args.agent ? agent : undefined); path = agent.worktree_path!; }
       catch (err) { console.error(pc.red((err as Error).message)); return process.exit(1); }
     }
     try { await runWorkspaceShell(agent, listSessionPrs(id), path, "cli", path === primaryWorktreePath(id, agent.project_name) ? false : config.dashboard.shellInTmux); }

@@ -584,9 +584,10 @@ const migrations: Migration[] = [
   ], run: (db) => {
     db.prepare("UPDATE _migrations SET name = 'session_pr_review_only' WHERE version = 42 AND name = 'session_pr_author'").run();
   } },
+  { version: 44, name: "session_supervisor_routed_model", sql: ``, addColumns: [{ table: "sessions", column: "supervisor_routed_model", type: "TEXT" }] },
   // Mirrors live apart from the local tables, so no local watcher, restart, prune or delete
   // path can act on another host's rows, and ids only need to be unique per origin_host.
-  { version: 44, name: "remote_mirror", sql: `
+  { version: 45, name: "remote_mirror", sql: `
     CREATE TABLE IF NOT EXISTS remote_hosts (
       name TEXT PRIMARY KEY, status TEXT NOT NULL, last_seen_at TEXT, sync_error TEXT,
       tack_version TEXT, protocol_version INTEGER, remote_host_name TEXT, remote_tack_home TEXT,
@@ -618,7 +619,9 @@ const migrations: Migration[] = [
       PRIMARY KEY (origin_host, session_id, id),
       FOREIGN KEY (origin_host, session_id) REFERENCES mirror_sessions(origin_host, id) ON DELETE CASCADE
     );
-  ` },
+  `, addColumns: [{ table: "sessions", column: "supervisor_routed_model", type: "TEXT" }], run: (db) => {
+    db.prepare("UPDATE _migrations SET name = 'session_supervisor_routed_model' WHERE version = 44 AND name = 'remote_mirror'").run();
+  } },
 ];
 
 /** Applies any pending migrations in a single transaction. */

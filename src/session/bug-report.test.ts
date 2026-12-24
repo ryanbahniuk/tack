@@ -34,6 +34,11 @@ describe("Tack bug report", () => {
     for (const value of ["ses_source", "Frozen dashboard", "opus / claude", "created", "updated", "approved", "original task", "Shared contract (v3)", "shared agreement", "agt_one", "failure", "agent finished", "https://example.com/pr/1", "OPEN", "Supervisor conversation", "The dashboard froze", "log evidence"]) expect(report).toContain(value);
   });
 
+  test("names the model a gateway routed the supervisor to", () => {
+    const report = buildTackBugReport({ ...session, supervisor_routed_model: "anthropic/claude-haiku-5.5" }, { ...empty, read: () => "" });
+    expect(report).toContain("opus → anthropic/claude-haiku-5.5 / claude");
+  });
+
   test("uses the runtime's slug and resume_ref convention", () => {
     expect(claudeReportTranscriptPath(session, "/home/test", "/tmp/tack.home")).toBe("/home/test/.claude/projects/-tmp-tack-home-supervisor-ses-source/resume-id.jsonl");
     expect(claudeReportTranscriptPath({ ...session, runtime: "codex" })).toBeUndefined();
