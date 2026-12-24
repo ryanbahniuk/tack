@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import {
   getSession,
   latestSharedContext,
@@ -10,6 +12,9 @@ import {
   type SessionRow,
 } from "../db";
 import { readArtifact, writeSessionSummary } from "../artifacts/store";
+import { TACK_HOME } from "../paths";
+import { claudeReportTranscriptPath, readReportFile, transcriptMessages } from "./bug-report";
+import { listDocumentsForSession, type DocumentListing } from "./documents";
 
 /**
  * Session summaries: a durable, local record of what a session did — its goal
@@ -29,6 +34,10 @@ export const FEEDBACK_CAP = 1000;
 const SNIPPET_LEN = 300;
 const SEARCH_DEFAULT_LIMIT = 10;
 const SEARCH_MAX_LIMIT = 50;
+export const CONVERSATION_PAGE = 20_000;
+export const CONVERSATION_TEXT_CAP = 8000;
+export const CONVERSATION_TOOL_CAP = 1500;
+const TRANSCRIPT_MAX_BYTES = 20 * 1024 * 1024;
 
 export interface SessionSummaryInput {
   session: Pick<SessionRow, "id" | "title" | "created_at">;
@@ -170,6 +179,10 @@ export function searchPastSessions(opts: {
   return out;
 }
 
+export type PastConversation =
+  | { available: true; totalChars: number; offset: number; nextOffset: number | null; text: string }
+  | { available: false; reason: string };
+
 export interface PastSessionDetail {
   sessionId: string;
   title: string | null;
@@ -193,10 +206,33 @@ export interface PastSessionDetail {
       replyUrl: string | null;
     }>;
   }>;
+  documents: DocumentListing[];
+  conversation: PastConversation;
 }
 
-/** `read_past_session`: the full summary plus how each PR's review feedback was handled; null for an unknown id. */
-export function readPastSession(sessionId: string): PastSessionDetail | null {
+export interface ReadPastSessionOptions {
+  conversationOffset?: number;
+  home?: string;
+  tackHome?: string;
+}
+
+function pastConversation(session: SessionRow, opts: ReadPastSessionOptions): PastConversation {
+  const unavailable = (reason: string): PastConversation => ({ available: false, reason });
+  if (session.runtime !== "claude") return unavailable(`Conversation logs are only readable for claude supervisors (runtime: ${session.runtime ?? "unknown"})`);
+  const path = claudeReportTranscriptPath(session, opts.home ?? homedir(), opts.tackHome ?? TACK_HOME);
+  if (!path) return unavailable("The session has no resume_ref, so its transcript can't be located");
+  if (!existsSync(path)) return unavailable(`Transcript file not found: ${path}`);
+  const jsonl = readReportFile(path, true, TRANSCRIPT_MAX_BYTES);
+  if (!jsonl) return unavailable(`Transcript file is empty or unreadable: ${path}`);
+  const all = transcriptMessages(jsonl, { textChars: CONVERSATION_TEXT_CAP, toolChars: CONVERSATION_TOOL_CAP, skipMeta: true }).join("\n\n");
+  const offset = Math.min(all.length, Math.max(0, opts.conversationOffset ?? all.length - CONVERSATION_PAGE));
+  const text = all.slice(offset, offset + CONVERSATION_PAGE);
+  const end = offset + text.length;
+  return { available: true, totalChars: all.length, offset, nextOffset: end < all.length ? end : null, text };
+}
+
+/** `read_past_session`: summary, review feedback, documents and the supervisor conversation; null for an unknown id. */
+export function readPastSession(sessionId: string, opts: ReadPastSessionOptions = {}): PastSessionDetail | null {
   const session = getSession(sessionId);
   if (!session) return null;
   return {
@@ -222,5 +258,7 @@ export function readPastSession(sessionId: string): PastSessionDetail | null {
         replyUrl: f.reply_url,
       })),
     })),
+    documents: listDocumentsForSession(session.id),
+    conversation: pastConversation(session, opts),
   };
 }

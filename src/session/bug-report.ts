@@ -2,20 +2,23 @@ import { closeSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync } fr
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { agentArtifactPath } from "../artifacts/store";
+import { claudeTranscriptPath } from "../runtimes/claude-paths";
 import { latestSharedContext, listAgents, listSessionPrs, type SessionRow } from "../db";
 import { LOGS_DIR, TACK_HOME, opsDir } from "../paths";
 import { loadConfig, resolveModel } from "../config/load";
 import { readFileSync } from "node:fs";
 import { tmuxCapturePane } from "./tmux";
 
+export { claudeProjectSlug, claudeTranscriptPath } from "../runtimes/claude-paths";
+
 /** Bound disk reads too: a live transcript or log can be many megabytes. A partial
  * first JSONL record is harmless (the parser skips it). */
-export function readReportFile(path: string, tail = false): string {
+export function readReportFile(path: string, tail = false, maxBytes = 512 * 1024): string {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
     const size = fstatSync(fd).size;
-    const length = Math.min(size, 512 * 1024);
+    const length = Math.min(size, maxBytes);
     const buffer = Buffer.alloc(length);
     const read = readSync(fd, buffer, 0, length, tail ? size - length : 0);
     return buffer.subarray(0, read).toString("utf8");
@@ -41,10 +44,6 @@ export function reportExcerpt(text: string, chars: number, tail = false, lines =
 export function claudeReportTranscriptPath(session: SessionRow, home = homedir(), tackHome = TACK_HOME): string | undefined {
   if (session.runtime !== "claude" || !session.resume_ref) return undefined;
   return claudeTranscriptPath(join(tackHome, "supervisor", session.id), session.resume_ref, home);
-}
-
-export function claudeTranscriptPath(cwd: string, resumeRef: string, home = homedir()): string {
-  return join(home, ".claude", "projects", cwd.replace(/[/.]/g, "-"), `${resumeRef}.jsonl`);
 }
 
 export function resolveTackBugSource(args: { "tack-bug-from"?: string; "tack-bug-from-ops"?: boolean; "tack-bug-from-env"?: boolean }, env: Record<string, string | undefined>): { kind: "session"; id: string } | { kind: "ops" } | undefined {
@@ -83,28 +82,40 @@ export function extractRecentExchanges(jsonl: string, turns = 5): string {
   return reportExcerpt((turns > 0 ? exchanges.slice(-turns) : []).map(exchange => exchange.join("\n")).join("\n\n"), 16000, true);
 }
 
+export interface TranscriptCaps {
+  textChars: number;
+  toolChars: number;
+  lines?: number;
+  skipMeta?: boolean;
+}
+
 /** Extract conversation only; omit usage, thinking and other runtime bookkeeping. */
-export function extractReportTranscript(jsonl: string): string {
+export function transcriptMessages(jsonl: string, { textChars, toolChars, lines = Infinity, skipMeta = false }: TranscriptCaps): string[] {
   const messages: string[] = [];
   for (const line of jsonl.split("\n")) {
     try {
       const event = JSON.parse(line);
-      if (event.type !== "user" && event.type !== "assistant") continue;
+      if ((event.type !== "user" && event.type !== "assistant") || (skipMeta && event.isMeta)) continue;
       const content = event.message?.content;
       const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
       if (!Array.isArray(blocks)) continue;
       for (const block of blocks) {
         let text = "";
-        if (block?.type === "text" && typeof block.text === "string") text = block.text;
+        let cap = toolChars;
+        if (block?.type === "text" && typeof block.text === "string") { text = block.text; cap = textChars; }
         if (block?.type === "tool_use") text = `Tool call ${block.name} (${block.id}): ${JSON.stringify(block.input)}`;
         if (block?.type === "tool_result") text = `Tool result ${block.tool_use_id}${block.is_error ? " (error)" : ""}: ${typeof block.content === "string" ? block.content : JSON.stringify(block.content)}`;
-        if (text) messages.push(`${event.type}: ${reportExcerpt(text, 1500, false, 30)}`);
+        if (text) messages.push(`${event.type}: ${reportExcerpt(text, cap, false, lines)}`);
       }
     } catch {
       /* Incomplete or malformed records are expected in a live JSONL tail. */
     }
   }
-  return reportExcerpt(messages.join("\n\n"), 12000, true);
+  return messages;
+}
+
+export function extractReportTranscript(jsonl: string): string {
+  return reportExcerpt(transcriptMessages(jsonl, { textChars: 1500, toolChars: 1500, lines: 30 }).join("\n\n"), 12000, true);
 }
 
 const defaultSources = {

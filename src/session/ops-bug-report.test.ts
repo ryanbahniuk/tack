@@ -22,7 +22,7 @@ test("ops report uses Claude transcript and falls back to the pane", async () =>
   expect(report).toContain("question 7");
   expect(await buildOpsBugReport({ ...base, runtime: async () => "codex" })).toContain("Ops pane (tail)\n\npane");
   expect(await buildOpsBugReport({ ...base, read: () => "" })).toContain("Ops pane (tail)\n\npane");
-  expect(claudeTranscriptPath("/a.b/c", "ref", "/home")).toBe("/home/.claude/projects/-a-b-c/ref.jsonl");
+  expect(claudeTranscriptPath("/a.b/c_d", "ref", "/home")).toBe("/home/.claude/projects/-a-b-c-d/ref.jsonl");
 });
 test("ops report tolerates failing sources and bounds large evidence", async () => {
   const fail = () => { throw new Error("unavailable"); };

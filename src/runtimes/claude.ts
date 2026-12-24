@@ -14,6 +14,7 @@ import type {
   Runtime,
 } from "./types";
 import { streamJson } from "./proc";
+import { claudeTranscriptPath } from "./claude-paths";
 import { REVIEW_MARKER, PR_FIX_MARKER } from "../supervisor/command-prompt";
 import { APPROVE_PROMPT_MARKER } from "../supervisor/approve-prompt";
 
@@ -396,13 +397,12 @@ export class ClaudeRuntime implements Runtime {
   /**
    * Sum token usage across a claude session transcript. Claude Code stores one
    * JSONL per session at `~/.claude/projects/<slugified-cwd>/<session-id>.jsonl`
-   * (cwd slug replaces `/` and `.` with `-`), with per-assistant-message `usage`
+   * (cwd slug replaces every non-alphanumeric character with `-`), with per-assistant-message `usage`
    * but no cost figure — so the caller applies pricing to what we return here.
    */
   recoverUsage(opts: RecoverOptions): RecoveredUsage | null {
     if (!opts.sessionRef) return null;
-    const slug = opts.cwd.replace(/[/.]/g, "-");
-    const file = join(homedir(), ".claude", "projects", slug, `${opts.sessionRef}.jsonl`);
+    const file = claudeTranscriptPath(opts.cwd, opts.sessionRef);
     if (!existsSync(file)) return null;
     return claudeTranscriptUsage(readFileSync(file, "utf8"));
   }
