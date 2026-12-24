@@ -34,7 +34,7 @@ import type { TackConfig } from "../config/schema";
 import { selectRuntime } from "../runtimes";
 import { supervisorPromptPath } from "../supervisor/prompt";
 import { buildSessionCloseComment, closePr, ghViewerLogin } from "../projects/prs";
-import { dependencyCheckoutPath, pruneWorktrees, purgeSessionWorktrees, removeDetachedWorktree, removeWorktree, sessionSnapshotsRoot } from "../worktree/worktree";
+import { dependencyCheckoutPath, pruneWorktrees, purgeSessionWorktrees, primaryWorktreePath, removeDetachedWorktree, removeWorktree, sessionSnapshotsRoot } from "../worktree/worktree";
 
 function kill(pid: number | null | undefined): void {
   if (pid === process.pid || !isAlive(pid)) return;
@@ -199,7 +199,20 @@ export function discardEmptySessionOnDetach(sessionId: string, config: TackConfi
 function removeSessionGitState(sessionId: string, config: TackConfig): void {
   const repoFor = (project: string) => config.projects.find(p => p.name === project)?.path;
   const repos = new Set<string>();
-  for (const a of listAgents(sessionId)) {
+  const agents = listAgents(sessionId);
+  // Every worktree goes before any branch: git won't delete one that is still checked out.
+  const worktrees = new Map<string, string>();
+  for (const a of agents) {
+    const repo = repoFor(a.project_name);
+    if (repo && a.worktree_path) worktrees.set(a.worktree_path, repo);
+  }
+  for (const project of config.projects) worktrees.set(primaryWorktreePath(sessionId, project.name), project.path);
+  for (const [path, repo] of worktrees) {
+    if (!existsSync(path)) continue;
+    try { removeDetachedWorktree(repo, path); repos.add(repo); }
+    catch (error) { console.error(error); }
+  }
+  for (const a of agents) {
     const repo = repoFor(a.project_name);
     if (!a.branch || !repo) continue;
     try { removeWorktree({ repo, path: a.worktree_path ?? "", branch: a.branch, base: a.diff_base ?? "" }); repos.add(repo); }

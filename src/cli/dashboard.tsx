@@ -2654,10 +2654,12 @@ export async function runDashboard(): Promise<void> {
 
     if (launch.kind === "shell" || launch.kind === "edit") {
       const agent = getAgent(launch.agentId);
-      if (agent && launch.path === primaryWorktreePath(agent.session_id, agent.project_name) && getPrimaryLock(agent.session_id, agent.project_name)?.holder_agent_id !== agent.id) {
+      const ran = agent?.kind === null || agent?.kind === "review";
+      // A worker's own lock must not admit the editor: closing it would release the running agent's lock.
+      if (agent && launch.path === primaryWorktreePath(agent.session_id, agent.project_name) && (ran || getPrimaryLock(agent.session_id, agent.project_name)?.holder_agent_id !== agent.id)) {
         try {
           if (!config) throw new Error("config is unavailable");
-          const manual = openManualPrimary(config, agent.session_id, agent.project_name);
+          const manual = openManualPrimary(config, agent.session_id, agent.project_name, undefined, agent);
           launch.path = manual.worktree_path!;
           launch.agentId = manual.id;
         } catch (err) { pendingNotice = `could not open primary: ${err instanceof Error ? err.message : String(err)}`; continue; }

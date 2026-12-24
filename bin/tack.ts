@@ -1888,7 +1888,7 @@ const sessionEdit = defineCommand({
       target = resolveEditTarget(candidates, args.agent, existsSync, { force: args.force });
       if (target.ok && target.path === primaryWorktreePath(id, target.agent.project_name)) {
         try {
-          const agent = openManualPrimary(await loadConfig(), id, target.agent.project_name);
+          const agent = openManualPrimary(await loadConfig(), id, target.agent.project_name, undefined, args.agent ? target.agent : undefined);
           target = { ok: true, agent, path: agent.worktree_path! };
         } catch (err) { console.error(pc.red((err as Error).message)); return process.exit(1); }
       }
@@ -1962,7 +1962,7 @@ const sessionShell = defineCommand({
       path = agent.worktree_path!;
     } else ({ agent, path } = target);
     if (path === primaryWorktreePath(id, agent.project_name)) {
-      try { agent = openManualPrimary(config, id, agent.project_name); path = agent.worktree_path!; }
+      try { agent = openManualPrimary(config, id, agent.project_name, undefined, args.agent ? agent : undefined); path = agent.worktree_path!; }
       catch (err) { console.error(pc.red((err as Error).message)); return process.exit(1); }
     }
     try { await runWorkspaceShell(agent, listSessionPrs(id), path, "cli", path === primaryWorktreePath(id, agent.project_name) ? false : config.dashboard.shellInTmux); }

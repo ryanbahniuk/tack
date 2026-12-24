@@ -5,7 +5,8 @@ import { dirname, join, relative, resolve, isAbsolute } from "node:path";
 import { effectiveAgentSandbox } from "../config/load";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
 import type { TackConfig } from "../config/schema";
-import { getAgent } from "../db";
+import { getAgent, getPrimaryLock } from "../db";
+import { primaryWorktreePath } from "../worktree/worktree";
 import { LOGS_DIR } from "../paths";
 
 export function validateTaskCommand(command: string, allowed: string[]): string[] {
@@ -76,6 +77,9 @@ export async function runAgentTask(sessionId: string, agentId: string, command: 
     const agent = getAgent(agentId);
     if (!agent || agent.session_id !== sessionId || agent.kind === "screenshot") throw new Error("Task requires a worktree agent in this session.");
     if (!agent.worktree_path) throw new Error("Agent has no worktree_path for the task.");
+    if (agent.worktree_path === primaryWorktreePath(sessionId, agent.project_name) &&
+        getPrimaryLock(sessionId, agent.project_name)?.holder_agent_id !== agentId)
+      throw new Error("This agent no longer holds its primary worktree lock, so it can't run tasks there.");
     const config = await deps.loadConfig();
     if (cancelled) throw new Error("Task cancelled during shutdown.");
     const { sandbox } = resolveSandboxPaths(effectiveAgentSandbox(config, agent.project_name));

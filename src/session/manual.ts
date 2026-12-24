@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import type { TackConfig } from "../config/schema";
 import { acquirePrimaryLock, createManualAgent, deleteAgent, listAgents, listSessionPrs, releasePrimaryLock, type AgentRow, type SessionPrRow } from "../db";
-import { acquirePrimaryWorktree, createManualPrWorktree, createPrimaryWorktree, createWorktree, existingWorktree, primaryWorktreePath, removeWorktree, untrackedFiles, worktreeDiff } from "../worktree/worktree";
+import { acquirePrimaryForBranch, acquirePrimaryWorktree, createManualPrWorktree, createPrimaryWorktree, createWorktree, existingWorktree, headBranch, primaryWorktreePath, removeWorktree, untrackedFiles, worktreeDiff } from "../worktree/worktree";
 import { shortId } from "../util/id";
 
 /**
@@ -76,20 +76,23 @@ export function createManualWorkspace(config: TackConfig, sessionId: string, pro
   return createManualAgent({ id, sessionId, projectName, worktreePath: wt.path, branch: wt.branch, diffBase: wt.base, sessionPrId: pr?.id });
 }
 
-export function openManualPrimary(config: TackConfig, sessionId: string, projectName: string, pr?: SessionPrRow): AgentRow {
+/** `target` checks out that worker's or reviewer's branch; without it the primary opens as it is. */
+export function openManualPrimary(config: TackConfig, sessionId: string, projectName: string, pr?: SessionPrRow, target?: AgentRow): AgentRow {
   const project = config.projects.find(p => p.name === projectName);
   if (!project) throw new Error(`Unknown project "${projectName}"`);
   const path = primaryWorktreePath(sessionId, projectName);
   const id = shortId("agt");
-  const existingPrId = !pr ? [...listAgents(sessionId)].reverse().find(a => a.worktree_path === path && a.session_pr_id)?.session_pr_id : null;
+  const agentBranch = target && (target.kind === null || target.kind === "review") ? target.branch : null;
   let wt;
   if (pr) {
     if (pr.session_id !== sessionId || pr.project_name !== projectName || !pr.head_branch || !["open", "draft"].includes(pr.state ?? "")) throw new Error("PR is not an open session PR with a head branch");
     wt = acquirePrimaryWorktree(project.path, sessionId, projectName, pr.head_branch, id, process.pid, "manual");
+  } else if (agentBranch) {
+    wt = acquirePrimaryForBranch(project.path, sessionId, projectName, { branch: agentBranch }, id, process.pid, "manual");
   } else if (existsSync(path)) {
     const lock = acquirePrimaryLock(sessionId, projectName, id, process.pid, "manual");
     if (!lock.ok) throw new Error(`Primary worktree is held by ${lock.holder.holder_agent_id} (${lock.holder.kind})`);
-    try { wt = existingWorktree(project.path, path, `tack/${sessionId}/primary`); }
+    try { wt = existingWorktree(project.path, path, headBranch(path) ?? `tack/${sessionId}/primary`); }
     catch (error) { releasePrimaryLock(sessionId, projectName, id); throw error; }
   } else {
     const lock = acquirePrimaryLock(sessionId, projectName, id, process.pid, "manual");
@@ -97,6 +100,7 @@ export function openManualPrimary(config: TackConfig, sessionId: string, project
     try { wt = createPrimaryWorktree(project.path, sessionId, projectName); }
     catch (error) { releasePrimaryLock(sessionId, projectName, id); throw error; }
   }
+  const existingPrId = !pr ? [...listAgents(sessionId)].reverse().find(a => a.worktree_path === path && a.branch === wt.branch && a.session_pr_id)?.session_pr_id : null;
   try { return createManualAgent({ id, sessionId, projectName, worktreePath: wt.path, branch: wt.branch, diffBase: wt.base, sessionPrId: pr?.id ?? existingPrId ?? undefined }); }
   catch (error) { releasePrimaryLock(sessionId, projectName, id); throw error; }
 }

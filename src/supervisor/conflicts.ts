@@ -1,7 +1,7 @@
 import type { AgentRow } from "../db";
 import { agentTouches } from "../db";
 import type { TackConfig } from "../config/schema";
-import { changedFiles } from "../worktree/worktree";
+import { changedFiles, headBranch, primaryWorktreePath } from "../worktree/worktree";
 
 /**
  * Cross-agent conflict prediction — the "correctness of parallel work" layer that
@@ -98,7 +98,9 @@ export function sessionFileCollisions(agents: AgentRow[], config: TackConfig): F
   const projectPath = new Map(config.projects.map((p) => [p.name, p.path]));
   // project -> file -> set of agent ids
   const byProject = new Map<string, Map<string, Set<string>>>();
-  for (const a of agents) {
+  const counted = new Set<string>();
+  // Workers first: a manual row opened on a worker's branch is the same work, not a second author.
+  for (const a of [...agents].sort((x, y) => Number(x.kind === "manual") - Number(y.kind === "manual"))) {
     if (!a.worktree_path || !a.branch) continue;
     // PR-fix agents build ON TOP of an existing PR branch (and are diffed against its
     // head), so overlapping the agent that produced that PR is the point, not a
@@ -107,7 +109,12 @@ export function sessionFileCollisions(agents: AgentRow[], config: TackConfig): F
     if (a.kind === "pr_fix" || a.kind === "review" || a.kind === "screenshot") continue;
     const repo = projectPath.get(a.project_name);
     if (!repo) continue;
-    const files = changedFiles(repo, a.branch, a.worktree_path);
+    const branchKey = `${a.project_name}\0${a.branch}`;
+    if (counted.has(branchKey)) continue;
+    counted.add(branchKey);
+    const shared = a.worktree_path === primaryWorktreePath(a.session_id, a.project_name);
+    const files = changedFiles(repo, a.branch, a.worktree_path,
+      { fromRefs: shared && (a.kind !== "manual" || headBranch(a.worktree_path) !== a.branch) });
     let fileMap = byProject.get(a.project_name);
     if (!fileMap) byProject.set(a.project_name, (fileMap = new Map()));
     for (const f of files) {

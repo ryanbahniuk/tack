@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Project, TackConfig } from "../config/schema";
-import { claimBootLink, finalizeBootLink, deleteOwnedBootLink, getBootLink, listAgents, listBootLinks, listSessionPrs, type AgentRow, type BootLink } from "../db";
-import { dependencyCheckoutPath, ensureDependencyCheckout } from "../worktree/worktree";
+import { claimBootLink, releasePrimaryLock, finalizeBootLink, deleteOwnedBootLink, getBootLink, listAgents, listBootLinks, listSessionPrs, type AgentRow, type BootLink } from "../db";
+import { acquirePrimaryForBranch, dependencyCheckoutPath, ensureDependencyCheckout, headBranch, primaryWorktreePath } from "../worktree/worktree";
 import { bootDependencies } from "./dependencies";
 import { readArtifact, writeBootPlan } from "../artifacts/store";
 import { buildPlan, resolveRecipe, type BootPlan } from "./recipe";
@@ -79,11 +79,18 @@ function bootProject(config: TackConfig, sessionId: string, project: Project, ag
   let claimed = false;
   let displaced: BootOutcome["displaced"];
   let defaultBranch: string | undefined;
+  let unlock: (() => void) | undefined;
   const extra = () => ({ ...(displaced ? { displaced } : {}), ...(defaultBranch ? { defaultBranch } : {}) });
   try {
     const recipe = resolveRecipe(config, project);
     const target = bootTarget(config, sessionId, project, agents, opts, dependencyOf);
     if (target.checkout) defaultBranch = target.branch;
+    // Never serve another agent's branch from the shared primary: check out the selected one under its lock.
+    if (target.agentId && target.branch && target.path === primaryWorktreePath(sessionId, project.name) && headBranch(target.path) !== target.branch) {
+      const holder = target.agentId;
+      acquirePrimaryForBranch(project.path, sessionId, project.name, { branch: target.branch }, holder, process.pid);
+      unlock = () => releasePrimaryLock(sessionId, project.name, holder);
+    }
     const plan = buildPlan(recipe, { project: project.name, path: target.path, session: sessionId, agent: target.agentId ?? "", branch: target.branch });
     const planPath = writeBootPlan(sessionId, project.name, JSON.stringify(plan));
     const log = bootLogPath(sessionId, project.name);
@@ -136,6 +143,8 @@ function bootProject(config: TackConfig, sessionId: string, project: Project, ag
     const prs = error instanceof BootChoiceError ? listSessionPrs(sessionId) : [];
     const choices = error instanceof BootChoiceError ? error.candidates.map(a => ({ agentId: a.id, kind: a.kind, branch: a.branch, prNumber: prs.find(p => p.id === a.session_pr_id)?.number ?? prs.find(p => p.agent_id === a.id)?.number ?? null })) : undefined;
     return [{ project: project.name, status: "failed", error: message(error), ...(choices ? { choices } : {}), ...extra() }];
+  } finally {
+    unlock?.();
   }
 }
 /** Tears down one boot link only while this session still owns that exact attempt. */

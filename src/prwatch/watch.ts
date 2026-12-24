@@ -685,6 +685,8 @@ export async function prContinuationDecision(pr: SessionPrRow, model: Model, con
   if (head.kind === "manual") return fallback("manual workspace has no conversation");
   const why = conversationIneligibility(head, pr, model, config);
   if (why) return fallback(why);
+  if (head.worktree_path === primaryWorktreePath(head.session_id, head.project_name))
+    return fallback("head shares the primary worktree");
   if (known?.agentId === head.id) return fallback(known.reason);
   const result = await fastForwardPrWorktree(head.worktree_path!, pr.head_branch!);
   if ("reason" in result) return fallback(result.reason);

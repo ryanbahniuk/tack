@@ -98,7 +98,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 
 1. Pressing `c` puts you in the supervisor's own interactive chat (Claude Code or Codex). Describe the problem you are trying to solve.
 2. The supervisor reads Tack-owned snapshots of the relevant repos and proposes a plan. An **approval prompt** appears. If it doesn't, type `/approve` in the chat or run `tack session approve <session>`.
-3. Workers and reviewers spawn in their own worktrees. PR fixes and verification sessions borrow the session's primary worktree for that project. Detach with `prefix d` or exit the chat to get back to the dashboard. Agents show up in its Session → Agent → PR tree with cost and liveness. Press `enter` or `o` on a session to rejoin its supervisor.
+3. Workers, reviewers, PR fixes and verification sessions take turns in the session's primary worktree for their project, so agents in one project run one at a time. Detach with `prefix d` or exit the chat to get back to the dashboard. Agents show up in its Session → Agent → PR tree with cost and liveness. Press `enter` or `o` on a session to rejoin its supervisor.
 4. When the work is done, the supervisor commits, pushes and opens **draft PRs**, one per unit of work, and a PR watch process takes over from there. When `commit.gpgsign` is enabled, Tack signs unsigned agent commits before pushing. If post-fix signing is blocked, unlock the signing agent; Tack retries automatically for 24 hours. `wait_for_agents` waits for post-fix processing and reports when signing needs attention.
 
 ---
@@ -106,7 +106,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 ## Before your first session
 
 - **This spends real money.** Every supervisor and agent run is billed to your runtime logins. You can see per-session cost in `tack dashboard` and `tack session list`.
-- **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch; workers have their own worktrees and PR fixes and verification sessions share a locked primary per project.
+- **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch; workers, reviewers, PR fixes and verification sessions share a locked primary worktree per project, with workers and reviewers each on their own branch.
 - **PRs open without asking, by default.** With `autoOpenPrs: true`, the supervisor commits, pushes and opens draft PRs on its own. Set `autoOpenPrs: false` and it asks first, then confirms each PR before opening it.
 - **PR watch acts on its own.** For every open PR it fixes review comments from allowed authors (`prWatch.allowAuthors`; an explicit `fix_pr` reads comments from anyone), failing CI and merge conflicts, pushes, refreshes an out-of-date PR description and replies on GitHub. Once a draft is addressed and green, it marks the PR ready to review. To turn this off, use these settings:
   - `prWatch.enabled: false`: no watcher at all.
