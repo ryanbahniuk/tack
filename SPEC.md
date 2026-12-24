@@ -188,6 +188,13 @@ release dependencies on an already-open PR), and `fix_pr` (a
 `pr_fix` agent on an existing session PR's own branch — §11 PR watch). Amendment resolution is therefore orchestrated by the system,
 not by the human — `tack dashboard` only surfaces pending amendments read-only.
 
+`propose_amendment` waits up to 3 minutes for the verdict and returns it with the
+supervisor's note and any revised contract; on timeout the agent carries on under the
+current one. It doesn't wait when the session has no live supervisor. Tack's `tack` MCP
+tool timeout is set above that wait. `resolve_amendment` accepts only a pending
+amendment of its own session, once. When it publishes a new contract it lists the other
+running agents, which launched with the old one and are not notified.
+
 ---
 
 ## 5. Cost tracking

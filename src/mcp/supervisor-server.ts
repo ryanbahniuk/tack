@@ -21,6 +21,8 @@ import { CONFIG_PATH } from "../paths";
 import { getSession, getSessionPr, markSessionDocumentsAnnounced } from "../db";
 import {
   addSharedContext,
+  getAmendment,
+  getDb,
   agentTouches,
   approveSessionPlan,
   clearSessionAwaitingInput,
@@ -1364,7 +1366,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "This is also how the system routes amendments to you: if an agent proposes an amendment to the shared " +
         "contract while you wait, this returns early with `pendingAmendments` set (and done=false). Adjudicate " +
         "each with resolve_amendment (updating the shared context if you accept), then call wait_for_agents " +
-        "again to keep waiting. Agents continue under the current contract meanwhile.",
+        "again to keep waiting. Resolve promptly: the proposer waits a few minutes for your decision, then carries " +
+        "on under the current contract.",
       inputSchema: {
         agentIds: z.array(z.string()).optional().describe("Specific agents to await; omit for all"),
         timeoutSeconds: z.number().optional().describe(`Max wait (default ${WAIT_DEFAULT_TIMEOUT_SEC})`),
@@ -1496,8 +1499,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Resolve amendment",
       description:
-        "Adjudicate a pending amendment. On accept you may supply revised shared-context text, which becomes " +
-        "the new contract version.",
+        "Adjudicate a pending amendment of this session; unknown or already resolved ids are refused. On accept you " +
+        "may supply revised shared-context text, which becomes the new contract version. The proposer may be waiting " +
+        "for the decision and receives it with your note and the new contract. Other running agents are not told: " +
+        "`staleAgents` lists those still on the old contract.",
       inputSchema: {
         id: z.string(),
         decision: z.enum(["accept", "reject"]),
@@ -1506,15 +1511,35 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       },
     },
     async ({ id, decision, note, newContext }) => {
-      const resolutionRef = note ? writeAmendmentArtifact(sessionId, id, "resolution", note) : null;
-      resolveAmendment(id, decision === "accept" ? "accepted" : "rejected", resolutionRef);
-      if (decision === "accept" && newContext) {
-        const version = (latestVersion(sessionId) ?? 0) + 1;
-        const ref = writeSharedContext(sessionId, version, newContext);
-        addSharedContext({ sessionId, bodyRef: ref, authoredBy: "supervisor" });
-        return text({ ok: true, decision, newContextVersion: version });
-      }
-      return text({ ok: true, decision });
+      // Immediate, so the checks, files and rows are one step: a refused call writes
+      // nothing, and a waiting proposer never sees the verdict without its contract.
+      const version = getDb().transaction(() => {
+        const amendment = getAmendment(id);
+        if (!amendment || amendment.session_id !== sessionId)
+          throw new Error(`No amendment ${id} in this session. Use list_amendments for the pending ids.`);
+        const status = decision === "accept" ? "accepted" : "rejected";
+        if (amendment.status !== "pending")
+          throw new Error(`Amendment ${id} is already ${amendment.status} and can't be resolved again.`);
+        const resolutionRef = note ? writeAmendmentArtifact(sessionId, id, "resolution", note) : null;
+        if (!resolveAmendment(id, status, resolutionRef)) throw new Error(`Amendment ${id} is no longer pending.`);
+        if (decision !== "accept" || !newContext) return null;
+        const next = (latestVersion(sessionId) ?? 0) + 1;
+        addSharedContext({ sessionId, bodyRef: writeSharedContext(sessionId, next, newContext), authoredBy: "supervisor" });
+        return { next, proposedBy: amendment.proposed_by };
+      }).immediate();
+      if (!version) return text({ ok: true, decision });
+      const staleAgents = listAgents(sessionId)
+        .filter((a) => a.status === "running" && a.id !== version.proposedBy && a.kind !== "screenshot")
+        .map((a) => ({ id: a.id, project: a.project_name }));
+      return text({
+        ok: true,
+        decision,
+        newContextVersion: version.next,
+        staleAgents,
+        ...(staleAgents.length
+          ? { note: "These running agents launched with the old contract. You can follow up with continue_agent once they finish." }
+          : {}),
+      });
     },
   );
 
