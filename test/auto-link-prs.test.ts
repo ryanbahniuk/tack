@@ -142,6 +142,10 @@ describe("autoLinkNote", () => {
     expect(note).toContain("unless the human explicitly asks");
   });
 
+  test("explains when the viewer could not be resolved", () => {
+    expect(autoLinkNote([{ ...linked, author: "alice", autoFix: false, autoFixReason: "couldn't confirm you authored it (@alice)" }])).toContain("couldn't confirm you authored it (@alice)");
+  });
+
   test("null when there's nothing to report", () => expect(autoLinkNote([])).toBeNull());
 
   test("lists linked PRs with guidance, and what wasn't linked", () => {

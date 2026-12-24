@@ -115,7 +115,7 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     const other = createSession({ title: "other" });
     expect(await linkSessionPr({ sessionId: other.id, config, url, ghViewerLogin: async () => "bob" })).toMatchObject({ autoFix: false, autoFixReason: "authored by @alice, not you" });
     const unknown = createSession({ title: "unknown" });
-    expect((await linkSessionPr({ sessionId: unknown.id, config, url, ghViewerLogin: async () => { throw new Error("offline"); } })).autoFix).toBe(false);
+    expect(await linkSessionPr({ sessionId: unknown.id, config, url, ghViewerLogin: async () => { throw new Error("offline"); } })).toMatchObject({ autoFix: false, autoFixReason: "couldn't confirm you authored it (@alice)" });
   });
 
   test("matches references with sentence punctuation and rejects embedded identifiers", () => {

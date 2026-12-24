@@ -225,7 +225,8 @@ export async function linkSessionPr(input: {
   return {
     ok: true,
     author, autoFix,
-    ...(!autoFix && viewer && author && author.toLowerCase() !== viewer.toLowerCase() ? { autoFixReason: `authored by @${author}, not you` } : {}),
+    ...(!autoFix && !viewer ? { autoFixReason: `couldn't confirm you authored it${author ? ` (@${author})` : ""}` }
+      : !autoFix && author && viewer && author.toLowerCase() !== viewer.toLowerCase() ? { autoFixReason: `authored by @${author}, not you` } : {}),
     pr: gh.number,
     url: gh.url,
     project: project.name,

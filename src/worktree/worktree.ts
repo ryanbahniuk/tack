@@ -627,7 +627,7 @@ export async function syncPrSnapshot(repo: string, sessionId: string, project: s
   const f = await gitAsync(["fetch", "origin", `+refs/pull/${number}/head:${ref}`], repo, { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const fetched = f.code === 0 && !f.timedOut;
   const sha = tryResolveCommit(repo, ref);
-  if (!sha) throw new Error(`Cannot fetch PR #${number}: no local PR ref exists`);
+  if (!sha) throw new Error(`Cannot fetch PR #${number}: ${f.err.split(/\r?\n/)[0] || "no local PR ref exists"}`);
   const baseRef = remoteDefaultBranch(repo);
   if (!baseRef) throw new Error(`Cannot determine default branch for PR #${number}`);
   const baseFetch = defaultBranchFetch(baseRef);

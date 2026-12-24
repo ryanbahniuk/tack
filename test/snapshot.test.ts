@@ -141,7 +141,6 @@ describe("syncSnapshot", () => {
   });
 });
 
-
 test("PR snapshots move in place and fall back to a cached ref when fetch fails", async () => {
   const { origin, project, upstream, initial } = makeProject();
   const first = commit(upstream, "pr.txt", "first");
@@ -153,10 +152,9 @@ test("PR snapshots move in place and fall back to a cached ref when fetch fails"
   expect(await syncPrSnapshot(project, "ses_pr", "app", 12)).toMatchObject({ path: snapshot.path, sha: second });
   git(["remote", "set-url", "origin", `${origin}-missing`], project);
   expect(await syncPrSnapshot(project, "ses_pr", "app", 12)).toMatchObject({ sha: second, fetched: false });
-  await expect(syncPrSnapshot(project, "ses_pr", "app", 13)).rejects.toThrow("PR #13");
+  await expect(syncPrSnapshot(project, "ses_pr", "app", 13)).rejects.toThrow(/PR #13: fatal:/);
   rmSync(sessionSnapshotsRoot("ses_pr"), { recursive: true, force: true });
 });
-
 
 test("deleting a session removes PR worktrees and refs", async () => {
   const { project, upstream } = makeProject();
