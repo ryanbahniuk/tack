@@ -21,7 +21,7 @@ const URL_BASE = "https://github.com/acme/app/pull";
 async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[]; empty?: boolean }) {
   const config = {
     projects: [], personas: (opts.personas ?? []).map(name => ({ name, description: name })),
-    readme: { publisher: "local" }, prWatch: { intervalSeconds: 3600, enabled: true },
+    prWatch: { intervalSeconds: 3600, enabled: true },
   } as unknown as TackConfig;
   const session = createSession({});
   for (let n = 1; n <= opts.prs; n++)
@@ -70,7 +70,7 @@ async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[];
   return { launches, id: session.id, prs: prRows, config, press, spies, frame: () => frame, initial, cleanup };
 }
 
-test("session actions show labels, refuse missing amendments, and open README", async () => {
+test("session actions show labels, refuse missing amendments, and open projections", async () => {
   const ui = await mount({ prs: 0 });
   try {
     await ui.press("S");
@@ -80,7 +80,7 @@ test("session actions show labels, refuse missing amendments, and open README", 
     expect(ui.frame()).toContain("PR auto-fix: on → turn off");
     expect(ui.frame()).toContain("Archive");
     await ui.press("m"); expect(sessionRow(ui.frame(), ui.id)).toContain("no pending amendments");
-    await ui.press("S"); await ui.press("D"); expect(ui.frame()).toContain(`README actions · ${ui.id}`);
+    await ui.press("S"); await ui.press("D"); expect(ui.frame()).toContain(`Projections · ${ui.id}`);
     await ui.press("q"); expect(ui.frame()).toContain("cancelled");
     await ui.press("S"); await ui.press("x"); expect(ui.frame()).toContain(`Stop ${ui.id}`);
     await ui.press("n"); await ui.press("S"); await ui.press("d"); expect(ui.frame()).toContain(`Delete ${ui.id}`);

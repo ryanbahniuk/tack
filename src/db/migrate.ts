@@ -1,15 +1,38 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { PUBLISHER_KINDS } from "../publish/types";
+import { kindOwnsUrl } from "../publish/urls";
 import type { Database } from "bun:sqlite";
-import { nowIso } from "../util/id";
+import { nowIso, shortId } from "../util/id";
 
 interface Migration {
   version: number;
   name: string;
   sql: string;
   postSql?: string;
+  run?: (db: Database) => void;
   /** Columns to add only when missing, after `sql` runs. SQLite has no
    * `ADD COLUMN IF NOT EXISTS`; this keeps a re-applied migration (tests rewind
    * `_migrations`) a no-op instead of a "duplicate column" error. */
   addColumns?: Array<{ table: string; column: string; type: string }>;
+}
+
+function copySessionReadmes(db: Database): void {
+  const rows = db.prepare(`SELECT id, title, readme_ref, readme_url, readme_at, updated_at FROM sessions WHERE readme_url IS NOT NULL OR readme_ref IS NOT NULL`).all() as Array<{
+    id: string; title: string | null; readme_ref: string | null; readme_url: string | null; readme_at: string | null; updated_at: string;
+  }>;
+  const insert = db.prepare(
+    `INSERT INTO session_projections (id, session_id, connection, kind, format, title, source_ref, url, hand_edited, content_hash, generated_at, published_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+  );
+  for (const row of rows) {
+    const url = row.readme_url;
+    const kind = PUBLISHER_KINDS.find((k) => url && kindOwnsUrl(k, url)) ?? "local";
+    const at = row.readme_at ?? row.updated_at;
+    let hash: string | null = null;
+    try { if (row.readme_ref) hash = createHash("sha256").update(readFileSync(row.readme_ref)).digest("hex"); } catch {}
+    insert.run(shortId("prj"), row.id, kind, kind, row.readme_ref?.endsWith(".md") ? "markdown" : "html", row.title, row.readme_ref, url, hash, row.readme_ref ? at : null, url ? at : null, at, at);
+  }
 }
 
 /**
@@ -519,7 +542,16 @@ const migrations: Migration[] = [
     );
     CREATE INDEX IF NOT EXISTS todos_open_position ON todos (completed_at, position);
   ` },
-  { version: 40, name: "session_pr_review_only", sql: ``, addColumns: [{ table: "session_prs", column: "review_only", type: "INTEGER NOT NULL DEFAULT 0" }] },
+  { version: 40, name: "session_projections", sql: `
+    CREATE TABLE IF NOT EXISTS session_projections (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      connection TEXT NOT NULL, kind TEXT NOT NULL, format TEXT NOT NULL, title TEXT, source_ref TEXT, url TEXT,
+      hand_edited INTEGER NOT NULL DEFAULT 0, content_hash TEXT, error TEXT, generated_at TEXT, edited_at TEXT,
+      published_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_projections_session ON session_projections(session_id);
+  `, run: copySessionReadmes },
+  { version: 41, name: "session_pr_review_only", sql: ``, addColumns: [{ table: "session_prs", column: "review_only", type: "INTEGER NOT NULL DEFAULT 0" }] },
 ];
 
 /** Applies any pending migrations in a single transaction. */
@@ -551,6 +583,7 @@ export function migrate(db: Database): void {
         if (!cols.some((col) => col.name === c.column)) db.exec(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.type}`);
       }
       if (m.postSql?.trim()) db.exec(m.postSql);
+      m.run?.(db);
       record.run(m.version, m.name, nowIso());
     }
   })();

@@ -92,7 +92,7 @@ import { setPrFix } from "../session/pr-fix";
 import { JIRA_KEY_RE, jiraTicketUrl } from "../projects/jira";
 import { linkSessionPr, unlinkSessionPr } from "../session/link-pr";
 import { documentListing, linkSessionDocument, listDocumentsForSession, unlinkSessionDocument } from "../session/documents";
-import { linkSessionReadme, unlinkSessionReadme } from "../session/readme";
+import { linkProjection, listProjections, requireProjection, unlinkProjection } from "../projection";
 import { APPROVAL_ELICITATION_TIMEOUT_MS, approvalForm } from "./approval-form";
 
 /** Select untouched baselines still actionable in the current GitHub snapshot. */
@@ -1161,24 +1161,40 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     },
   );
 
-  // README links are local bookkeeping, neither plan-gated nor approval-gated.
+  // Projection bookkeeping is local, neither plan-gated nor approval-gated.
   server.registerTool(
-    "link_readme",
+    "list_projections",
     {
-      title: "Link session README",
-      description: "Set or replace this session's README link to an existing page URL (e.g. a claude.ai artifact) when the human asks, or to make a page you published for this session its README; publishing usually links it already. Local only; no network or model call. A later tack session readme regenerate republishes into that URL.",
-      inputSchema: { url: z.string().describe("Existing page URL to link as this session's README") },
-    },
-    async ({ url }) => { requireSession(); return text({ ok: true, ...linkSessionReadme(sessionId, url) }); },
-  );
-  server.registerTool(
-    "unlink_readme",
-    {
-      title: "Unlink session README",
-      description: "Clear this session's README link when the human asks. Local only; no network or model call. A linked URL would otherwise be republished into by a later tack session readme regenerate.",
+      title: "List session projections",
+      description: "List this session's projections: its content published (or linked) at third-party locations. Local only.",
       inputSchema: {},
     },
-    async () => { requireSession(); return text({ ok: true, ...unlinkSessionReadme(sessionId) }); },
+    async () => { requireSession(); return text({ ok: true, projections: listProjections(sessionId) }); },
+  );
+  server.registerTool(
+    "link_projection",
+    {
+      title: "Link a projection",
+      description: "Record an existing page URL (e.g. a claude.ai artifact) as one of this session's projections when the human asks; pages you publish from your artifacts directory are recorded automatically. Local only; no network or model call. A later tack projection refresh republishes into that URL.",
+      inputSchema: {
+        url: z.string().describe("Existing page URL"),
+        connection: z.string().optional().describe("Connection name; defaults to the first connection that owns the URL"),
+      },
+    },
+    async ({ url, connection }) => { requireSession(); return text({ ok: true, ...linkProjection(await reloader.get(), sessionId, url, { connection }) }); },
+  );
+  server.registerTool(
+    "unlink_projection",
+    {
+      title: "Unlink a projection",
+      description: "Remove one of this session's projections when the human asks. Never deletes the published page or local file.",
+      inputSchema: { projectionId: z.string().describe("Projection id from list_projections") },
+    },
+    async ({ projectionId }) => {
+      requireSession();
+      if (requireProjection(projectionId).session_id !== sessionId) throw new Error(`Projection ${projectionId} belongs to another session`);
+      return text({ ok: true, removed: unlinkProjection(projectionId) });
+    },
   );
 
   // Documents are local bookkeeping, neither plan-gated nor approval-gated.

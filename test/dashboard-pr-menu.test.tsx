@@ -21,7 +21,7 @@ const URL_BASE = "https://github.com/acme/app/pull";
 async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[]; statuses?: Record<number, { state: string; ci?: "passing"; review?: "approved" }> }) {
   const config = {
     projects: [{ name: "app", path: process.cwd() }], personas: (opts.personas ?? []).map(name => ({ name, description: name })),
-    readme: { publisher: "local" }, prWatch: { intervalSeconds: 3600, enabled: true },
+    prWatch: { intervalSeconds: 3600, enabled: true },
   } as unknown as TackConfig;
   const session = createSession({});
   for (let n = 1; n <= opts.prs; n++)

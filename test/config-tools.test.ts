@@ -150,13 +150,13 @@ test("config and plan approval are both message-only Accept/Decline forms", () =
   }
 });
 
-test("update_config writes a Google Doc folder while preserving the README publisher", async () => {
-  const path = configFile(STARTER_CONFIG.replace("  // readme: {\n  //   publisher: \"confluence\",", "  readme: {\n    publisher: \"confluence\",\n  },\n  // readme: {\n  //   publisher: \"confluence\","));
-  const result = await update(client({ action: "accept" }), [{ op: "set", path: ["readme", "googleDoc"], value: { folderId: "abc" } }], path);
+test("update_config writes connections while preserving the default connection", async () => {
+  const path = configFile(STARTER_CONFIG.replace("  // connections: [", '  projections: { defaultConnection: "drive" },\n  connections: [{ name: "drive", kind: "google-doc" }],\n  // connections: ['));
+  const result = await update(client({ action: "accept" }), [{ op: "set", path: ["connections"], value: [{ name: "drive", kind: "google-doc", folderId: "abc" }] }], path);
   expect(result.written).toBe(true);
   const config = await loadConfig(path);
-  expect(config.readme.googleDoc.folderId).toBe("abc");
-  expect(config.readme.publisher).toBe("confluence");
+  expect(config.connections?.[0]).toEqual({ name: "drive", kind: "google-doc", folderId: "abc" });
+  expect(config.projections?.defaultConnection).toBe("drive");
 });
 
 for (const [label, c, note] of [

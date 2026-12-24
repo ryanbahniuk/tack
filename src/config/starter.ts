@@ -41,20 +41,21 @@ export default ({
     supervisor: "opus-5",
     agent: "gpt-6.1-sol",
     summary: "sonnet-5",
-    // readme: "opus-5", // defaults to supervisor
+    // projection: "opus-5", // authors session projections; defaults to supervisor
   },
 
-  // Session README destination: "claude-artifact" (default when claude is available),
-  // "confluence", "google-doc" or "local". Override per run with
-  // \`tack session readme <id> --to <publisher>\` or the dashboard D menu. Confluence
-  // and Google Docs reuse your claude MCP servers/connectors (find names with
-  // \`claude mcp list\`) and send the digest-derived page to that tenant only when
-  // you explicitly publish.
-  // readme: {
-  //   publisher: "confluence",
-  //   confluence: { spaceKey: "~me", mcpServer: "Atlassian" }, // also site, parentId; default: personal space
-  //   googleDoc: { folderId: "1AbC…", mcpServer: "claude_ai_Google_Drive" }, // default: My Drive
-  // },
+  // Named destinations for session projections (\`tack projection\`, dashboard S → D).
+  // Kinds: claude-artifact, confluence, google-doc, local. Each kind you don't
+  // declare gets a built-in connection named after it, so none of this is required.
+  // Confluence and Google Docs reuse your claude MCP servers/connectors (find names
+  // with \`claude mcp list\`) and send the digest-derived page to that tenant only
+  // when you explicitly publish. The default is claude-artifact when claude is
+  // available, else local.
+  // connections: [
+  //   { name: "team-wiki", kind: "confluence", spaceKey: "ENG", mcpServer: "Atlassian" }, // also site, parentId; default: personal space
+  //   { name: "drive", kind: "google-doc", folderId: "1AbC…", mcpServer: "claude_ai_Google_Drive" }, // default: My Drive
+  // ],
+  // projections: { defaultConnection: "team-wiki" },
 
   // Personas have a unique name and description (review instructions). Humans
   // explicitly request reviews. Optional model accepts a key or non-empty

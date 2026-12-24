@@ -2,6 +2,7 @@ import { writeTodoBody } from "../artifacts/store";
 import type { Database } from "bun:sqlite";
 import { getDb } from "./connection";
 import { nowIso, shortId } from "../util/id";
+import type { PublisherKind } from "../publish/types";
 import type { RuntimeKind } from "../config/schema";
 
 // ---------------------------------------------------------------------------
@@ -79,9 +80,6 @@ export interface SessionRow {
   pr_watch_code_version: string | null;
   supervisor_turn_started_at: string | null;
   /** The composed session-summary markdown (see `src/session/summary.ts`); null = none written yet. */
-  readme_ref: string | null;
-  readme_url: string | null;
-  readme_at: string | null;
   summary_ref: string | null;
   /** When `summary_ref` was last (re)written. */
   summary_at: string | null;
@@ -356,15 +354,6 @@ export function setSessionStatus(id: string, status: SessionStatus): void {
   getDb()
     .prepare(`UPDATE sessions SET status = ?, archived_at = ?, updated_at = ? WHERE id = ?`)
     .run(status, status === "archived" ? now : null, now, id);
-}
-
-/** Records the session README and its publication URL. */
-export function setSessionReadme(id: string, value: { ref: string | null; url?: string | null }): void {
-  getDb().prepare(`UPDATE sessions SET readme_ref = ?, readme_url = ?, readme_at = ?, updated_at = ? WHERE id = ?`).run(value.ref, value.url ?? null, nowIso(), nowIso(), id);
-}
-
-export function clearSessionReadme(id: string): void {
-  getDb().prepare(`UPDATE sessions SET readme_ref = NULL, readme_url = NULL, readme_at = NULL, updated_at = ? WHERE id = ?`).run(nowIso(), id);
 }
 
 /** Replaces the session's display title (set by the auto-titler, `src/session/title.ts`). */
@@ -1845,7 +1834,7 @@ export function setJiraCheckResult(sessionId: string, key: string, result: strin
 // Operational cost: LLM spend running Tack itself, never added to session cost.
 // ---------------------------------------------------------------------------
 
-export type OperationalKind = "title" | "inbox_summary" | "project_summary" | "jira_check" | "readme" | "publish" | "ops";
+export type OperationalKind = "title" | "inbox_summary" | "project_summary" | "jira_check" | "projection" | "publish" | "ops";
 export interface OperationalUsage { input: number; output: number; cacheRead: number; cacheWrite: number }
 
 export function recordOperationalRun(run: {
@@ -1894,8 +1883,8 @@ export interface OperationalCostSummary { total: number; tokens: number; runs: n
 
 export function operationalCostSummary(sinceIso?: string, db: Database = getDb()): OperationalCostSummary {
   const byKind = db.query(
-    `SELECT kind, COUNT(*) AS runs, COALESCE(SUM(tokens_input + tokens_output + cache_read + cache_write), 0) AS tokens, COALESCE(SUM(cost), 0) AS cost
-     FROM operational_runs WHERE created_at >= ? GROUP BY kind ORDER BY cost DESC, kind`,
+    `SELECT CASE kind WHEN 'readme' THEN 'projection' ELSE kind END AS kind, COUNT(*) AS runs, COALESCE(SUM(tokens_input + tokens_output + cache_read + cache_write), 0) AS tokens, COALESCE(SUM(cost), 0) AS cost
+     FROM operational_runs WHERE created_at >= ? GROUP BY 1 ORDER BY cost DESC, 1`,
   ).all(sinceIso ?? "") as OperationalKindSummary[];
   return {
     total: byKind.reduce((n, k) => n + k.cost, 0),
@@ -2001,4 +1990,66 @@ export function linkTodoSession(id: string, sessionId: string): TodoRow {
   const now = nowIso();
   if (!getDb().query("UPDATE todos SET session_id = ?, promoted_at = ?, updated_at = ? WHERE id = ? AND completed_at IS NULL AND session_id IS NULL").run(sessionId, now, now, id).changes) throw new Error(`To-do is already promoted or done: ${id}`);
   return getTodo(id)!;
+}
+
+// ---------------------------------------------------------------------------
+// Session projections: a session's content published to third-party locations.
+// ---------------------------------------------------------------------------
+
+export interface ProjectionRow {
+  id: string;
+  session_id: string;
+  connection: string;
+  kind: PublisherKind;
+  format: "html" | "markdown";
+  title: string | null;
+  source_ref: string | null;
+  url: string | null;
+  hand_edited: number;
+  content_hash: string | null;
+  error: string | null;
+  generated_at: string | null;
+  edited_at: string | null;
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+type ProjectionFields = Omit<ProjectionRow, "id" | "session_id" | "created_at" | "updated_at">;
+
+export function insertProjection(row: Pick<ProjectionRow, "id" | "session_id" | "connection" | "kind" | "format"> & Partial<ProjectionFields>): void {
+  const now = nowIso();
+  const full: Record<string, string | number | null> = { ...row, created_at: now, updated_at: now };
+  const columns = Object.keys(full);
+  getDb().prepare(`INSERT INTO session_projections (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...columns.map((c) => full[c] ?? null));
+}
+
+export function updateProjection(id: string, patch: Partial<ProjectionFields>): void {
+  const full: Record<string, string | number | null> = { ...patch, updated_at: nowIso() };
+  const columns = Object.keys(full);
+  getDb().prepare(`UPDATE session_projections SET ${columns.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`).run(...columns.map((c) => full[c] ?? null), id);
+}
+
+export function getProjection(id: string): ProjectionRow | null {
+  return (getDb().prepare(`SELECT * FROM session_projections WHERE id = ?`).get(id) as ProjectionRow | null) ?? null;
+}
+
+export function listSessionProjections(sessionId: string): ProjectionRow[] {
+  return getDb().prepare(`SELECT * FROM session_projections WHERE session_id = ? ORDER BY created_at, rowid`).all(sessionId) as ProjectionRow[];
+}
+
+export function listProjectionsBySession(ids: string[]): Map<string, ProjectionRow[]> {
+  const by = new Map<string, ProjectionRow[]>();
+  if (!ids.length) return by;
+  const rows = getDb().prepare(`SELECT * FROM session_projections WHERE session_id IN (${ids.map(() => "?").join(", ")}) ORDER BY created_at, rowid`).all(...ids) as ProjectionRow[];
+  for (const row of rows) by.set(row.session_id, [...(by.get(row.session_id) ?? []), row]);
+  return by;
+}
+
+export function findSessionProjectionByUrl(sessionId: string, url: string): ProjectionRow | null {
+  return (getDb().prepare(`SELECT * FROM session_projections WHERE session_id = ? AND url = ?`).get(sessionId, url) as ProjectionRow | null) ?? null;
+}
+
+export function deleteProjection(id: string): void {
+  getDb().prepare(`DELETE FROM session_projections WHERE id = ?`).run(id);
 }
