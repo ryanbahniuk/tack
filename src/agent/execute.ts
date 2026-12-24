@@ -26,6 +26,7 @@ import {
   setAgentWorktree,
   getSessionPr,
   getPrimaryLock,
+  releasePrimaryLock,
   type AgentKind,
   type AgentRow,
   type SessionRow,
@@ -34,7 +35,7 @@ import { getDb } from "../db";
 import { appendAgentArtifact, readArtifact, writeAgentArtifact } from "../artifacts/store";
 import { buildAgentContext } from "../context/build";
 import { TASK_TIMEOUT_MS } from "./task";
-import { acquirePrimaryWorktree, ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, primaryWorktreePath, sessionWorktreesRoot, worktreeDiff, type Worktree } from "../worktree/worktree";
+import { acquirePrimaryForBranch, acquirePrimaryWorktree, ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, localReviewStart, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath, remoteReviewStart, resolveStartPoint, sessionWorktreesRoot, worktreeDiff, type StartPoint, type Worktree } from "../worktree/worktree";
 import { routedPricing, resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
 import { selfCommand } from "../process/self";
@@ -132,167 +133,191 @@ export async function* runAgent(
   };
   setPhase(agent.worktree_path && existsSync(agent.worktree_path) || existsSync(join(sessionWorktreesRoot(agent.session_id), agent.id)) ? "reusing worktree" : "creating worktree");
   const worktree = agentWorktree(agent, project.path, project.name, config, setPhase);
-  const nodeToolchain = resolveNvmNodeBin(worktree.path);
-  const env = nodeToolchain ? { PATH: prependPath(process.env, nodeToolchain.bin).PATH } : undefined;
-  setPhase("preparing context");
-  setAgentWorktree(agent.id, worktree.path, worktree.branch);
-
-  // Persist the baseline for later review spawns as well as continuations.
-  getDb().prepare(agent.kind === "pr_fix" && worktree.path === primaryWorktreePath(agent.session_id, project.name)
-    ? "UPDATE agents SET diff_base = ? WHERE id = ?" : "UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
-  const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
-  const persona = agent.kind === "review" ? resolvePersona(config, agent.persona ?? "") : undefined;
-  const shared = latestSharedContext(session.id);
-  const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
-  const gitPaths = worktreeGitPaths(worktree.path);
-  const sandbox = {
-    humanPaths: { readPaths: humanSandbox?.readPaths ?? [], writePaths: humanSandbox?.writePaths ?? [] },
-    unsandboxedCommands: humanSandbox?.unsandboxedCommands ?? [],
-    allowedDomains: humanSandbox?.allowedDomains ?? [],
-    ...(humanSandbox?.allowLocalBinding ? { allowLocalBinding: true } : {}),
-    readPaths: pruneDescendants([...(humanSandbox?.readPaths ?? []), ...gitPaths.readPaths]),
-    writePaths: pruneDescendants([...(humanSandbox?.writePaths ?? []), ...gitPaths.writePaths]),
-  };
-  const denies = model.runtime === "claude" ? claudeReadDenies() : [];
-  const contextFile = buildAgentContext({
-    sessionId: session.id,
-    agentId: agent.id,
-    projectName: project.name,
-    bootConfigured: !!project.boot,
-    sandbox: humanSandbox,
-    gitPaths,
-    unmatchedSandboxPatterns,
-    tooBroadSandboxPatterns,
-    claudeReadDenies: denies,
-    nodeToolchain: nodeToolchain ?? undefined,
-    pathUnreadable: model.runtime === "claude" ? unreadablePathDirs([...sandbox.readPaths, ...sandbox.writePaths], env ?? process.env) : undefined,
-    tlsTrustBlocked: model.runtime === "claude" ? blockedTlsTrust(denies) : [],
-    runtime: model.runtime,
-    sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
-    kind: agent.kind,
-    persona,
-    reviewedPr: agent.kind === "review" && !reviewed && agent.session_pr_id ? (() => {
-      const pr = getSessionPr(agent.session_pr_id!);
-      return pr?.head_branch ? { number: pr.number, url: pr.url, headBranch: pr.head_branch, base: worktree.base } : undefined;
-    })() : undefined,
-    reviewedAgent: reviewed ? { id: reviewed.id, branch: reviewed.branch!, base: worktree.base } : undefined,
-  });
-
-  const runtime = selectRuntime(model.runtime);
-  const resolved = preflight ?? resolveModelRuntime(config, model); // verifies the version pin
-  const coordination = selfCommand(["__mcp", session.id, agent.id]);
-  const logPath = join(LOGS_DIR, session.id, `${agent.id}.log`);
-  // Both runtime adapters support headless resume. Pending agents that never
-  // acquired a handle still start with their original prompt in the same worktree.
-  const continuation = Boolean(agent.continuation_prompt_ref || agent.continues_agent_id);
-  const resume = Boolean((options.resume || continuation) && agent.resume_ref);
-  const prompt = resume && options.resume && (!continuation || agent.continuation_started_at)
-    ? "You were interrupted; continue the task where you left off." +
-      (continuation ? "\n\nCurrent instruction:\n" + readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) : "")
-    : readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) || "Continue.";
-
-  if (options.resume || continuation)
-    appendAgentArtifact(session.id, agent.id, "transcript", `\n── resumed ${new Date().toISOString()} ──\n`);
-
-  setAgentStatus(agent.id, "running");
-  setAgentError(agent.id, null); // clear any error from a prior (failed) attempt
-  let ok = false;
-  // Accumulate streamed text as a fallback output: a runtime's final `summary` can
-  // come back empty (e.g. an agent that ends on a tool call with no closing prose),
-  // and we'd rather persist the transcript than leave `read_agent_output` blank.
-  let transcript = "";
-  // Capture the output artifact's ref so it's persisted alongside the diff below —
-  // the file is always written to a deterministic path, but the DB `output_ref` must
-  // point at it for `read_agent_output` and the dashboard viewer to find it.
-  let outputRef: string | null = null;
-  // Remember the last error the runtime reported so a failure is legible in the
-  // dashboard (persisted below) instead of only in the raw log.
-  let lastError: string | null = null;
-
-  setPhase(`starting ${model.runtime}`);
-  let firstEvent = true, firstResponse = false;
-  setAgentRoutedModel(agent.id, null);
-  for await (const ev of runtime.run({
-    routedPricing: (id) => routedPricing(id, config.models),
-    prompt,
-    cwd: worktree.path,
-    ...(env ? { env } : {}),
-    model,
-    bin: resolved.bin,
-    // Claude and grok adopt a pre-assigned UUID; codex ignores it and reports its own.
-    sessionRef: resume ? agent.resume_ref! : uuid(),
-    resume,
-    // A fresh pr_fix run carries a continuation prompt but no conversation to fork.
-    fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
-    contextFile,
-    mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }],
-    logPath,
-    sandbox,
-    signal: options.signal,
-  })) {
-    if (firstEvent) { firstEvent = false; setPhase("waiting for first response"); }
-    if (!firstResponse && ev.type !== "session") {
-      firstResponse = true; if (options.startupLogging) console.error(`[startup] first response after ${Date.now() - started}ms total`);
-    }
-    if (ev.type === "tool_call" && phase) { if (options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`); phase = ""; }
-    switch (ev.type) {
-      case "session":
-        setAgentResumeRef(agent.id, ev.ref);
-        if (continuation)
-          getDb().prepare("UPDATE agents SET continuation_started_at = COALESCE(continuation_started_at, ?) WHERE id = ?")
-            .run(new Date().toISOString(), agent.id);
-        break;
-      case "usage":
-        // Events replace this invocation's running total. Add the immutable
-        // pre-run snapshot, never the previous event, to preserve earlier turns.
-        setAgentUsage(agent.id, {
-          input: agent.tokens_input + ev.input,
-          output: agent.tokens_output + ev.output,
-          cacheRead: agent.cache_read + ev.cacheRead,
-          cacheWrite: agent.cache_write + ev.cacheWrite,
-        });
-        break;
-      case "cost":
-        setAgentCost(agent.id, agent.cost + ev.usd, ev.source);
-        break;
-      case "text":
-        transcript += ev.text;
-        appendAgentArtifact(session.id, agent.id, "transcript", ev.text);
-        break;
-      case "routed":
-        setAgentRoutedModel(agent.id, ev.model);
-        appendAgentArtifact(session.id, agent.id, "transcript", `\n→ routed to ${ev.model}\n`);
-        break;
-      case "tool_call":
-        // Live "what is this agent doing right now" for the dashboard.
-        setAgentActivity(agent.id, activityLabel(ev.tool, ev.input));
-        appendAgentArtifact(session.id, agent.id, "transcript", `\n→ ${activityLabel(ev.tool, ev.input)}\n`);
-        break;
-      case "error":
-        // Keep the latest error; the final one is the most relevant on failure.
-        lastError = ev.message;
-        break;
-      case "done": {
-        ok = ev.ok;
-        const output = ev.summary?.trim() || transcript.trim();
-        if (output) outputRef = writeAgentArtifact(session.id, agent.id, "output", output);
-        break;
+  const onPrimary = (agent.kind === null || agent.kind === "review") && worktree.path === primaryWorktreePath(agent.session_id, project.name);
+  let finished: { diffRef: string | null } | null = null;
+  // Capture the diff and, on the shared primary, park leftovers first and release the lock after.
+  const finishWorktree = (): string | null => {
+    if (finished) return finished.diffRef;
+    finished = { diffRef: null };
+    try {
+      if (onPrimary) {
+        try { parkPrimary(worktree.path, worktree.branch, agent.id); }
+        catch (error) { console.error(`Could not park uncommitted changes from ${agent.id}: ${(error as Error).message}`); }
       }
+      const diff = worktreeDiff(worktree, agent.diff_base ?? undefined);
+      if (diff.trim()) finished.diffRef = writeAgentArtifact(session.id, agent.id, "diff", diff);
+      return finished.diffRef;
+    } finally {
+      if (onPrimary) releasePrimaryLock(agent.session_id, project.name, agent.id);
     }
-    yield ev;
+  };
+  try {
+    const nodeToolchain = resolveNvmNodeBin(worktree.path);
+    const env = nodeToolchain ? { PATH: prependPath(process.env, nodeToolchain.bin).PATH } : undefined;
+    setPhase("preparing context");
+    setAgentWorktree(agent.id, worktree.path, worktree.branch);
+
+    // Persist the baseline for later review spawns as well as continuations.
+    getDb().prepare(agent.kind === "pr_fix" && worktree.path === primaryWorktreePath(agent.session_id, project.name)
+      ? "UPDATE agents SET diff_base = ? WHERE id = ?" : "UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
+    const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
+    const persona = agent.kind === "review" ? resolvePersona(config, agent.persona ?? "") : undefined;
+    const shared = latestSharedContext(session.id);
+    const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
+    const gitPaths = worktreeGitPaths(worktree.path);
+    const sandbox = {
+      humanPaths: { readPaths: humanSandbox?.readPaths ?? [], writePaths: humanSandbox?.writePaths ?? [] },
+      unsandboxedCommands: humanSandbox?.unsandboxedCommands ?? [],
+      allowedDomains: humanSandbox?.allowedDomains ?? [],
+      ...(humanSandbox?.allowLocalBinding ? { allowLocalBinding: true } : {}),
+      readPaths: pruneDescendants([...(humanSandbox?.readPaths ?? []), ...gitPaths.readPaths]),
+      writePaths: pruneDescendants([...(humanSandbox?.writePaths ?? []), ...gitPaths.writePaths]),
+    };
+    const denies = model.runtime === "claude" ? claudeReadDenies() : [];
+    const contextFile = buildAgentContext({
+      sessionId: session.id,
+      agentId: agent.id,
+      projectName: project.name,
+      bootConfigured: !!project.boot,
+      sandbox: humanSandbox,
+      gitPaths,
+      unmatchedSandboxPatterns,
+      tooBroadSandboxPatterns,
+      claudeReadDenies: denies,
+      nodeToolchain: nodeToolchain ?? undefined,
+      pathUnreadable: model.runtime === "claude" ? unreadablePathDirs([...sandbox.readPaths, ...sandbox.writePaths], env ?? process.env) : undefined,
+      tlsTrustBlocked: model.runtime === "claude" ? blockedTlsTrust(denies) : [],
+      runtime: model.runtime,
+      sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
+      kind: agent.kind,
+      persona,
+      reviewedPr: agent.kind === "review" && !reviewed && agent.session_pr_id ? (() => {
+        const pr = getSessionPr(agent.session_pr_id!);
+        return pr?.head_branch ? { number: pr.number, url: pr.url, headBranch: pr.head_branch, base: worktree.base } : undefined;
+      })() : undefined,
+      reviewedAgent: reviewed ? { id: reviewed.id, branch: reviewed.branch!, base: worktree.base } : undefined,
+    });
+
+    const runtime = selectRuntime(model.runtime);
+    const resolved = preflight ?? resolveModelRuntime(config, model); // verifies the version pin
+    const coordination = selfCommand(["__mcp", session.id, agent.id]);
+    const logPath = join(LOGS_DIR, session.id, `${agent.id}.log`);
+    // Both runtime adapters support headless resume. Pending agents that never
+    // acquired a handle still start with their original prompt in the same worktree.
+    const continuation = Boolean(agent.continuation_prompt_ref || agent.continues_agent_id);
+    const resume = Boolean((options.resume || continuation) && agent.resume_ref);
+    const prompt = resume && options.resume && (!continuation || agent.continuation_started_at)
+      ? "You were interrupted; continue the task where you left off." +
+        (continuation ? "\n\nCurrent instruction:\n" + readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) : "")
+      : readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) || "Continue.";
+
+    if (options.resume || continuation)
+      appendAgentArtifact(session.id, agent.id, "transcript", `\n── resumed ${new Date().toISOString()} ──\n`);
+
+    setAgentStatus(agent.id, "running");
+    setAgentError(agent.id, null); // clear any error from a prior (failed) attempt
+    let ok = false;
+    // Accumulate streamed text as a fallback output: a runtime's final `summary` can
+    // come back empty (e.g. an agent that ends on a tool call with no closing prose),
+    // and we'd rather persist the transcript than leave `read_agent_output` blank.
+    let transcript = "";
+    // Capture the output artifact's ref so it's persisted alongside the diff below —
+    // the file is always written to a deterministic path, but the DB `output_ref` must
+    // point at it for `read_agent_output` and the dashboard viewer to find it.
+    let outputRef: string | null = null;
+    // Remember the last error the runtime reported so a failure is legible in the
+    // dashboard (persisted below) instead of only in the raw log.
+    let lastError: string | null = null;
+
+    setPhase(`starting ${model.runtime}`);
+    let firstEvent = true, firstResponse = false;
+    setAgentRoutedModel(agent.id, null);
+    for await (const ev of runtime.run({
+      routedPricing: (id) => routedPricing(id, config.models),
+      prompt,
+      cwd: worktree.path,
+      ...(env ? { env } : {}),
+      model,
+      bin: resolved.bin,
+      // Claude and grok adopt a pre-assigned UUID; codex ignores it and reports its own.
+      sessionRef: resume ? agent.resume_ref! : uuid(),
+      resume,
+      // A fresh pr_fix run carries a continuation prompt but no conversation to fork.
+      fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
+      contextFile,
+      mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }],
+      logPath,
+      sandbox,
+      signal: options.signal,
+    })) {
+      if (firstEvent) { firstEvent = false; setPhase("waiting for first response"); }
+      if (!firstResponse && ev.type !== "session") {
+        firstResponse = true; if (options.startupLogging) console.error(`[startup] first response after ${Date.now() - started}ms total`);
+      }
+      if (ev.type === "tool_call" && phase) { if (options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`); phase = ""; }
+      switch (ev.type) {
+        case "session":
+          setAgentResumeRef(agent.id, ev.ref);
+          if (continuation)
+            getDb().prepare("UPDATE agents SET continuation_started_at = COALESCE(continuation_started_at, ?) WHERE id = ?")
+              .run(new Date().toISOString(), agent.id);
+          break;
+        case "usage":
+          // Events replace this invocation's running total. Add the immutable
+          // pre-run snapshot, never the previous event, to preserve earlier turns.
+          setAgentUsage(agent.id, {
+            input: agent.tokens_input + ev.input,
+            output: agent.tokens_output + ev.output,
+            cacheRead: agent.cache_read + ev.cacheRead,
+            cacheWrite: agent.cache_write + ev.cacheWrite,
+          });
+          break;
+        case "cost":
+          setAgentCost(agent.id, agent.cost + ev.usd, ev.source);
+          break;
+        case "text":
+          transcript += ev.text;
+          appendAgentArtifact(session.id, agent.id, "transcript", ev.text);
+          break;
+        case "routed":
+          setAgentRoutedModel(agent.id, ev.model);
+          appendAgentArtifact(session.id, agent.id, "transcript", `\n→ routed to ${ev.model}\n`);
+          break;
+        case "tool_call":
+          // Live "what is this agent doing right now" for the dashboard.
+          setAgentActivity(agent.id, activityLabel(ev.tool, ev.input));
+          appendAgentArtifact(session.id, agent.id, "transcript", `\n→ ${activityLabel(ev.tool, ev.input)}\n`);
+          break;
+        case "error":
+          // Keep the latest error; the final one is the most relevant on failure.
+          lastError = ev.message;
+          break;
+        case "done": {
+          ok = ev.ok;
+          const output = ev.summary?.trim() || transcript.trim();
+          if (output) outputRef = writeAgentArtifact(session.id, agent.id, "output", output);
+          break;
+        }
+      }
+      yield ev;
+    }
+
+    if (phase && options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`);
+    const diffRef = finishWorktree();
+    setAgentRefs(agent.id, { outputRef, diffRef });
+    // On failure, persist a reason so the dashboard can show it inline; a transcript
+    // tail is a reasonable fallback when the runtime emitted no explicit error.
+    if (!ok) setAgentError(agent.id, lastError ?? transcript.trim().slice(-500) ?? null);
+    setAgentStatus(agent.id, ok ? "done" : "failed");
+    nudgePrWatch(agent, config, options.triggerPrWatch);
+
+    return { ok, agent: getAgent(agent.id)! };
+  } finally {
+    if (onPrimary && !finished) {
+      const diffRef = finishWorktree();
+      if (diffRef) setAgentRefs(agent.id, { diffRef });
+    }
   }
-
-  if (phase && options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`);
-  const diff = worktreeDiff(worktree, agent.diff_base ?? undefined);
-  const diffRef = diff.trim() ? writeAgentArtifact(session.id, agent.id, "diff", diff) : null;
-  setAgentRefs(agent.id, { outputRef, diffRef });
-  // On failure, persist a reason so the dashboard can show it inline; a transcript
-  // tail is a reasonable fallback when the runtime emitted no explicit error.
-  if (!ok) setAgentError(agent.id, lastError ?? transcript.trim().slice(-500) ?? null);
-  setAgentStatus(agent.id, ok ? "done" : "failed");
-  nudgePrWatch(agent, config, options.triggerPrWatch);
-
-  return { ok, agent: getAgent(agent.id)! };
 }
 
 /**
@@ -306,7 +331,7 @@ export async function* runAgent(
  * or its own reset to the PR head (fresh), each with that run's `diff_base`.
  */
 function agentWorktree(agent: AgentRow, repoPath: string, project: string, config: TackConfig, onPhase: (label: string) => void): Worktree {
-  if (agent.worktree_path === primaryWorktreePath(agent.session_id, project) && (agent.continues_agent_id || agent.continuation_prompt_ref)) {
+  if (agent.kind === "pr_fix" && agent.worktree_path === primaryWorktreePath(agent.session_id, project) && (agent.continues_agent_id || agent.continuation_prompt_ref)) {
     const lock = getPrimaryLock(agent.session_id, project);
     if (lock?.holder_agent_id !== agent.id || lock.pid !== process.pid)
       throw new Error(`Continuation ${agent.id} no longer holds its primary worktree lock`);
@@ -316,6 +341,7 @@ function agentWorktree(agent: AgentRow, repoPath: string, project: string, confi
   if ((agent.continues_agent_id || (agent.continuation_prompt_ref && (agent.kind !== "pr_fix" || agent.worktree_path))) &&
       (!agent.worktree_path || !existsSync(agent.worktree_path)))
     throw new Error(`Continuation worktree for ${agent.id} is missing`);
+  if (runsInPrimary(agent, project)) return primaryWorktreeFor(agent, repoPath, project, config, onPhase);
   if (agent.continues_agent_id) {
     if (!agent.worktree_path || !agent.branch || !agent.diff_base)
       throw new Error(`Continuation ${agent.id} has no worktree/baseline`);
@@ -351,6 +377,33 @@ function agentWorktree(agent: AgentRow, repoPath: string, project: string, confi
   return ensureWorktree(repoPath, agent.session_id, agent.id, project, config, onPhase);
 }
 
+function runsInPrimary(agent: AgentRow, project: string): boolean {
+  if (agent.kind !== null && agent.kind !== "review") return false;
+  if (agent.continues_agent_id || existsSync(join(sessionWorktreesRoot(agent.session_id), agent.id))) return false;
+  // A conversation is tied to its cwd, so a continuation recorded elsewhere stays there.
+  return !agent.continuation_prompt_ref || !agent.worktree_path || agent.worktree_path === primaryWorktreePath(agent.session_id, project);
+}
+
+function primaryWorktreeFor(agent: AgentRow, repoPath: string, project: string, config: TackConfig, onPhase: (label: string) => void): Worktree {
+  const branch = agent.branch ?? `tack/${agent.session_id}/${agent.id}`;
+  let startPoint: (() => StartPoint) | undefined;
+  if (!agent.continuation_prompt_ref) {
+    if (agent.kind !== "review") {
+      startPoint = () => ({ startPoint: resolveStartPoint(repoPath, project, config, onPhase) });
+    } else if (!agent.reviews_agent_id && agent.session_pr_id) {
+      const pr = getSessionPr(agent.session_pr_id);
+      if (!pr?.head_branch) throw new Error(`Review agent ${agent.id} has no PR head branch`);
+      startPoint = () => remoteReviewStart(repoPath, pr.head_branch!, pr.base_branch);
+    } else {
+      const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
+      if (!reviewed?.branch || !reviewed.diff_base)
+        throw new Error(`Review agent ${agent.id} has no reviewed branch/baseline`);
+      startPoint = () => localReviewStart(repoPath, reviewed.branch!, reviewed.diff_base!);
+    }
+  }
+  return acquirePrimaryForBranch(repoPath, agent.session_id, project, { branch, startPoint, base: agent.diff_base ?? undefined }, agent.id, process.pid);
+}
+
 /**
  * A short, human-readable label for a tool call, shown as the agent's live activity
  * in the dashboard (e.g. `Bash: bun run typecheck`, `Edit src/foo.ts`). Pulls the
@@ -376,7 +429,14 @@ export async function* executeAgent(input: {
 }): AsyncGenerator<AgentEvent, { ok: boolean; agent: AgentRow }> {
   const agent = prepareAgent(input);
   setAgentPid(agent.id, process.pid);
-  return yield* runAgent(agent.id, input.config);
+  for (;;) {
+    try { return yield* runAgent(agent.id, input.config); }
+    catch (error) {
+      if (!(error instanceof PrimaryWorktreeLocked)) throw error;
+      setAgentActivity(agent.id, `waiting for primary worktree held by ${error.holder.holder_agent_id}`);
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
 }
 
 export function nudgePrWatch(agent: AgentRow, config: TackConfig, trigger = triggerPrWatch): void {

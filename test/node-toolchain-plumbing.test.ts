@@ -50,7 +50,7 @@ for (const resolved of [true, false]) test(`runAgent ${resolved ? "prepends nvm 
   const { config, agent } = fixture();
   mocks.push(spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }));
   mocks.push(spyOn(resolution, "resolveRuntime").mockReturnValue({ kind: "claude", bin: "claude", version: "test", policy: "off", satisfied: true }));
-  mocks.push(spyOn(worktrees, "ensureWorktree").mockReturnValue({ repo: dir, path: dir, branch: "test", base: "HEAD" }));
+  mocks.push(spyOn(worktrees, "acquirePrimaryForBranch").mockReturnValue({ repo: dir, path: dir, branch: "test", base: "HEAD" }));
   mocks.push(spyOn(worktrees, "worktreeDiff").mockReturnValue(""));
   const unreadable = spyOn(pathAccess, "unreadablePathDirs").mockReturnValue(resolved ? [bin] : []);
   mocks.push(unreadable);

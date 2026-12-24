@@ -294,8 +294,8 @@ only; all large text lives on the filesystem, referenced by path.**
 ~/.tack/
   config.ts                       # user config (plain `export default {…}` object)
   state.db                        # SQLite — metadata + *_ref paths only
-  worktrees/<sessionId>/<agentId>/  # worker, review and scratch worktrees
-  worktrees/<sessionId>/primary/<project>/  # shared PR-fix and verification checkout
+  worktrees/<sessionId>/<agentId>/  # scratch and PR workspaces (and older agents)
+  worktrees/<sessionId>/primary/<project>/  # shared worker, review, PR-fix and verification checkout
   snapshots/<sessionId>/<project>/  # detached default-branch snapshots the supervisor reads
   context/<sessionId>/*.md        # session-scoped context files (injected by path)
   artifacts/<sessionId>/<agentId>/{prompt,output,diff}.…   # DB *_ref targets
@@ -1244,6 +1244,12 @@ the last 200 lines / 20KB, and stored in the feedback artifact, never in the DB.
 Conversation comments and reviews come from paginated GraphQL connections with
 `author { login __typename }`, retaining their existing node ids. Bot detection also
 uses a case-insensitive known-login fallback, stripping any `[bot]` suffix.
+
+Workers and review agents run in the same primary, each on its own
+`tack/<session>/<agentId>` branch, so agents in one project run one at a time. A
+runner waits as `pending` for the lock. When its run ends, however it ends,
+uncommitted changes are committed to the branch as WIP (unsigned, hooks skipped)
+before the lock is released; the next acquirer does the same for a dead holder.
 
 The **fix agent** (`spawnPrFixAgent`) reuses the PR's agent row for later runs.
 New runs borrow `worktrees/<session>/primary/<project>` on branch

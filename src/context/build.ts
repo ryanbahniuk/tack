@@ -56,9 +56,16 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       "# Tack agent",
       "",
       "You are an autonomous coding agent coordinated by a Tack supervisor. You are",
-      "running in an isolated git worktree dedicated to you; work only within it. Follow",
+      "running in a git worktree that is yours alone while you run; work only within it. Follow",
       "the repository's own conventions (its CLAUDE.md / AGENTS.md) as the source of truth",
       "for how to write code here.",
+      ...(!parts.kind || review
+        ? [
+            "",
+            "Other agents use this directory after you: stay on the checked-out branch and delete your scratch",
+            "files, because anything left uncommitted is committed to your branch when your run ends.",
+          ]
+        : []),
       ...(prFix
         ? [
             "",
@@ -75,7 +82,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
   if (review) {
     sections.push([
       `You are a reviewer playing persona \`${parts.persona?.name}\`.`,
-      "You may read, run tests and experiment in your isolated worktree.",
+      "You may read, run tests and experiment in your worktree.",
       ...(parts.reviewedPr ? [
         `Review PR #${parts.reviewedPr.number} (${parts.reviewedPr.url}), remote branch \`origin/${parts.reviewedPr.headBranch}\`, base \`${parts.reviewedPr.base}\`.`,
         `See the work under review with: git diff ${parts.reviewedPr.base}`,

@@ -28,6 +28,8 @@ import {
   clearSessionAwaitingInput,
   clearSessionPlanFeedback,
   getAgent,
+  releasePrimaryLock,
+  type AgentRow,
   latestSharedContext,
   listAgents,
   listPendingAmendments,
@@ -64,7 +66,7 @@ import { checkModelOffered } from "../runtimes/availability";
 import { spawnAgentRunner } from "../agent/detached";
 import { spawnSessionTitler } from "../session/title";
 import { manualWorkspaceDiff } from "../session/manual";
-import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot, syncProjectsPrSnapshot } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot, syncProjectsPrSnapshot, acquirePrimaryForBranch, headBranch, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath } from "../worktree/worktree";
 import {
   ghViewerLogin,
   enrichCiLogs,
@@ -563,8 +565,9 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Spawn agent",
       description:
-        "Delegate a task to a new agent in the given project. The agent runs autonomously in its own " +
-        "worktree; prefer continue_agent for follow-ups on an existing agent's unit before its PR is open. " +
+        "Delegate a task to a new agent in the given project. The agent runs autonomously on its own branch in the " +
+        "session's shared primary worktree for that project, so agents in one project run one at a time (splitting a " +
+        "project across agents serializes them); prefer continue_agent for follow-ups on an existing agent's unit before its PR is open. " +
         "This returns immediately with the agent id. Use wait_for_agents to await completion.\n\n" +
         "Each agent becomes one PR, so default to ONE agent per project. Every agent branches from the " +
         "project's default branch, not a sibling's branch, so work that must happen in order within a project belongs " +
@@ -664,7 +667,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Continue agent",
       description:
-        "Continue a done or failed agent's conversation in its existing worktree for follow-up work on its unit " +
+        "Continue a done or failed agent's conversation on its own branch for follow-up work on its unit (it waits " +
+        "for the project's primary worktree if another agent holds it) " +
         "before a PR is open, including reconciling its own work. Plan-gated like spawn_agent. " +
         "After a PR is open use fix_pr. Returns immediately with the same agent id.",
       inputSchema: {
@@ -730,51 +734,72 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const proj = config.projects.find((p) => p.name === a!.project_name);
       if (!proj) throw new Error(`Unknown project "${a.project_name}"`);
       if (a.kind !== "manual" && !a.diff_ref) throw new Error(`Agent ${agentId} made no changes — there's nothing to open a PR for.`);
+      // The shared primary may be on another agent's branch: take the lock and check out this one's.
+      const withCheckout = async <T>(agent: AgentRow, repo: string, work: () => Promise<T>): Promise<T> => {
+        const shared = primaryWorktreePath(sessionId, agent.project_name);
+        if (agent.worktree_path !== shared || (agent.kind === "manual" && headBranch(shared) === agent.branch)) return work();
+        try { acquirePrimaryForBranch(repo, sessionId, agent.project_name, { branch: agent.branch! }, agent.id, process.pid); }
+        catch (error) {
+          if (!(error instanceof PrimaryWorktreeLocked)) throw error;
+          throw new Error(`primary worktree for ${agent.project_name} is held by ${error.holder.holder_agent_id}; wait_for_agents and retry open_pr`);
+        }
+        try { return await work(); }
+        finally {
+          try { parkPrimary(shared, agent.branch!, agent.id); }
+          finally { releasePrimaryLock(sessionId, agent.project_name, agent.id); }
+        }
+      };
       if (a.kind === "manual") {
         // A manual workspace never "finishes", so nothing captured its diff: fold the
         // human's leftover edits into the branch, then capture what it now carries.
-        await commitWorktreeAsync(a.worktree_path, commitSubject(title));
-        const diff = manualWorkspaceDiff(a, proj.path);
-        setAgentRefs(agentId, { diffRef: diff.trim() ? writeAgentArtifact(sessionId, agentId, "diff", diff) : null });
+        const manual = a;
+        await withCheckout(manual, proj.path, async () => {
+          await commitWorktreeAsync(manual.worktree_path!, commitSubject(title));
+          const diff = manualWorkspaceDiff(manual, proj.path);
+          setAgentRefs(agentId, { diffRef: diff.trim() ? writeAgentArtifact(sessionId, agentId, "diff", diff) : null });
+        });
         a = getAgent(agentId)!;
       }
       // The diff is captured (against the fork point) when the agent finishes, so no
       // diff means there's nothing to push — fail legibly rather than letting `gh`
       // reject an empty branch, which matters most when PRs open unattended.
       if (!a.diff_ref) throw new Error(`Agent ${agentId} made no changes — there's nothing to open a PR for.`);
-      const dependencies = (awaitsRelease ?? []).map(({ agentId: upstreamId }) => {
-        const upstream = getAgent(upstreamId);
-        if (!upstream || upstream.session_id !== sessionId) throw new Error(`Upstream agent ${upstreamId} is not in this session`);
-        if (upstream.project_name === a!.project_name) throw new Error(`Upstream agent ${upstreamId} must be in a different project`);
-        const upstreamPr = listSessionPrs(sessionId).find(p => p.agent_id === upstreamId);
-        if (!upstreamPr) throw new Error(`Upstream agent ${upstreamId} has no session PR; open it first`);
-        return { upstreamPr, inferred: inferReleaseDependency(config, a!.project_name, a!.worktree_path!, upstreamPr, upstreamId) };
-      });
-      const worktreePath = a.worktree_path!;
-      const branch = a.branch!;
-      // Safety net: fold any changes the agent left uncommitted into its branch so
-      // nothing is dropped from the PR (a push only carries commits).
-      await commitWorktreeAsync(worktreePath, commitSubject(title));
-      const baseSync: Awaited<ReturnType<typeof syncBranchWithBase>> & {
-        prFixAgentId?: string;
-        prFixSkipped?: string;
-      } = await syncBranchWithBase(proj.path, branch, worktreePath, base);
-      const signing = await ensureSignedCommits(worktreePath, branch);
-      if (signing.status === "error") throw new Error(`Can't open the PR: ${signing.unsigned} commit(s) on ${branch} are unsigned and re-signing failed: ${signing.error}. Unlock your signing agent (e.g. 1Password) and call open_pr again.`);
-      const asDraft = config.draftPrs || !!draft;
-      const tickets = listSessionJiraTickets(sessionId).filter((ticket) => JIRA_KEY_RE.test(ticket.key));
-      const ticket = tickets.find((row) => row.agent_id === agentId) ?? tickets[0];
-      const prBranch = ticket
-        ? await uniquePrBranch(proj.path, jiraPrBranchName(ticket.key, slug ?? title), listProjectPrHeadBranches(proj.name))
-        : sessionPrBranch(sessionId, slug ?? title);
-      const pr = await openSessionPr({
-        repoPath: proj.path,
-        localBranch: branch,
-        prBranch,
-        title,
-        body,
-        base,
-        draft: asDraft,
+      const { dependencies, baseSync, asDraft, pr } = await withCheckout(a, proj.path, async () => {
+        const dependencies = (awaitsRelease ?? []).map(({ agentId: upstreamId }) => {
+          const upstream = getAgent(upstreamId);
+          if (!upstream || upstream.session_id !== sessionId) throw new Error(`Upstream agent ${upstreamId} is not in this session`);
+          if (upstream.project_name === a!.project_name) throw new Error(`Upstream agent ${upstreamId} must be in a different project`);
+          const upstreamPr = listSessionPrs(sessionId).find(p => p.agent_id === upstreamId);
+          if (!upstreamPr) throw new Error(`Upstream agent ${upstreamId} has no session PR; open it first`);
+          return { upstreamPr, inferred: inferReleaseDependency(config, a!.project_name, a!.worktree_path!, upstreamPr, upstreamId) };
+        });
+        const worktreePath = a.worktree_path!;
+        const branch = a.branch!;
+        // Safety net: fold any changes the agent left uncommitted into its branch so
+        // nothing is dropped from the PR (a push only carries commits).
+        await commitWorktreeAsync(worktreePath, commitSubject(title));
+        const baseSync: Awaited<ReturnType<typeof syncBranchWithBase>> & {
+          prFixAgentId?: string;
+          prFixSkipped?: string;
+        } = await syncBranchWithBase(proj.path, branch, worktreePath, base);
+        const signing = await ensureSignedCommits(worktreePath, branch);
+        if (signing.status === "error") throw new Error(`Can't open the PR: ${signing.unsigned} commit(s) on ${branch} are unsigned and re-signing failed: ${signing.error}. Unlock your signing agent (e.g. 1Password) and call open_pr again.`);
+        const asDraft = config.draftPrs || !!draft;
+        const tickets = listSessionJiraTickets(sessionId).filter((ticket) => JIRA_KEY_RE.test(ticket.key));
+        const ticket = tickets.find((row) => row.agent_id === agentId) ?? tickets[0];
+        const prBranch = ticket
+          ? await uniquePrBranch(proj.path, jiraPrBranchName(ticket.key, slug ?? title), listProjectPrHeadBranches(proj.name))
+          : sessionPrBranch(sessionId, slug ?? title);
+        const pr = await openSessionPr({
+          repoPath: proj.path,
+          localBranch: branch,
+          prBranch,
+          title,
+          body,
+          base,
+          draft: asDraft,
+        });
+        return { dependencies, baseSync, asDraft, pr };
       });
       upsertSessionPr({
         sessionId,
@@ -1701,8 +1726,11 @@ function agentSummary(a: ReturnType<typeof listAgents>[number]) {
 }
 
 function agentWorktreeOr(agentId: string | null, fallback: string): string {
-  const path = agentId ? getAgent(agentId)?.worktree_path : null;
-  return path && existsSync(path) ? path : fallback;
+  const agent = agentId ? getAgent(agentId) : null;
+  const path = agent?.worktree_path;
+  if (!path || !existsSync(path)) return fallback;
+  const othersCheckout = path === primaryWorktreePath(agent.session_id, agent.project_name) && headBranch(path) !== agent.branch;
+  return othersCheckout ? fallback : path;
 }
 
 /** Shared by open_pr's awaitsRelease and await_release so both refuse the same links. */
