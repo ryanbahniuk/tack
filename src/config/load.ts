@@ -1,8 +1,19 @@
 import { existsSync, statSync } from "node:fs";
+import { ZodError } from "zod";
 import { CONFIG_PATH, expandHome } from "../paths";
 import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection } from "./schema";
 import { connectionOfKind, withBuiltInConnections } from "../publish/connections";
 import { validateBootDependencies } from "../boot/dependencies";
+
+export class ConfigError extends Error {
+  constructor(path: string, error: unknown) {
+    const issues = error instanceof ZodError
+      ? error.issues.map(issue => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+      : [`(root): ${error instanceof Error ? error.message : String(error)}`];
+    super(`Tack config at ${path} is invalid:\n${issues.map(issue => `  - ${issue}`).join("\n")}`);
+    this.name = "ConfigError";
+  }
+}
 
 /**
  * Loads and validates the user's config. The config file is a `.ts` module that
@@ -14,14 +25,18 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   if (!existsSync(path)) {
     throw new Error(`No config found at ${path}. Run \`tack init\` to create one.`);
   }
-  const mod = (await import(`${path}?v=${statSync(path).mtimeMs}`)) as { default?: unknown; config?: unknown };
-  const raw = mod.default ?? mod.config;
-  if (raw === undefined) {
-    throw new Error(`Config at ${path} must \`export default\` a config object.`);
+  let parsed: ReturnType<typeof ConfigSchema.parse>;
+  try {
+    const mod = (await import(`${path}?v=${statSync(path).mtimeMs}`)) as { default?: unknown; config?: unknown };
+    const raw = mod.default ?? mod.config;
+    if (raw === undefined) {
+      throw new Error(`Config at ${path} must \`export default\` a config object.`);
+    }
+    rejectRemovedKeys(raw);
+    parsed = ConfigSchema.parse(raw);
+  } catch (error) {
+    throw new ConfigError(path, error);
   }
-
-  rejectRemovedKeys(raw);
-  const parsed = ConfigSchema.parse(raw);
   if (parsed.browser?.chromePath) warnChromePathOnce();
 
   // Normalize once so all consumers see ordered, distinct candidate keys.
