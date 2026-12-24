@@ -30,14 +30,14 @@ test("two hosts with overlapping session and agent ids mirror without collision"
 test("a version mismatch refuses only that host", async () => {
   const boxes = {
     good: box([session("fine")]),
-    old: box([session("never")], { protocolVersion: 99 }),
+    old: box([session("never")], { protocolVersion: 1 }),
     newer: box([session("never")], { tackVersion: "9.0.0" }),
   };
   const mirror = new RemoteMirror([host("good"), host("old"), host("newer")], { transport: fakeTransport(boxes) });
   await mirror.poll();
   expect(mirrored()).toEqual([["good", "ses_same", "fine"]]);
   expect(status("good").status).toBe("ok");
-  expect(status("old")).toMatchObject({ status: "version-mismatch", sync_error: "remote protocol 99, local 1" });
+  expect(status("old")).toMatchObject({ status: "version-mismatch", sync_error: "upgrade remote tack to protocol 2" });
   expect(status("newer").status).toBe("version-mismatch");
   expect(boxes.old.calls).toEqual(["get_server_info"]);
   await mirror.close();
@@ -131,7 +131,25 @@ test("a database that applied the mirror migration as 44 still gains the supervi
     migrate(db);
     expect(db.query("SELECT supervisor_routed_model FROM sessions").all()).toEqual([]);
     expect(db.query("SELECT version, name FROM _migrations WHERE version >= 44 ORDER BY version").all()).toEqual([
-      { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" },
+      { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" },
     ]);
   } finally { db.close(); }
+});
+
+
+test("writes stay on the owning host and create immediately reconciles after a timeout", async () => {
+  const boxes = { alpha: box([{ id: "ses_a", title: "alpha", agents: ["agt_a"] }], { delayCreate: true }), beta: box([{ id: "ses_b", title: "beta" }]) };
+  const mirror = new RemoteMirror([host("alpha"), host("beta")], { transport: fakeTransport(boxes), callTimeoutMs: 35 });
+  await mirror.poll();
+  for (const tool of ["stop_session", "stop_agent", "continue_agent"] as const) {
+    await expect(mirror.write("beta", tool, { session_id: "ses_a", agent_id: "agt_a" })).rejects.toThrow("not owned");
+  }
+  expect(boxes.beta.calls).not.toContain("stop_session");
+  const request = { problem: "new work", client_request_id: "request-1" };
+  await mirror.write("alpha", "create_session", request);
+  expect(boxes.alpha.requestIds).toEqual(["request-1", "request-1"]);
+  expect(boxes.alpha.sessions.filter((s) => s.id === "request-1")).toHaveLength(1);
+  expect(listMirrorSessions().some((s) => s.origin_host === "alpha" && s.id === "request-1")).toBe(true);
+  expect(boxes.beta.calls).not.toContain("create_session");
+  await mirror.close();
 });

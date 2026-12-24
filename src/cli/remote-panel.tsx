@@ -106,15 +106,38 @@ function stateOf(s: MirrorSessionRow, host: HostView | undefined): { label: stri
   return s.live ? { label: "live", color: "green" } : { label: "idle", color: "gray" };
 }
 
-export function RemotePanel({ state, width, height, onBack }: { state: RemoteState; width: number; height: number; onBack: () => void }) {
+export function RemotePanel({ state, configured, options, width, height, onBack }: { state: RemoteState; configured: HostConfig[]; options?: HostClientOptions; width: number; height: number; onBack: () => void }) {
   const [filter, setFilter] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [cursor, setCursor] = useState(0);
+  const [agentCursor, setAgentCursor] = useState(0);
+  const [pending, setPending] = useState<{ host: string; session: string; agent?: string; action: "stop_session" | "stop_agent" | "continue_agent" } | null>(null);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
   const sessions = state.sessions.filter((s) => (!filter || s.origin_host === filter) && (showArchived || s.status !== "archived"));
   const index = Math.min(cursor, Math.max(0, sessions.length - 1));
   const selected = sessions[index];
 
+  const agents = selected ? listMirrorAgents(selected.origin_host, selected.id) : [];
+  const selectedAgent = agents[Math.min(agentCursor, Math.max(0, agents.length - 1))];
   useInput((input, key) => {
+    if (busy) return;
+    if (pending) {
+      if (input === "y" || input === "Y") {
+        const action = pending;
+        setPending(null); setBusy(true);
+        const mirror = new RemoteMirror(configured, options);
+        void mirror.write(action.host, action.action, { session_id: action.session, ...(action.agent ? { agent_id: action.agent } : {}) })
+          .then(() => setNotice(`${action.action} completed on ${action.host}`))
+          .catch((err) => setNotice(err instanceof Error ? err.message : String(err)))
+          .finally(() => { void mirror.close(); setBusy(false); });
+      } else setPending(null);
+      return;
+    }
+    if (selected && input === "x") { setPending({ host: selected.origin_host, session: selected.id, action: "stop_session" }); return; }
+    if (selected && selectedAgent && (input === "s" || input === "c")) { setPending({ host: selected.origin_host, session: selected.id, agent: selectedAgent.id, action: input === "s" ? "stop_agent" : "continue_agent" }); return; }
+    if (input === "n") { setAgentCursor(Math.min(agentCursor + 1, Math.max(0, agents.length - 1))); return; }
+    if (input === "p") { setAgentCursor(Math.max(agentCursor - 1, 0)); return; }
     if (input === "q" || key.escape) return onBack();
     if (key.downArrow || input === "j") return setCursor(Math.min(index + 1, Math.max(0, sessions.length - 1)));
     if (key.upArrow || input === "k") return setCursor(Math.max(index - 1, 0));
@@ -130,8 +153,8 @@ export function RemotePanel({ state, width, height, onBack }: { state: RemoteSta
   const available = Math.max(1, height - hostLines.length - 4);
   const details = selected ? [
     ...(selected.sync_error ? [`sync error: ${selected.sync_error}`] : []),
-    ...listMirrorAgents(selected.origin_host, selected.id).map((a) =>
-      `${a.id} · ${a.project_name} · ${a.display_status}${a.activity && a.status === "running" ? ` · ${a.activity}` : ""}${a.error ? ` · ${a.error}` : ""}`),
+    ...agents.map((a) =>
+      `${a.id === selectedAgent?.id ? "> " : "  "}${a.id} · ${a.project_name} · ${a.display_status}${a.activity && a.status === "running" ? ` · ${a.activity}` : ""}${a.error ? ` · ${a.error}` : ""}`),
     ...listMirrorPrs(selected.origin_host, selected.id).map((p) =>
       `PR #${p.number ?? "?"} · ${p.state ?? "unknown"}${p.ci_status ? ` · CI ${p.ci_status}` : ""} · ${p.url}`),
   ].slice(0, Math.floor(available / 2)) : [];
@@ -140,7 +163,7 @@ export function RemotePanel({ state, width, height, onBack }: { state: RemoteSta
 
   return (
     <Box width={width} height={height} flexDirection="column" overflowY="hidden">
-      <Text bold wrap="truncate">Remote sessions (read-only) · {filter ?? "all hosts"}{showArchived ? " · incl. archived" : ""}</Text>
+      <Text bold wrap="truncate">Remote sessions · {filter ?? "all hosts"}{showArchived ? " · incl. archived" : ""}</Text>
       {hostLines.map((line, i) => <Text key={state.hosts[i]!.name} wrap="truncate" color={hostStatusColor(line)}>{line}</Text>)}
       <Box flexDirection="column" height={available} overflowY="hidden">
         {sessions.length === 0 && <Text dimColor>No mirrored sessions.</Text>}
@@ -157,7 +180,8 @@ export function RemotePanel({ state, width, height, onBack }: { state: RemoteSta
           );
         })}
       </Box>
-      <Text dimColor wrap="truncate">j/k move · f host filter · z archived · esc/q back</Text>
+      <Text color="yellow" wrap="truncate">{pending ? `${pending.action.replaceAll("_", " ")} ${pending.agent ?? pending.session} on host ${pending.host}? (y/N)` : notice}</Text>
+      <Text dimColor wrap="truncate">j/k session · n/p agent · x stop session · s stop agent · c continue · f host · z archived · esc/q back</Text>
     </Box>
   );
 }

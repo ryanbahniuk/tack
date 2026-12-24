@@ -1,10 +1,18 @@
 import { hostname } from "node:os";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { loadConfig, modelForRole } from "../config/load";
+import type { TackConfig } from "../config/schema";
+import { createSupervisorSession, superviseInteractive, writeSupervisorPrompt } from "../supervisor/supervise";
+import { spawnSessionTitler } from "../session/title";
+import { prepareContinuation } from "../agent/continue";
+import { spawnAgentRunner } from "../agent/detached";
+import { stopAgent, stopSession } from "../session/lifecycle";
 import { readArtifact } from "../artifacts/store";
 import { agentDisplayStatus, sessionLive, sessionWorking } from "../cli/liveness";
 import {
+  getDb,
   getAgent,
   getSession,
   getSessionPr,
@@ -22,6 +30,7 @@ import {
 import { TACK_HOME } from "../paths";
 import { tmuxListSessions } from "../session/tmux";
 import {
+  CreateSessionInputSchema, ContinueAgentInputSchema, StopAgentInputSchema, StopSessionInputSchema,
   REMOTE_PROTOCOL_VERSION,
   TACK_VERSION,
   type RemoteAgent,
@@ -98,8 +107,10 @@ function requireAgent(sessionId: string, agentId: string): AgentRow {
   return agent;
 }
 
-/** The read-only surface a remote Tack sees. Deliberately separate from the supervisor and ops servers. */
-export function createRemoteServer(): McpServer {
+/** The remote surface is separate from the supervisor and ops servers. */
+export function createRemoteServer(options: { config?: TackConfig; startSession?: typeof superviseInteractive; startAgent?: typeof spawnAgentRunner; startTitler?: typeof spawnSessionTitler } = {}): McpServer {
+  const config = options.config;
+  const writes = config?.remoteWrites === true;
   const server = new McpServer({ name: "tack-remote", version: TACK_VERSION });
   const tool = <S extends z.ZodRawShape>(
     name: RemoteTool,
@@ -117,6 +128,8 @@ export function createRemoteServer(): McpServer {
     protocolVersion: REMOTE_PROTOCOL_VERSION,
     hostName: hostname(),
     tackHome: TACK_HOME,
+    projects: config?.projects.map((p) => p.name) ?? [],
+    writesEnabled: writes,
   }));
   tool("list_sessions", "Sessions on this host.", { include_archived: z.boolean().optional() }, ({ include_archived }) => {
     const tmux = tmuxListSessions();
@@ -162,11 +175,91 @@ export function createRemoteServer(): McpServer {
       })),
     };
   });
+  const write = <S extends z.ZodRawShape>(name: string, schema: S, run: (args: z.infer<z.ZodObject<S>>) => unknown | Promise<unknown>) => {
+    const registered = server.registerTool(name, { inputSchema: schema as z.ZodRawShape }, async (args) => ({
+      content: [{ type: "text" as const, text: JSON.stringify(await run(args as z.infer<z.ZodObject<S>>)) }],
+    }));
+    if (!writes) registered.disable();
+  };
+  const requiredConfig = () => {
+    if (!config || !writes) throw new Error("Remote writes are disabled on this host");
+    return config;
+  };
+  write("create_session", CreateSessionInputSchema.shape, async ({ problem, client_request_id, projects }) => {
+    const box = requiredConfig();
+    const prior = getDb().query("SELECT id FROM sessions WHERE client_request_id = ?").get(client_request_id) as { id: string } | null;
+    if (prior) return sessionView(requireSession(prior.id), tmuxListSessions());
+    if (!box.projects.length) throw new Error("No projects configured on this host");
+    for (const project of projects ?? []) {
+      if (!box.projects.some((p) => p.name === project)) throw new Error(`Unknown project ${project} on this host`);
+    }
+    const selected = projects?.length ? { ...box, projects: box.projects.filter((p) => projects.includes(p.name)) } : box;
+    const db = getDb();
+    const create = db.transaction(() => {
+      const existing = db.query("SELECT id FROM sessions WHERE client_request_id = ?").get(client_request_id) as { id: string } | null;
+      if (existing) return { session: requireSession(existing.id), created: false };
+      const session = createSupervisorSession(problem, selected, modelForRole(selected, "supervisor"), client_request_id);
+      return { session, created: true };
+    });
+    const { session, created } = create.immediate();
+    if (created) {
+      writeSupervisorPrompt(session.id, problem);
+      (options.startTitler ?? spawnSessionTitler)(session.id);
+      const started = await (options.startSession ?? superviseInteractive)({ session, prompt: problem, resume: false, config: selected, park: true });
+      if (!started.detached) throw new Error(`Session ${session.id} was created but could not be parked; tmux is required`);
+    }
+    return sessionView(requireSession(session.id), tmuxListSessions());
+  });
+  write("continue_agent", ContinueAgentInputSchema.shape, ({ session_id, agent_id, prompt }) => {
+    const box = requiredConfig();
+    requireSession(session_id);
+    const agent = requireAgent(session_id, agent_id);
+    if (agent.status === "running" || agent.status === "pending") return agentView(agent);
+    const queued = prepareContinuation(session_id, agent_id, prompt?.trim() || "Continue.", box);
+    (options.startAgent ?? spawnAgentRunner)(session_id, agent_id);
+    return agentView(getAgent(queued.id)!);
+  });
+  write("stop_agent", StopAgentInputSchema.shape, ({ session_id, agent_id }) => {
+    requiredConfig();
+    requireSession(session_id);
+    const agent = requireAgent(session_id, agent_id);
+    if (agent.status === "running" || agent.status === "pending") stopAgent(agent_id);
+    return agentView(getAgent(agent_id)!);
+  });
+  write("stop_session", StopSessionInputSchema.shape, ({ session_id }) => {
+    requiredConfig();
+    requireSession(session_id);
+    stopSession(session_id);
+    return sessionView(requireSession(session_id), tmuxListSessions());
+  });
+  const limit = 1024 * 1024;
+  const marker = "\n[truncated]";
+  const capped = (body: string) => {
+    const bytes = Buffer.from(body);
+    if (bytes.length <= limit) return body;
+    return bytes.subarray(0, limit - Buffer.byteLength(marker) - 3).toString("utf8").replace(/\uFFFD$/, "") + marker;
+  };
+  server.registerResource("agent-artifact", new ResourceTemplate("tack://{host}/sessions/{session}/agents/{agent}/{kind}", { list: undefined }), {}, async (uri, vars) => {
+    const session = String(vars.session);
+    const agent = requireAgent(session, String(vars.agent));
+    const kind = String(vars.kind);
+    if (kind !== "diff" && kind !== "output" && kind !== "prompt") throw new Error("Unknown artifact");
+    return { contents: [{ uri: uri.href, mimeType: "text/plain", text: capped(readArtifact(agent[`${kind}_ref`])) }] };
+  });
+  server.registerResource("shared-context", new ResourceTemplate("tack://{host}/sessions/{session}/shared-context/{version}", { list: undefined }), {}, async (uri, vars) => {
+    const session = requireSession(String(vars.session));
+    const version = String(vars.version);
+    if (!/^[1-9]\d*$/.test(version)) throw new Error("Invalid shared context version");
+    const row = listSharedContext(session.id).find((c) => c.version === Number(version));
+    if (!row) throw new Error("Unknown shared context version");
+    return { contents: [{ uri: uri.href, mimeType: "text/plain", text: capped(readArtifact(row.body_ref)) }] };
+  });
   return server;
 }
 
 export async function runRemoteServer(): Promise<void> {
   // stdout carries MCP frames only.
   console.log = console.info = console.debug = (...args: unknown[]) => console.error(...args);
-  await createRemoteServer().connect(new StdioServerTransport());
+  const config = await loadConfig().catch(() => undefined);
+  await createRemoteServer({ config }).connect(new StdioServerTransport());
 }

@@ -7,6 +7,8 @@ export const STARTER_CONFIG = `// Tack config. \`roles\` pins each function to a
 // (agent, summary) only. Claude reports cost directly and
 // ignores pricing.
 export default ({
+  // Allow remote hosts to start and stop work on this box (off by default).
+  // remoteWrites: true,
   projects: [
     // { name: "my-app", path: "~/Code/my-app", description: "What this repo is." },
   ],
@@ -122,7 +124,7 @@ export default ({
   dashboard: { shellAfterEdit: true, shellInTmux: true },
   agentReuse: { enabled: true, maxIdleHours: 24 },
 
-  // Other machines running their own Tack, mirrored read-only into the dashboard
+  // Other machines running their own Tack, mirrored into the dashboard
   // over SSH. \`ssh\` is an alias from ~/.ssh/config; no keys or passwords go here.
   // \`tack host add <name>\` adds one and checks it.
   // hosts: [

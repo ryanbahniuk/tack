@@ -9,7 +9,7 @@ import {
 } from "../db";
 import { nowIso } from "../util/id";
 import { HostClient, RemoteToolError, type HostClientOptions } from "./client";
-import { RemoteAgentSchema, RemotePrSchema, RemoteSessionSchema } from "./protocol";
+import { RemoteAgentSchema, RemotePrSchema, RemoteSessionSchema, type RemoteWriteTool } from "./protocol";
 
 const SessionsSchema = z.object({ sessions: z.array(RemoteSessionSchema) });
 const AgentsSchema = z.object({ agents: z.array(RemoteAgentSchema) });
@@ -17,7 +17,7 @@ const PrsSchema = z.object({ prs: z.array(RemotePrSchema) });
 
 /**
  * Read-only cache of remote hosts in the local DB. Each host syncs on its own, so a
- * slow or dead one never delays the others. Nothing is ever written to a remote.
+ * slow or dead one never delays the others. Writes target a single owning host.
  */
 export class RemoteMirror {
   readonly clients: HostClient[];
@@ -40,6 +40,21 @@ export class RemoteMirror {
       this.inFlight.set(name, sync);
       return sync;
     }));
+  }
+
+  async write(host: string, tool: RemoteWriteTool, args: Record<string, unknown>): Promise<unknown> {
+    const client = this.clients.find((c) => c.host.name === host);
+    if (!client) throw new Error(`Unknown remote host ${host}`);
+    if (tool !== "create_session") {
+      const session = listMirrorSessions().find((s) => s.origin_host === host && s.id === args.session_id && !s.orphaned_at);
+      if (!session) throw new Error(`Session ${String(args.session_id)} is not owned by host ${host}`);
+    }
+    if (!(await client.connect())) throw new Error(`${host}: ${client.error}`);
+    const result = await client.call(tool, args);
+    const running = this.inFlight.get(host);
+    if (running) await running;
+    await this.sync(client);
+    return result;
   }
 
   private async sync(client: HostClient): Promise<void> {

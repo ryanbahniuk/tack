@@ -21,11 +21,12 @@ test("preflight reports each check over an injected ssh, ignoring login noise", 
     seen.push(args);
     return { code: 0, stdout: `Welcome to the box\n${output(healthy)}\n`, stderr: "" };
   };
-  const report = await preflightHost(host("devbox"), { ssh, client: { transport: fakeTransport({ devbox: box() }) } });
+  const report = await preflightHost(host("devbox"), { ssh, client: { transport: fakeTransport({ devbox: box([], { projects: ["app", "web"], writesEnabled: true }) }) } });
   expect(report.ok).toBe(true);
   expect(report.checks.map((c) => [c.label, c.ok])).toEqual([
-    ["ssh", true], ["tack", true], ["claude", true], ["codex", false], ["git", true], ["gh auth", true], ["TACK_HOME", true], ["remote MCP", true],
+    ["ssh", true], ["tack", true], ["claude", true], ["codex", false], ["git", true], ["gh auth", true], ["TACK_HOME", true], ["remote MCP", true], ["projects", true],
   ]);
+  expect(report.checks.find((c) => c.label === "projects")?.detail).toBe("app, web; writes enabled");
   expect(seen[0]!.slice(-3)).toEqual(["--", "devbox", "sh -s"]);
 });
 
@@ -35,10 +36,10 @@ test("preflight reports ssh failures and incompatible versions", async () => {
 
   const old = await preflightHost(host("old"), {
     ssh: async () => ({ code: 0, stdout: output(healthy), stderr: "" }),
-    client: { transport: fakeTransport({ old: box([], { protocolVersion: 2 }) }) },
+    client: { transport: fakeTransport({ old: box([], { protocolVersion: 1 }) }) },
   });
   expect(old.ok).toBe(false);
-  expect(old.checks.at(-1)).toMatchObject({ label: "remote MCP", ok: false, detail: "version-mismatch: remote protocol 2, local 1" });
+  expect(old.checks.at(-1)).toMatchObject({ label: "remote MCP", ok: false, detail: "version-mismatch: upgrade remote tack to protocol 2" });
 });
 
 test("the preflight script is valid sh and creates nothing", () => {

@@ -335,6 +335,7 @@ export type SupervisorConnector = Connection & { tools: { name: string; readOnly
 
 export const ConfigSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
+  remoteWrites: z.boolean().default(false),
   /** Remote Tack instances mirrored into this one. */
   hosts: z.array(HostSchema).default([]),
   /** Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `REPOS_DIR/<owner>/<repo>`. */
@@ -395,6 +396,7 @@ export type TackConfigInput = z.input<typeof ConfigSchema>;
 /** Fully resolved config used throughout the app (paths home-expanded, roles normalized). */
 export interface TackConfig {
   projects: Project[];
+  remoteWrites?: boolean;
   hosts?: HostConfig[];
   projectsDir?: string;
   bootRecipes: Record<string, BootRecipe>;

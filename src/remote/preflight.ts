@@ -111,6 +111,7 @@ export async function preflightHost(
     const client = new HostClient(host, deps.client);
     const connected = await client.connect();
     checks.push({ label: "remote MCP", ok: connected, detail: connected ? `protocol ${client.info!.protocolVersion}` : `${client.status}: ${client.error}` });
+    if (connected) checks.push({ label: "projects", ok: true, detail: `${client.info!.projects.join(", ") || "none configured"}; writes ${client.info!.writesEnabled ? "enabled" : "disabled"}` });
     await client.close();
   }
   // One runtime is enough to run sessions.
