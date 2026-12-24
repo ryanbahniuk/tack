@@ -2,7 +2,7 @@ import type { SessionPrRow } from "../db";
 import { parseGithubPrUrl } from "../projects/prs";
 
 /**
- * Resolves a supervisor tool's `pr` argument (`fix_pr`, `screenshot_pr`) against
+ * Resolves a supervisor tool's `pr` argument (`fix_pr`, `screenshot_pr`, `read_pr`) against
  * the session's PRs: an exact URL, or a number (`18`, `"18"`, `"#18"`, or a PR URL's trailing number when the URL itself
  * isn't recorded). Errors name the session's PRs so the supervisor can retry, and a
  * number shared by PRs in two repos is refused as ambiguous rather than guessed.
