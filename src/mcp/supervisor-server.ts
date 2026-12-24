@@ -1309,7 +1309,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Search past sessions",
       description:
-        "Search summaries of PAST sessions (archived included; never this one) that opened at least one PR, " +
+        "Search summaries of PAST sessions (archived included; never this one), " +
         "most recent first, to find similar prior work and its PRs. Every whitespace-separated query term must " +
         "match (case-insensitive) the session title or summary; `project` keeps sessions with a PR in it. " +
         "Returns ids, titles, projects, Jira keys, PRs and a snippet — follow up with read_past_session. " +
