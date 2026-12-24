@@ -84,6 +84,24 @@ export function wrapText(text: string, columns: number): string[] {
   });
 }
 
+export function truncateText(text: string, columns: number): string {
+  if (Bun.stringWidth(text) <= columns) return text;
+  if (columns < 1) return "";
+  let kept = "";
+  for (const char of text) {
+    if (Bun.stringWidth(kept + char) > columns - 1) break;
+    kept += char;
+  }
+  return `${kept}…`;
+}
+
+export function wrapTextCapped(text: string, columns: number, maxLines: number): string[] {
+  const lines = wrapText(text, columns);
+  const max = Math.max(1, maxLines);
+  if (lines.length <= max) return lines;
+  return [...lines.slice(0, max - 1), truncateText(`${lines[max - 1]}…`, Math.max(1, columns))];
+}
+
 const BODY_INDENT = "  ";
 
 function bodyText(detail: AwaitingDetail | null): string {
