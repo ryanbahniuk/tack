@@ -793,17 +793,23 @@ export function listSharedContext(sessionId: string): SharedContextRow[] {
 // ---------------------------------------------------------------------------
 
 export function createAmendment(input: {
+  /** Pass when the proposal file, named for the id, is written before the row. */
+  id?: string;
   sessionId: string;
   proposedBy: string;
   proposalRef: string;
 }): AmendmentRow {
   const db = getDb();
-  const id = shortId("amd");
+  const id = input.id ?? shortId("amd");
   db.prepare(
     `INSERT INTO amendments (id, session_id, proposed_by, proposal_ref, status, created_at)
      VALUES (?, ?, ?, ?, 'pending', ?)`,
   ).run(id, input.sessionId, input.proposedBy, input.proposalRef, nowIso());
   return getDb().prepare(`SELECT * FROM amendments WHERE id = ?`).get(id) as AmendmentRow;
+}
+
+export function getAmendment(id: string): AmendmentRow | null {
+  return (getDb().prepare(`SELECT * FROM amendments WHERE id = ?`).get(id) as AmendmentRow) ?? null;
 }
 
 export function listPendingAmendments(sessionId: string): AmendmentRow[] {
@@ -816,10 +822,10 @@ export function resolveAmendment(
   id: string,
   status: "accepted" | "rejected",
   resolutionRef: string | null,
-): void {
-  getDb()
-    .prepare(`UPDATE amendments SET status = ?, resolution_ref = ?, resolved_at = ? WHERE id = ?`)
-    .run(status, resolutionRef, nowIso(), id);
+): boolean {
+  return getDb()
+    .prepare(`UPDATE amendments SET status = ?, resolution_ref = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
+    .run(status, resolutionRef, nowIso(), id).changes > 0;
 }
 
 // ---------------------------------------------------------------------------

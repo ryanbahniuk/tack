@@ -100,7 +100,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       "- `read_shared_context` — the cross-agent contract; conform to it.",
       "- `list_agents` — your sibling agents and their status.",
       "- `propose_amendment` — flag a wrong/incomplete contract (use sparingly; the",
-      "  supervisor adjudicates). Keep working under the current contract meanwhile.",
+      "  supervisor adjudicates). It waits a few minutes and returns the decision and any",
+      "  revised contract; with no decision, keep working under the current contract.",
       ...(review ? [
         "- `report_review` — report { verdict: 'approve' | 'changes_requested' | 'comment',",
         "  summary: string, findings: [{ severity: 'blocker' | 'major' | 'minor' | 'nit',",
