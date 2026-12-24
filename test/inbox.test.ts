@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { cleanCapture, parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
-import { inboxBody, inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart } from "../src/cli/inbox";
+import { inboxBody, inboxItems, inboxHint, inboxDetail, screenshotAwaitingAttach, waitingScreenshot, nextLayout, inboxPreview, inboxItemRows, inboxWindowStart, truncateText, wrapTextCapped } from "../src/cli/inbox";
 import { createAgent, createSession, deleteSession, getSession, setSessionAwaitingInput, setSessionAwaitingInputIfFree, clearSessionAwaitingInput, clearSessionAwaitingInputFor, approveSessionPlan, setSessionAwaitingSummary } from "../src/db";
 
 test("hook details reject malformed input and preserve valid prompt shapes", () => {
@@ -171,4 +171,26 @@ test("permission fallback cleans separators and retains tool details", () => {
   expect(cleanCapture("\n────\n  \nHello\n---\n\n\nworld\n|||\n")).toBe("Hello\n\nworld");
   expect(cleanCapture("  ── | ==  ")).toBe("");
   expect(inboxBody({ kind: "permission", message: "Allow?", tool: "Bash", input: "git push" }, "────\nYes\n────", 80, 10, 0)).toEqual(["Allow?", "Bash: git push", "Yes"]);
+});
+
+test("truncateText adds an ellipsis only when text is cut", () => {
+  expect(truncateText("short", 5)).toBe("short");
+  expect(truncateText("too long", 5)).toBe("too …");
+  expect(truncateText("anything", 0)).toBe("");
+});
+
+test("truncateText counts wide characters by display width", () => {
+  expect(truncateText("界界界", 6)).toBe("界界界");
+  expect(truncateText("界界界", 5)).toBe("界界…");
+  expect(truncateText("界界界", 4)).toBe("界…");
+});
+
+test("wrapTextCapped leaves text within the cap unchanged", () => {
+  expect(wrapTextCapped("one two\nthree", 10, 2)).toEqual(["one two", "three"]);
+});
+
+test("wrapTextCapped ends the last kept line with an ellipsis that fits the width", () => {
+  expect(wrapTextCapped("one two three", 5, 2)).toEqual(["one", "two…"]);
+  expect(wrapTextCapped("abcde fghij klmno", 5, 2)).toEqual(["abcde", "fghi…"]);
+  expect(wrapTextCapped("界界 界界", 4, 1)).toEqual(["界…"]);
 });
