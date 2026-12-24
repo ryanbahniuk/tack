@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { ConfigSchema, type Model, type TackConfig } from "../src/config/schema";
 import {
   approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getSession, listAgents, listInterruptedAgents,
-  listSessionPrs, listSessions, listPrFixAgents, markAgentInterrupted, setAgentWorktree, setSessionStatus, upsertSessionPr, type AgentRow, type SessionPrRow,
+  listSessionPrs, listSessions, listPrFixAgents, markAgentInterrupted, releasePrimaryLock, setAgentWorktree, setSessionStatus, upsertSessionPr, type AgentRow, type SessionPrRow,
 } from "../src/db";
 import {
-  createManualWorkspace, discardManualWorkspace, manualProjectCandidates, manualWorkspaceDiff, manualWorkspaceRisk, resolveManualProject,
+  createManualWorkspace, discardManualWorkspace, manualProjectCandidates, manualWorkspaceDiff, manualWorkspaceRisk, openManualPrimary, resolveManualProject,
 } from "../src/session/manual";
 import { resolveShellTarget, shellBanner, shellEnv, shellExitNotice, shellPickerOptions } from "../src/session/shell";
 import { resolveEditTarget, worktreeEditSummary } from "../src/session/edit";
@@ -135,6 +135,19 @@ describe("PR-linked manual workspaces", () => {
     upsertSessionPr({ sessionId: f.session.id, projectName: "app", number: 123, url: "https://example.com/pull/123", state: "open", headBranch: "feature" });
     return { ...f, pr: listSessionPrs(f.session.id)[0]! };
   }
+  test("manual primary selects a PR and refuses a second holder or discard", () => {
+    const { repo, session, config, pr } = fixture();
+    const a = openManualPrimary(config, session.id, "app", pr);
+    expect(a.session_pr_id).toBe(pr.id);
+    expect(a.worktree_path).toContain(`/primary/app`);
+    expect(git(["rev-parse", "HEAD"], a.worktree_path!)).toBe(git(["rev-parse", "origin/feature"], repo));
+    expect(() => openManualPrimary(config, session.id, "app")).toThrow(a.id);
+    expect(discardManualWorkspace(config, session.id, a.id, { force: true })).toMatchObject({ ok: false, message: expect.stringContaining("primary") });
+    releasePrimaryLock(session.id, "app", a.id);
+    const b = openManualPrimary(config, session.id, "app");
+    expect(b.worktree_path).toBe(a.worktree_path);
+    releasePrimaryLock(session.id, "app", b.id);
+  });
   test("tracks and pushes to the PR branch, and reuses the workspace", () => {
     const { repo, session, config, pr } = fixture();
     const a = createManualWorkspace(config, session.id, "app", pr);

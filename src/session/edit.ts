@@ -1,11 +1,32 @@
 import { execFileSync } from "node:child_process";
 import { listPrFixAgents, type AgentRow, type SessionPrRow } from "../db";
-import { baseRef, remoteDefaultBranch } from "../worktree/worktree";
+import { baseRef, primaryWorktreePath, remoteDefaultBranch } from "../worktree/worktree";
 import { linkedPr } from "./manual";
 
 type EditTarget =
   | { ok: true; agent: AgentRow; path: string }
   | { ok: false; reason: "not_found" | "no_worktree" | "none" | "ambiguous" | "running"; candidates?: AgentRow[]; message: string };
+
+export function editWorkspaceCandidates(agents: AgentRow[], exists: (path: string) => boolean): AgentRow[] {
+  const paths = new Map<string, AgentRow>();
+  for (const agent of agents) {
+    const path = agent.worktree_path;
+    if (!path || !exists(path)) continue;
+    if (path === primaryWorktreePath(agent.session_id, agent.project_name) || (agent.kind === "manual" && !agent.session_pr_id)) paths.set(path, agent);
+  }
+  return [...paths.values()];
+}
+
+export function resolvePrimaryEditChoice(prs: SessionPrRow[], project: string | undefined, number: string | undefined):
+  { ok: true; project: string; pr?: SessionPrRow } | { ok: false; message: string } {
+  const matches = number ? prs.filter(p => p.number === Number(number) && (p.state === "open" || p.state === "draft")) : [];
+  if (number && matches.length !== 1) return { ok: false, message: "Choose one unambiguous open session PR." };
+  const pr = matches[0];
+  if (project && pr && pr.project_name !== project) return { ok: false, message: "The PR belongs to a different project." };
+  const name = pr?.project_name ?? project;
+  if (!name) return { ok: false, message: "Choose a project or a PR with a project." };
+  return { ok: true, project: name, ...(pr ? { pr } : {}) };
+}
 
 /** Resolve before touching the terminal: the CLI must never silently pick one of
  * several trees, and a running writer needs an explicit override in either UI.
@@ -103,7 +124,7 @@ export function worktreeEditSummary(agent: AgentRow, prs: SessionPrRow[], path: 
       const [behind, ahead] = git("rev-list", "--left-right", "--count", `origin/${linked.head_branch}...HEAD`).split(/\s+/);
       lines.push(`Ahead ${ahead}, behind ${behind} vs origin/${linked.head_branch}`);
     } catch { /* remote tracking ref unavailable */ }
-    lines.push("Commit your changes, then run git push.");
+    lines.push(linked.head_branch ? `Commit your changes, then run git push origin ${shellArg(`HEAD:refs/heads/${linked.head_branch}`)}.` : "Commit your changes before pushing.");
     if (listPrFixAgents(linked.id).some(a => a.status === "pending" || a.status === "running" || (a.status === "done" && !a.post_fixed_at)))
       lines.push("Warning: a PR fix is in flight; pushing now may cause its push to be rejected.");
     return lines;

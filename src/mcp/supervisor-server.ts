@@ -64,7 +64,7 @@ import { checkModelOffered } from "../runtimes/availability";
 import { spawnAgentRunner } from "../agent/detached";
 import { spawnSessionTitler } from "../session/title";
 import { manualWorkspaceDiff } from "../session/manual";
-import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot } from "../worktree/worktree";
 import {
   enrichCiLogs,
   normalizeCiFailures,
@@ -72,6 +72,7 @@ import {
   normalizeFeedback,
   openSessionPr,
   fetchPrForLink, ghViewerLogin, agentAttribution, PR_WATCH_MARKER, postPrReview, postReviewThreadReply, postIssueComment,
+  parseGithubPrUrl,
 } from "../projects/prs";
 import {
   isWatchablePr,
@@ -459,6 +460,46 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         }),
       );
       return text(results);
+    },
+  );
+
+  server.registerTool(
+    "read_pr",
+    {
+      title: "Read pull request",
+      description:
+        "Read the code of a session PR, including one adopted with link_pr, merged or closed: its diff, 200 lines " +
+        "per page, and `path`, a read-only snapshot at the PR head for reading surrounding files. `diffFiles` lists " +
+        "every changed file; pass `path` to read one file or directory and `offset` (from `nextOffset`) to page " +
+        "through a truncated diff.",
+      inputSchema: {
+        pr: z.union([z.number().int(), z.string()]).describe("The session PR: its number (18 or \"#18\") or its URL — see check_prs"),
+        path: z.string().optional(),
+        offset: z.number().int().nonnegative().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ pr: ref, path, offset }) => {
+      const config = await reloader.get();
+      requireSession();
+      const pr = resolveSessionPr(listSessionPrs(sessionId), ref);
+      const number = pr.number ?? parseGithubPrUrl(pr.url)?.number;
+      if (number == null) throw new Error(`PR ${pr.url} has no number recorded, so it can't be fetched.`);
+      const project = config.projects.find((p) => p.name === pr.project_name);
+      if (!project) throw new Error(`PR #${number} belongs to unknown project "${pr.project_name ?? "?"}".`);
+      const snapshot = await syncPrSnapshot(project.path, sessionId, project.name, {
+        number, headBranch: pr.head_branch, baseBranch: pr.base_branch,
+      });
+      const { diff, ...rest } = snapshot;
+      return text({
+        number,
+        url: pr.url,
+        title: pr.title,
+        state: pr.state,
+        headBranch: pr.head_branch,
+        ...rest,
+        ...readDiffPage(diff, { path, offset, tool: "read_pr" }),
+      });
     },
   );
 

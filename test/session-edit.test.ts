@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgent, createSession, type AgentRow, type SessionPrRow } from "../src/db";
-import { resolveEditTarget, worktreeEditSummary } from "../src/session/edit";
+import { editWorkspaceCandidates, resolveEditTarget, resolvePrimaryEditChoice, worktreeEditSummary } from "../src/session/edit";
+import { primaryWorktreePath } from "../src/worktree/worktree";
 
 const base = createAgent({ sessionId: createSession({}).id, projectName: "test" });
 const agent = (overrides: Partial<AgentRow> = {}): AgentRow => ({
@@ -13,6 +14,24 @@ const agent = (overrides: Partial<AgentRow> = {}): AgentRow => ({
 const exists = (path: string) => path === "/tree";
 
 describe("resolveEditTarget", () => {
+  test("selects a project or the project of an open PR", () => {
+    const pr = { number: 12, state: "open", project_name: "app" } as SessionPrRow;
+    expect(resolvePrimaryEditChoice([pr], "api", undefined)).toEqual({ ok: true, project: "api" });
+    expect(resolvePrimaryEditChoice([pr], undefined, "12")).toEqual({ ok: true, project: "app", pr });
+    expect(resolvePrimaryEditChoice([pr], "api", "12")).toMatchObject({ ok: false });
+    expect(resolvePrimaryEditChoice([pr], undefined, "99")).toMatchObject({ ok: false });
+  });
+  test("lists each primary once alongside scratch workspaces", () => {
+    const path = primaryWorktreePath(base.session_id, "test");
+    const a = agent({ worktree_path: path, kind: "screenshot" });
+    const b = agent({ id: "agt_two", worktree_path: path, kind: "pr_fix" });
+    const scratch = agent({ id: "agt_three", kind: "manual" });
+    const worker = agent({ id: "agt_four", worktree_path: "/worker" });
+    const candidates = editWorkspaceCandidates([a, b, scratch, worker], () => true);
+    expect(candidates).toEqual([b, scratch]);
+    expect(resolveEditTarget(candidates, undefined, () => true)).toMatchObject({ ok: false, reason: "ambiguous" });
+    expect(resolveEditTarget(candidates, b.id, () => true)).toMatchObject({ ok: true, path });
+  });
   test("auto-picks the only existing worktree", () => {
     const a = agent();
     expect(resolveEditTarget([agent({ worktree_path: null }), a], undefined, exists, {}))
