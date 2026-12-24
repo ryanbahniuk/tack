@@ -71,6 +71,17 @@ export const AgentSandboxSchema = z.object({
 });
 export type AgentSandbox = z.infer<typeof AgentSandboxSchema>;
 
+/** A machine running its own Tack, reached over SSH. Connectivity and auth stay in ~/.ssh/config. */
+export const HostSchema = z.strictObject({
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, "host names use letters, digits, '.', '_' and '-'"),
+  ssh: z.string().regex(/^[^-\s]\S*$/, "ssh must be a host alias: no spaces, not starting with '-'"),
+  remoteTackHome: z.string().min(1).optional(),
+  remoteTackBin: z.string().min(1).optional(),
+  /** Reserved for remote drive; read-only mirroring runs under the host's own config. */
+  sandbox: AgentSandboxSchema.optional(),
+});
+export type HostConfig = z.infer<typeof HostSchema>;
+
 export const ProjectSchema = z.object({
   name: z.string().min(1),
   path: z.string().min(1),
@@ -340,6 +351,8 @@ export interface Connection {
 
 export const ConfigSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
+  /** Remote Tack instances mirrored into this one. */
+  hosts: z.array(HostSchema).default([]),
   /** Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `REPOS_DIR/<owner>/<repo>`. */
   projectsDir: z.string().min(1).optional(),
   bootRecipes: z.record(z.string(), BootRecipeSchema).default({}),
@@ -407,6 +420,7 @@ export type TackConfigInput = z.input<typeof ConfigSchema>;
 /** Fully resolved config used throughout the app (paths home-expanded, roles normalized). */
 export interface TackConfig {
   projects: Project[];
+  hosts?: HostConfig[];
   projectsDir?: string;
   bootRecipes: Record<string, BootRecipe>;
   models: Model[];

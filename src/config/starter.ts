@@ -131,6 +131,13 @@ export default ({
   dashboard: { shellAfterEdit: true, shellInTmux: true },
   agentReuse: { enabled: true, maxIdleHours: 24 },
 
+  // Other machines running their own Tack, mirrored read-only into the dashboard
+  // over SSH. \`ssh\` is an alias from ~/.ssh/config; no keys or passwords go here.
+  // \`tack host add <name>\` adds one and checks it.
+  // hosts: [
+  //   { name: "devbox", ssh: "devbox", remoteTackHome: "~/.tack", remoteTackBin: "~/.bun/bin/tack" },
+  // ],
+
   prWatch: {
     // enabled: true,          // false = never start a watcher
     // intervalSeconds: 300,   // PR poll cadence for the watcher and tack dashboard (min 60)

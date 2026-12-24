@@ -1,4 +1,6 @@
 import { TodosPanel } from "./todos";
+import { hostStatusColor, hostStatusLine, RemotePanel, useRemoteMirror } from "./remote-panel";
+import type { HostClientOptions } from "../remote/client";
 import { bootPickGroups } from "../boot/pick";
 import { boardFocusMove, boardTileHeights, orderBoardPrs, type BoardFocus } from "./board";
 import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxItems, inboxDetail, waitingScreenshot, nextLayout, pruneInboxAnswered, type InboxAnswered, type Layout } from "./inbox";
@@ -556,7 +558,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
 const serverGlyph = (state: SessionServer["state"]) => ({ running: "●", booting: "◌", failed: "✖", down: "⚠", stopped: "○" })[state];
 const serverColor = (state: SessionServer["state"]) => ({ running: "green", booting: "cyan", failed: "red", down: "red", stopped: "gray" } as const)[state];
 
-export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: TackConfig | null; onLaunch: (l: Launch) => void; initialNotice?: string }) {
+export function Dashboard({ config, onLaunch, initialNotice = "", remoteOptions }: { config: TackConfig | null; onLaunch: (l: Launch) => void; initialNotice?: string; remoteOptions?: HostClientOptions }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const [size, setSize] = useState(() => ({ columns: stdout.columns || 80, rows: stdout.rows || 24 }));
@@ -597,6 +599,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   }, [range, insightInner, effectiveLayout]);
   const [showArchived, setShowArchived] = useState(false);
   const [rows, setRows] = useState<View[]>(() => snapshot(false, config));
+  const remote = useRemoteMirror(config?.hosts, remoteOptions);
   const [frame, setFrame] = useState(0);
   const [inboxFocus, setInboxFocus] = useState(false);
   const [boardFocus, setBoardFocus] = useState<BoardFocus>("sessions");
@@ -654,7 +657,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   // float as they start needing input) and deletions never move the highlight onto
   // the wrong session under the human's cursor.
   const [cursorId, setCursorId] = useState<string | null>(null);
-  const [mode, setMode] = useState<"list" | "agents" | "amendments" | "tickets" | "todos">("list");
+  const [mode, setMode] = useState<"list" | "agents" | "amendments" | "tickets" | "todos" | "remote">("list");
   const [pickerId, setPickerId] = useState<string | null>(null);
   const [agentCursor, setAgentCursor] = useState(0);
   const [amendmentCursor, setAmendmentCursor] = useState(0);
@@ -1119,7 +1122,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   useInput((input, key) => {
     // Quit is the one gesture that works from everywhere.
     if (key.ctrl && input === "c" && !(layout === "inbox" && inboxTyping) && !(inboxSplit && prefixToInk(navKeys.prefix)?.input === "c")) return exit();
-    if (mode === "todos") return;
+    if (mode === "todos" || mode === "remote") return;
 
     if (sessionRefreshing) return;
     if (frontendPick) {
@@ -1642,6 +1645,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     }
     if (layout === "inbox" && key.tab) { if (inboxSplit) setInboxFocus(v => !v); return; }
     if (input === "l") return setMode("todos");
+    if (input === "H" && remote.hosts.length) return setMode("remote");
     if ((layout === "inbox" && (inboxFocus || !inboxSplit) || effectiveLayout === "board" && boardFocus === "inbox") && input !== "s" && input !== "q") {
       const session = inboxSelected?.session;
       if (input === "j" || key.downArrow || input === "k" || key.upArrow) {
@@ -1889,6 +1893,8 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   if (mode === "todos") return <TodosPanel config={config} width={size.columns} height={size.rows} tmuxSessions={new Set(rows.filter(v => v.live).map(v => tmuxSessionName(v.session.id)))} onBack={() => setMode("list")} onOpen={id => { onLaunch({ kind: "resume", id }); exit(); }} />;
 
+  if (mode === "remote") return <RemotePanel state={remote} width={size.columns} height={size.rows} onBack={() => setMode("list")} />;
+
   if (mode === "tickets") {
     return (
       <TicketsPanel
@@ -1912,7 +1918,11 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const needsCount = statRows.filter((v) => v.needsInput).length;
   const unreadCount = statRows.filter((v) => v.unread).length;
 
-  const footer = [confirmText ?? (effectiveLayout === "board" ? boardFooterHint(boardFocus, boardWide, navKeys, Boolean(boardPr?.pr.pr_fix_enabled)) : dashboardFooterHint(layout, inboxSplit, inboxFocus, navKeys))];
+  const keyHint = effectiveLayout === "board" ? boardFooterHint(boardFocus, boardWide, navKeys, Boolean(boardPr?.pr.pr_fix_enabled)) : dashboardFooterHint(layout, inboxSplit, inboxFocus, navKeys);
+  const footer = [
+    ...remote.hosts.map((h) => hostStatusLine(h, remote.sessions).slice(0, Math.max(1, size.columns - 1))),
+    confirmText ?? (remote.hosts.length ? `${keyHint} · H remote` : keyHint),
+  ];
   const split = effectiveLayout === "split" || inboxSplit;
   const sessionsPane = effectiveLayout === "list" || split;
   const headerParts = [
@@ -2031,7 +2041,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         </Box>
         {boardWide && <Pane focused={boardFocus === "inbox"} width={insightWidth} height={height}><Inbox screenshot={inboxSelected && inboxDetail(inboxSelected.session)?.kind !== "screenshot" ? waitingScreenshot(inboxSelected) : undefined} expanded={inboxExpandedId === inboxSelected?.session.id} items={pendingInbox.map(v => v.session)} selectedId={inboxSelected?.session.id ?? null} width={insightInner} height={height - 2} capture={inboxCapture} scroll={inboxScroll} status={inboxStatus && inboxStatus.id === inboxSelected?.session.id ? inboxStatus.text : ""} typing={inboxTyping ? inboxText : null} answeredIds={inboxAnsweredIdSet} /></Pane>}
       </Box>
-      <Box marginTop={1} flexDirection="column" flexShrink={0}>{footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirmText ? "yellow" : undefined} dimColor={!confirmText}>{line}</Text>)}</Box>
+      <Box marginTop={1} flexDirection="column" flexShrink={0}>{footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirmText ? "yellow" : hostStatusColor(line)} dimColor={!confirmText && !hostStatusColor(line)}>{line}</Text>)}</Box>
     </Box>;
   }
 
@@ -2058,7 +2068,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
         )}
       </Box>
       <Box marginTop={1} flexDirection="column" flexShrink={0}>
-        {footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirmText ? "yellow" : undefined} dimColor={!confirmText}>{line}</Text>)}
+        {footer.flatMap(line => wrapFooter(line, size.columns)).map((line, i) => <Text key={i} wrap="truncate" color={confirmText ? "yellow" : hostStatusColor(line)} dimColor={!confirmText && !hostStatusColor(line)}>{line}</Text>)}
       </Box>
     </Box>
   );

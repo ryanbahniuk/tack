@@ -1,8 +1,11 @@
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { expandHome } from "../paths";
 import { formatConfigSource } from "./format";
+import { loadConfig } from "./load";
 import {
   ConfigSchema,
+  HostSchema,
+  type HostConfig,
   type Model,
   type Pricing,
   type Project,
@@ -623,4 +626,11 @@ export async function setModelsPricingInConfig(
   if (updated.length === 0) return [];
   await writeModelsBlock(configPath, next);
   return updated;
+}
+
+/** Appends a remote host, rewriting only the `hosts:` property. */
+export async function addHostToConfig(configPath: string, host: HostConfig): Promise<void> {
+  const { hosts = [] } = await loadConfig(configPath);
+  if (hosts.some((h) => h.name === host.name)) throw new Error(`Host "${host.name}" is already configured.`);
+  await writeTopLevelProperty(configPath, "hosts", (indent) => toTsLiteral([...hosts, HostSchema.parse(host)], indent));
 }

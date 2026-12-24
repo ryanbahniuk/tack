@@ -322,7 +322,7 @@ describe("migration from session READMEs", () => {
         .toEqual({ name: "primary_worktree_locks" });
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 41 ORDER BY version").all()).toEqual([
         { version: 41, name: "primary_worktree_locks" }, { version: 42, name: "session_pr_review_only" },
-        { version: 43, name: "session_pr_author" },
+        { version: 43, name: "session_pr_author" }, { version: 44, name: "remote_mirror" },
       ]);
     } finally { db.close(); }
   });
@@ -338,6 +338,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT review_only, author_login FROM session_prs").all()).toEqual([]);
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 42 ORDER BY version").all()).toEqual([
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
+        { version: 44, name: "remote_mirror" },
       ]);
     } finally { db.close(); }
   });
@@ -359,6 +360,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
         { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
+        { version: 44, name: "remote_mirror" },
       ]);
       migrate(db);
       expect(db.query("SELECT COUNT(*) AS count FROM session_projections").get()).toEqual({ count: 1 });
@@ -382,6 +384,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
         { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
+        { version: 44, name: "remote_mirror" },
       ]);
     } finally { db.close(); }
   });

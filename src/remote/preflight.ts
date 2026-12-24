@@ -1,0 +1,119 @@
+import { spawn } from "node:child_process";
+import type { HostConfig } from "../config/schema";
+import { HostClient, remoteShellWord, SSH_OPTIONS, type HostClientOptions } from "./client";
+
+export interface SshResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+export type SshRunner = (args: string[], stdin: string) => Promise<SshResult>;
+
+const PREFLIGHT_TIMEOUT_MS = 60_000;
+
+export const runSsh: SshRunner = (args, stdin) =>
+  new Promise((resolve) => {
+    const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "pipe"], timeout: PREFLIGHT_TIMEOUT_MS });
+    let stdout = "";
+    let stderr = "";
+    let done = false;
+    const finish = (code: number | null) => {
+      if (done) return;
+      done = true;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ code, stdout, stderr });
+    };
+    child.stdout.on("data", (c) => { stdout += c; });
+    child.stderr.on("data", (c) => { stderr += c; });
+    child.on("error", (error) => { stderr += error.message; finish(null); });
+    child.on("close", finish);
+    // A ControlPersist master can hold the pipes open long after ssh itself exits.
+    child.on("exit", (code) => setTimeout(() => finish(code), 500));
+    child.stdin.on("error", () => {});
+    child.stdin.end(stdin);
+  });
+
+const MARK = "tack-preflight:";
+
+/** POSIX sh, fed over stdin. Reads only: it creates and installs nothing. */
+export function preflightScript(host: HostConfig): string {
+  const bin = remoteShellWord(host.remoteTackBin ?? "tack");
+  const home = host.remoteTackHome ? remoteShellWord(host.remoteTackHome) : `"\${TACK_HOME:-$HOME/.tack}"`;
+  return `
+bin=${bin}
+home=${home}
+say() { printf '${MARK}%s=%s\\n' "$1" "$2"; }
+present() { command -v "$1" >/dev/null 2>&1; }
+if present "$bin"; then say tack "$("$bin" --version 2>/dev/null </dev/null | head -n 1)"; say tack_found yes; fi
+for tool in claude codex; do
+  if present "$tool"; then say "$tool" yes; fi
+  for managed in "$home/runtimes/$tool"/*/node_modules/.bin/"$tool"; do
+    if [ -x "$managed" ]; then say "$tool" yes; fi
+  done
+done
+if present git; then say git "$(git --version 2>/dev/null </dev/null)"; fi
+if present gh; then
+  say gh yes
+  if gh auth status >/dev/null 2>&1 </dev/null; then say gh_auth yes; fi
+fi
+say home "$home"
+if [ -e "$home" ]; then
+  if [ -d "$home" ] && [ -w "$home" ]; then say home_state writable; else say home_state readonly; fi
+else
+  parent=$(dirname "$home")
+  while [ ! -e "$parent" ]; do parent=$(dirname "$parent"); done
+  if [ -d "$parent" ] && [ -w "$parent" ]; then say home_state creatable; else say home_state readonly; fi
+fi
+say done yes
+`;
+}
+
+export interface PreflightCheck {
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface PreflightReport {
+  ok: boolean;
+  checks: PreflightCheck[];
+}
+
+export async function preflightHost(
+  host: HostConfig,
+  deps: { ssh?: SshRunner; client?: HostClientOptions } = {},
+): Promise<PreflightReport> {
+  const result = await (deps.ssh ?? runSsh)([...SSH_OPTIONS, "--", host.ssh, "sh -s"], preflightScript(host));
+  const values = new Map<string, string>();
+  for (const raw of result.stdout.split("\n")) {
+    if (!raw.startsWith(MARK)) continue;
+    const pair = raw.slice(MARK.length).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+    const at = pair.indexOf("=");
+    values.set(pair.slice(0, at), pair.slice(at + 1).trim());
+  }
+  if (values.get("done") !== "yes") {
+    const detail = result.stderr.trim().split("\n").pop() || `ssh exited ${result.code ?? "abnormally"}`;
+    return { ok: false, checks: [{ label: "ssh", ok: false, detail }] };
+  }
+  const has = (key: string) => values.get(key) === "yes";
+  const homeState = values.get("home_state") ?? "readonly";
+  const checks: PreflightCheck[] = [
+    { label: "ssh", ok: true, detail: host.ssh },
+    { label: "tack", ok: has("tack_found"), detail: has("tack_found") ? values.get("tack") || "version unknown" : `${host.remoteTackBin ?? "tack"} not found on the non-interactive PATH` },
+    { label: "claude", ok: has("claude"), detail: has("claude") ? "present" : "not found" },
+    { label: "codex", ok: has("codex"), detail: has("codex") ? "present" : "not found" },
+    { label: "git", ok: values.has("git"), detail: values.get("git") || "not found" },
+    { label: "gh auth", ok: has("gh_auth"), detail: has("gh_auth") ? "logged in" : has("gh") ? "not logged in" : "gh not found" },
+    { label: "TACK_HOME", ok: homeState !== "readonly", detail: `${values.get("home")} (${homeState === "creatable" ? "does not exist yet, can be created" : homeState === "writable" ? "writable" : "not writable"})` },
+  ];
+  if (has("tack_found")) {
+    const client = new HostClient(host, deps.client);
+    const connected = await client.connect();
+    checks.push({ label: "remote MCP", ok: connected, detail: connected ? `protocol ${client.info!.protocolVersion}` : `${client.status}: ${client.error}` });
+    await client.close();
+  }
+  // One runtime is enough to run sessions.
+  const ok = checks.every((c) => c.ok || c.label === "claude" || c.label === "codex") && (has("claude") || has("codex"));
+  return { ok, checks };
+}

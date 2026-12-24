@@ -39,6 +39,7 @@ import {
   removeProjectFromConfig,
   setModelsPricingInConfig,
   setRoleInConfig,
+  addHostToConfig,
   updateProjectInConfig,
 } from "../src/config/edit";
 import {
@@ -114,13 +115,16 @@ import { connectionsOf, defaultConnection, PUBLISHER_KINDS } from "../src/publis
 import { generateInboxSummary, spawnInboxSummarizer } from "../src/session/inbox-summary";
 import { generateSessionTitle, spawnSessionTitler, titleFromFirstPrompt } from "../src/session/title";
 import { RolesSchema } from "../src/config/schema";
-import type { Model, Project, Roles } from "../src/config/schema";
+import type { HostConfig, Model, Project, Roles } from "../src/config/schema";
 import { runDashboard } from "../src/cli/dashboard";
 import { formatPruneReport, pruneProjects } from "../src/worktree/prune";
 import { startSpinner } from "../src/cli/spinner";
 import { renderStreamEvent, type Pending } from "../src/cli/render";
 import { captureViaEditor, openInEditor, openWorktreeInEditor } from "../src/util/editor";
 import { runCoordinationServer } from "../src/mcp/coordination-server";
+import { runRemoteServer } from "../src/remote/mcp-server";
+import { preflightHost } from "../src/remote/preflight";
+import { TACK_VERSION } from "../src/remote/protocol";
 import { runSupervisorServer } from "../src/mcp/supervisor-server";
 import { closeJiraClient } from "../src/projects/jira";
 import { runJiraWatcher, jiraWatchPass } from "../src/jirawatch/watch";
@@ -2309,11 +2313,63 @@ const todoPromote = defineCommand({ meta: { name: "promote", description: "Start
 } });
 const todo = defineCommand({ meta: { name: "todo", alias: "todos", description: "Manage the global to-do list" }, subCommands: { list: todoList, add: todoAdd, move: todoMove, done: todoDone, promote: todoPromote }, default: "list" });
 
+async function reportHostCheck(host: HostConfig): Promise<void> {
+  console.log(pc.bold(`Checking ${host.name} (ssh ${host.ssh})`));
+  const report = await preflightHost(host);
+  for (const check of report.checks)
+    console.log(`  ${check.ok ? pc.green("✔") : pc.red("✘")} ${check.label.padEnd(10)} ${check.detail}`);
+  if (!report.ok) process.exitCode = 1;
+}
+
+const hostAdd = defineCommand({
+  meta: { name: "add", description: "Add a remote Tack host to the config and check it (installs nothing)" },
+  args: {
+    name: { type: "positional", required: true, description: "Unique host name" },
+    ssh: { type: "string", description: "SSH alias from ~/.ssh/config (default: the name)" },
+    "remote-tack-home": { type: "string", description: "TACK_HOME on the remote host" },
+    "remote-tack-bin": { type: "string", description: "Path to tack on the remote host" },
+  },
+  async run({ args }) {
+    await requireConfig();
+    const host: HostConfig = {
+      name: args.name,
+      ssh: args.ssh || args.name,
+      ...(args["remote-tack-home"] ? { remoteTackHome: args["remote-tack-home"] } : {}),
+      ...(args["remote-tack-bin"] ? { remoteTackBin: args["remote-tack-bin"] } : {}),
+    };
+    try {
+      await addHostToConfig(CONFIG_PATH, host);
+    } catch (error) {
+      console.error(pc.red((error as Error).message));
+      process.exit(1);
+    }
+    console.log(`Added host ${pc.cyan(host.name)} to ${pc.cyan(CONFIG_PATH)}`);
+    await reportHostCheck(host);
+  },
+});
+
+const hostCheck = defineCommand({
+  meta: { name: "check", description: "Check a configured host over SSH (installs nothing)" },
+  args: { name: { type: "positional", required: true, description: "Host name" } },
+  async run({ args }) {
+    const hosts = (await requireConfig()).hosts ?? [];
+    const host = hosts.find((h) => h.name === args.name);
+    if (!host) {
+      console.error(pc.red(`Unknown host "${args.name}". Known: ${hosts.map((h) => h.name).join(", ") || "(none)"}`));
+      process.exit(1);
+    }
+    await reportHostCheck(host);
+  },
+});
+
+const host = defineCommand({ meta: { name: "host", description: "Manage remote Tack hosts" }, subCommands: { add: hostAdd, check: hostCheck } });
+
 const main = defineCommand({
-  meta: { name: "tack", description: "Runtime-neutral supervisor over Claude Code and Codex" },
+  meta: { version: TACK_VERSION, name: "tack", description: "Runtime-neutral supervisor over Claude Code and Codex" },
   subCommands: {
     init,
     todo,
+    host,
     ops,
     runtimes,
     projects,
@@ -2339,6 +2395,8 @@ const hidden = process.argv[2];
 if (hidden === "__mcp") {
   const [, , , sessionId, agentId] = process.argv;
   await runCoordinationServer(sessionId!, agentId!);
+} else if (hidden === "__remote-mcp") {
+  await runRemoteServer();
 } else if (hidden === "__pre-gateway-env") {
   process.stdout.write(preGatewayEnv());
 } else if (hidden === "__ops-mcp") {

@@ -66,7 +66,6 @@ import { spawnSessionTitler } from "../session/title";
 import { manualWorkspaceDiff } from "../session/manual";
 import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot, syncProjectsPrSnapshot } from "../worktree/worktree";
 import {
-  ghViewerLogin,
   enrichCiLogs,
   normalizeCiFailures,
   fetchReviewThreads,

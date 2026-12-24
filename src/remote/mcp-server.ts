@@ -1,0 +1,172 @@
+import { hostname } from "node:os";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { readArtifact } from "../artifacts/store";
+import { agentDisplayStatus, sessionLive, sessionWorking } from "../cli/liveness";
+import {
+  getAgent,
+  getSession,
+  getSessionPr,
+  latestSharedContext,
+  listAgents,
+  listPrFeedback,
+  listSessionPrs,
+  listSessions,
+  listSharedContext,
+  sessionTotalCost,
+  type AgentRow,
+  type SessionPrRow,
+  type SessionRow,
+} from "../db";
+import { TACK_HOME } from "../paths";
+import { tmuxListSessions } from "../session/tmux";
+import {
+  REMOTE_PROTOCOL_VERSION,
+  TACK_VERSION,
+  type RemoteAgent,
+  type RemotePr,
+  type RemoteSession,
+  type RemoteTool,
+} from "./protocol";
+
+// Explicit field picks: pids, worktree paths, resume refs and *_ref paths never leave the host.
+function sessionView(s: SessionRow, tmux: ReadonlySet<string>): RemoteSession {
+  return {
+    id: s.id,
+    title: s.title,
+    status: s.status,
+    runtime: s.runtime,
+    supervisor_model: s.supervisor_model,
+    cost: sessionTotalCost(s.id).total,
+    live: sessionLive(s, tmux),
+    working: sessionWorking(s, tmux),
+    awaiting_reason: s.awaiting_input_at ? (s.awaiting_reason ?? "input") : null,
+    created_at: s.created_at,
+    updated_at: s.updated_at,
+    archived_at: s.archived_at,
+  };
+}
+
+function agentView(a: AgentRow): RemoteAgent {
+  return {
+    id: a.id,
+    project_name: a.project_name,
+    kind: a.kind,
+    status: a.status,
+    display_status: agentDisplayStatus(a).label,
+    model: a.model,
+    runtime: a.runtime,
+    branch: a.branch,
+    cost: a.cost,
+    activity: a.activity,
+    activity_at: a.activity_at,
+    error: a.error,
+    attempt: a.attempt,
+    created_at: a.created_at,
+    updated_at: a.updated_at,
+    finished_at: a.finished_at,
+  };
+}
+
+function prView(p: SessionPrRow): RemotePr {
+  return {
+    id: p.id,
+    project_name: p.project_name,
+    number: p.number,
+    url: p.url,
+    title: p.title,
+    state: p.state,
+    head_branch: p.head_branch,
+    ci_status: p.ci_status,
+    review_status: p.review_status,
+    mergeable: p.mergeable,
+    created_at: p.created_at,
+    updated_at: p.updated_at,
+  };
+}
+
+function requireSession(id: string): SessionRow {
+  const session = getSession(id);
+  if (!session) throw new Error(`Unknown session ${id}`);
+  return session;
+}
+
+function requireAgent(sessionId: string, agentId: string): AgentRow {
+  const agent = getAgent(agentId);
+  if (!agent || agent.session_id !== sessionId) throw new Error(`Unknown agent ${agentId} in session ${sessionId}`);
+  return agent;
+}
+
+/** The read-only surface a remote Tack sees. Deliberately separate from the supervisor and ops servers. */
+export function createRemoteServer(): McpServer {
+  const server = new McpServer({ name: "tack-remote", version: TACK_VERSION });
+  const tool = <S extends z.ZodRawShape>(
+    name: RemoteTool,
+    description: string,
+    inputSchema: S,
+    run: (args: z.infer<z.ZodObject<S>>) => unknown,
+  ) =>
+    server.registerTool(name, { description, inputSchema: inputSchema as z.ZodRawShape, annotations: { readOnlyHint: true } },
+      async (args) => ({ content: [{ type: "text" as const, text: JSON.stringify(run(args as z.infer<z.ZodObject<S>>)) }] }));
+  const session_id = z.string();
+  const agent_id = z.string();
+
+  tool("get_server_info", "Tack version, protocol version, host name and TACK_HOME.", {}, () => ({
+    tackVersion: TACK_VERSION,
+    protocolVersion: REMOTE_PROTOCOL_VERSION,
+    hostName: hostname(),
+    tackHome: TACK_HOME,
+  }));
+  tool("list_sessions", "Sessions on this host.", { include_archived: z.boolean().optional() }, ({ include_archived }) => {
+    const tmux = tmuxListSessions();
+    return { sessions: listSessions(include_archived ?? false).map((s) => sessionView(s, tmux)) };
+  });
+  tool("get_session", "One session.", { session_id }, (a) => sessionView(requireSession(a.session_id), tmuxListSessions()));
+  tool("list_agents", "Agents of a session.", { session_id }, (a) => ({
+    agents: listAgents(requireSession(a.session_id).id).map(agentView),
+  }));
+  tool("get_agent", "One agent.", { session_id, agent_id }, (a) => agentView(requireAgent(a.session_id, a.agent_id)));
+  tool("read_agent_status", "An agent's current status and activity.", { session_id, agent_id }, (a) => {
+    const { id, status, display_status, activity, activity_at, error, attempt, finished_at } =
+      agentView(requireAgent(a.session_id, a.agent_id));
+    return { id, status, display_status, activity, activity_at, error, attempt, finished_at };
+  });
+  tool("read_shared_context", "A session's shared contract (latest unless a version is given).",
+    { session_id, version: z.number().int().optional() }, (a) => {
+      const id = requireSession(a.session_id).id;
+      const row = a.version === undefined ? latestSharedContext(id) : listSharedContext(id).find((c) => c.version === a.version);
+      return row
+        ? { version: row.version, authored_by: row.authored_by, body: readArtifact(row.body_ref) }
+        : { version: null, authored_by: null, body: "" };
+    });
+  tool("list_prs", "PRs tracked by a session.", { session_id }, (a) => ({
+    prs: listSessionPrs(requireSession(a.session_id).id).map(prView),
+  }));
+  tool("read_pr_feedback", "Review feedback ingested for one PR.", { session_id, pr_id: z.string() }, (a) => {
+    const pr = getSessionPr(a.pr_id);
+    if (!pr || pr.session_id !== a.session_id) throw new Error(`Unknown PR ${a.pr_id} in session ${a.session_id}`);
+    return {
+      feedback: listPrFeedback(pr.id).map((f) => ({
+        source_id: f.source_id,
+        kind: f.source_kind,
+        author: f.author,
+        url: f.url,
+        path: f.path,
+        line: f.line,
+        decision: f.decision,
+        created_at: f.created_at,
+        handled_at: f.handled_at,
+        body: readArtifact(f.body_ref),
+        reply: readArtifact(f.reply_ref),
+      })),
+    };
+  });
+  return server;
+}
+
+export async function runRemoteServer(): Promise<void> {
+  // stdout carries MCP frames only.
+  console.log = console.info = console.debug = (...args: unknown[]) => console.error(...args);
+  await createRemoteServer().connect(new StdioServerTransport());
+}
