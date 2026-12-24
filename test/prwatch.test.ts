@@ -594,6 +594,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       spyOn(configModule, "loadConfig").mockResolvedValue(cfg),
       spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }),
       spyOn(detached, "spawnAgentRunner").mockReturnValue(123),
+      spyOn(prs, "ghViewerLogin").mockResolvedValue("bob"),
       spyOn(prs, "fetchPrStatus").mockResolvedValue(status({ comments: [{ id: "IC_context", author: { login: "reviewer" }, body: "Please consider this." }, { id: "IC_answer", author: { login: "author" }, body: "The author already answered." }] })),
       spyOn(prs, "fetchReviewThreads").mockResolvedValue([]),
       spyOn(watch, "spawnPrWatcher").mockReturnValue(null),
@@ -604,11 +605,13 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     try {
       await runSupervisorServer(pr.session_id);
       const call = register.mock.calls.find(([name]) => name === "fix_pr")!;
-      const fix = call[2] as unknown as (args: { pr: number; prompt?: string; fresh?: boolean }) => Promise<{
+      const fix = call[2] as unknown as (args: { pr: number; prompt?: string; fresh?: boolean; allowOtherAuthor?: boolean }) => Promise<{
         content: Array<{ text: string }>;
       }>;
       expect(prFixCapReached(prId, cfg)).toEqual({ reached: true, runs: 1 });
-      const result = await fix({ pr: 7, prompt: "Please rename the widget", fresh: true });
+      getDb().query("UPDATE session_prs SET linked_at = ?, author_login = ?, pr_fix_enabled = 0 WHERE id = ?").run("now", "alice", prId);
+      await expect(fix({ pr: 7 })).rejects.toThrow("authored by @alice");
+      const result = await fix({ pr: 7, prompt: "Please rename the widget", fresh: true, allowOtherAuthor: true });
       expect(JSON.parse(result.content[0]!.text)).toMatchObject({
         agentId: failed.id, requeued: true, lineage: "fresh", continued: null, fallbackReason: "fresh requested",
       });
@@ -619,6 +622,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       expect(listPrFixAgents(prId)).toHaveLength(1);
       expect(listPrFixRuns(failed.id).map((r) => r.origin)).toEqual(["auto", "supervisor"]);
       expect(prFixCapReached(prId, cfg)).toEqual({ reached: true, runs: 1 });
+      getDb().query("UPDATE session_prs SET author_login = NULL WHERE id = ?").run(prId);
       await expect(fix({ pr: 7 })).rejects.toThrow("already running or awaiting its push/replies");
     } finally {
       register.mockRestore();

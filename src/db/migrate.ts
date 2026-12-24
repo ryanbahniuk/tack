@@ -62,7 +62,7 @@ function recoverProjectionMigration(db: Database): void {
   if (!table) {
     db.exec(projectionSchema);
     copySessionReadmes(db);
-    db.prepare("UPDATE _migrations SET name = 'session_projections' WHERE version = 40 AND name = 'primary_worktree_locks'").run();
+    db.prepare("UPDATE _migrations SET name = 'session_projections' WHERE version = 40 AND name IN ('primary_worktree_locks', 'session_pr_author')").run();
   }
 }
 
@@ -578,6 +578,12 @@ const migrations: Migration[] = [
   { version: 42, name: "session_pr_review_only", sql: primaryLockSchema, run: (db) => {
     db.prepare("UPDATE _migrations SET name = 'primary_worktree_locks' WHERE version = 41 AND name = 'session_pr_review_only'").run();
   }, addColumns: [{ table: "session_prs", column: "review_only", type: "INTEGER NOT NULL DEFAULT 0" }] },
+  { version: 43, name: "session_pr_author", sql: ``, addColumns: [
+    { table: "session_prs", column: "author_login", type: "TEXT" },
+    { table: "session_prs", column: "review_only", type: "INTEGER NOT NULL DEFAULT 0" },
+  ], run: (db) => {
+    db.prepare("UPDATE _migrations SET name = 'session_pr_review_only' WHERE version = 42 AND name = 'session_pr_author'").run();
+  } },
 ];
 
 /** Applies any pending migrations in a single transaction. */

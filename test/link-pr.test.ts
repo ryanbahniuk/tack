@@ -87,13 +87,14 @@ describe("linkSessionPr / unlinkSessionPr", () => {
       reviews: [{ id: "R_1", author: { login: "rev" }, body: "changes requested", url: `${url}#r1` }],
     } as PrStatus;
     view = {
-      number: 42, url, title: "Human PR", state: "OPEN", isDraft: true, headRefName: "feature/x",
+      author: { login: "alice" }, number: 42, url, title: "Human PR", state: "OPEN", isDraft: true, headRefName: "feature/x",
       baseRefName: "main", headRefOid: "sha1", mergeable: "MERGEABLE", mergedAt: null, isCrossRepository: false,
     };
     threads = [thread, resolved];
     checks = [{ name: "test", state: "FAILURE", workflow: "CI", link: "https://ci/1" }];
     spies = [
       spyOn(prs, "ghRepo").mockImplementation(fakeGhRepo),
+      spyOn(prs, "ghViewerLogin").mockResolvedValue("alice"),
       spyOn(prs, "fetchPrForLink").mockImplementation(async () => view),
       spyOn(prs, "fetchPrStatus").mockImplementation(async () => status),
       spyOn(prs, "fetchReviewThreads").mockImplementation(async () => threads),
@@ -101,6 +102,21 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     ];
   });
   afterEach(() => { for (const s of spies.reverse()) s.mockRestore(); });
+
+  test("author controls auto-fix defaults and explicit choices survive relinking", async () => {
+    const session = createSession({ title: "authors" });
+    const own = await linkSessionPr({ sessionId: session.id, config, url, ghViewerLogin: async () => "ALICE" });
+    expect(own.autoFix).toBe(true);
+    expect(listSessionPrs(session.id)[0]!.author_login).toBe("alice");
+    const off = await linkSessionPr({ sessionId: session.id, config, url, autoFix: false, ghViewerLogin: async () => "alice" });
+    expect(off.autoFix).toBe(false);
+    expect((await linkSessionPr({ sessionId: session.id, config, url, ghViewerLogin: async () => "alice" })).autoFix).toBe(false);
+    expect((await linkSessionPr({ sessionId: session.id, config, url, autoFix: true, ghViewerLogin: async () => null })).autoFix).toBe(true);
+    const other = createSession({ title: "other" });
+    expect(await linkSessionPr({ sessionId: other.id, config, url, ghViewerLogin: async () => "bob" })).toMatchObject({ autoFix: false, autoFixReason: "authored by @alice, not you" });
+    const unknown = createSession({ title: "unknown" });
+    expect(await linkSessionPr({ sessionId: unknown.id, config, url, ghViewerLogin: async () => { throw new Error("offline"); } })).toMatchObject({ autoFix: false, autoFixReason: "couldn't confirm you authored it (@alice)" });
+  });
 
   test("matches references with sentence punctuation and rejects embedded identifiers", () => {
     const row = { source_id: "123", url: "https://github.com/o/r/pull/5#discussion_r99" } as ReturnType<typeof listPrFeedback>[number];

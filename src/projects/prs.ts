@@ -183,6 +183,7 @@ export function parseGithubPrUrl(url: string): GithubPrRef | null {
 
 /** What `link_pr` needs to adopt an existing PR (`gh pr view`'s JSON). */
 export interface LinkablePr {
+  author: { login: string };
   number: number;
   url: string;
   title: string;
@@ -200,7 +201,7 @@ export interface LinkablePr {
 export async function fetchPrForLink(repoPath: string, number: number): Promise<LinkablePr> {
   const out = await runOk(
     ["gh", "pr", "view", String(number), "--json",
-      "number,url,title,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergedAt,isCrossRepository"],
+      "number,url,title,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergedAt,isCrossRepository,author"],
     repoPath,
     "gh pr view",
   );
