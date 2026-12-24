@@ -72,6 +72,7 @@ import {
   fetchReviewThreads,
   normalizeFeedback,
   openSessionPr,
+  fetchPrForLink, ghViewerLogin, agentAttribution, PR_WATCH_MARKER, postPrReview, postReviewThreadReply, postIssueComment,
   parseGithubPrUrl,
 } from "../projects/prs";
 import {
@@ -156,6 +157,7 @@ export const SUPERVISOR_TOOL_TIMEOUT_SEC = WAIT_DEFAULT_TIMEOUT_SEC + 60;
  * after the plan is approved. The attended launcher hands these to the runtime as
  * `approvalTools`.
  */
+export const SUPERVISOR_ALWAYS_APPROVAL_TOOLS = [`mcp__${SUPERVISOR_MCP_NAME}__post_pr_comments`];
 export const SUPERVISOR_APPROVAL_TOOLS = [`mcp__${SUPERVISOR_MCP_NAME}__open_pr`];
 
 /**
@@ -920,9 +922,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "Supervisor fix_pr runs are not subject to the watcher's daily cap and do not count toward it. " +
         "Existing comments are included automatically; review threads, reviews and conversation comments from any author are included, " +
         "whether or not they are on prWatch.allowAuthors (which only limits which comments the PR watcher acts on automatically). Name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. " +
-        "This is also how to reply to PR comments: to post replies the human asks for, call fix_pr, name each comment by sourceId or URL and " +
-        "put the reply text in prompt. Tack posts the replies, including on comments an earlier run already handled. " +
-        "Never give the human replies to paste or say you can't comment on GitHub. Returns immediately with the agent id.",
+        "For comments explicitly requested by the human, use post_pr_comments. Returns immediately with the agent id.",
       inputSchema: {
         allowOtherAuthor: z.boolean().optional().describe("Set only when the human explicitly asked to push changes to this person’s PR"),
         skipExisting: z.boolean().optional().describe("Leave comments from before the link out of this run; use for a change unrelated to them"),
@@ -949,6 +949,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         );
       const pr = resolveSessionPr(listSessionPrs(sessionId), ref);
       const tag = `PR #${pr.number ?? "?"}`;
+      if (pr.review_only) throw new Error(`${tag} is review-only; use post_pr_comments for explicitly requested comments.`);
       if (pr.linked_at && !pr.pr_fix_enabled && pr.author_login && !allowOtherAuthor) {
         const project = config.projects.find(p => p.name === pr.project_name);
         const viewer = project ? await ghViewerLogin(project.path).catch(() => null) : null;
@@ -1309,12 +1310,64 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
   // is written to GitHub — so like the Jira tools these are neither plan-gated nor in
   // SUPERVISOR_APPROVAL_TOOLS. Changes to a linked PR then go through `fix_pr`.
   server.registerTool(
+    "post_pr_comments",
+    {
+      title: "Post PR comments",
+      description: "Post the exact comments explicitly requested by the human; never call automatically. Each call requires human approval.",
+      inputSchema: {
+        pr: z.union([z.number().int(), z.string()]),
+        body: z.string().min(1).optional(),
+        inline: z.array(z.object({ path: z.string().min(1), line: z.number().int().positive(), side: z.enum(["LEFT", "RIGHT"]).default("RIGHT"), body: z.string().min(1) })).optional(),
+        replies: z.array(z.object({ sourceId: z.string().optional(), url: z.string().optional(), body: z.string().min(1) }).refine((v) => !!v.sourceId !== !!v.url, "Provide exactly one sourceId or URL" )).optional(),
+      },
+    },
+    async ({ pr: ref, body, inline, replies }) => {
+      const session = requireSession();
+      if (!session.plan_approved_at) throw new Error("Plan not approved yet. Present the plan for approval first.");
+      if (session.runtime === "codex") throw new Error("post_pr_comments is available only on Claude supervisors, which can enforce per-call approval.");
+      if (!body && !inline?.length && !replies?.length) throw new Error("Provide at least one comment.");
+      const pr = resolveSessionPr(listSessionPrs(sessionId), ref);
+      const config = await reloader.get();
+      const project = config.projects.find((p) => p.name === pr.project_name);
+      if (!project || pr.number === null) throw new Error("PR project or number is unavailable.");
+      const live = await fetchPrForLink(project.path, pr.number);
+      if (live.mergedAt || live.state.toLowerCase() !== "open") throw new Error(`PR is ${live.mergedAt ? "merged" : live.state}; comments require an open PR.`);
+      const login = await ghViewerLogin(project.path).catch(() => null);
+      const decorate = (value: string) => `${value}\n\n${agentAttribution(login)}\n${PR_WATCH_MARKER}`;
+      const results: Array<{ item: string; url?: string | null; error?: string }> = [];
+      const post = async (item: string, fn: () => Promise<string | null>) => {
+        try { results.push({ item, url: await fn() }); } catch (err) { results.push({ item, error: (err as Error).message }); }
+      };
+      if (body) await post("body", () => postIssueComment(project.path, pr.number!, decorate(body)));
+      if (inline?.length) await post("inline", () => postPrReview(project.path, pr.number!, inline.map((c) => ({ ...c, body: decorate(c.body) }))));
+      const feedback = listPrFeedback(pr.id);
+      for (const [index, reply] of (replies ?? []).entries()) {
+        await post(`reply:${index}`, async () => {
+          const row = feedback.find((f) => reply.sourceId ? f.source_id === reply.sourceId : f.url === reply.url);
+          if (!row) {
+            const base = pr.url.replace(/\/+$/, "");
+            const fragment = reply.url?.startsWith(`${base}#`) ? reply.url.slice(base.length + 1) : "";
+            const threadId = /^discussion_r(\d+)$/.exec(fragment)?.[1] ?? (reply.sourceId && /^\d+$/.test(reply.sourceId) ? reply.sourceId : undefined);
+            if (threadId) return postReviewThreadReply(project.path, pr.number!, threadId, decorate(reply.body));
+            if (/^issuecomment-\d+$/.test(fragment)) return postIssueComment(project.path, pr.number!, decorate(reply.body));
+            throw new Error("Comment was not found in this PR's feedback or a supported comment URL.");
+          }
+          if (row.source_kind === "review_thread") return postReviewThreadReply(project.path, pr.number!, row.source_id, decorate(reply.body));
+          if (row.source_kind === "issue_comment") return postIssueComment(project.path, pr.number!, decorate(reply.body));
+          throw new Error("Only review threads and conversation comments can be replied to.");
+        });
+      }
+      return text({ results });
+    },
+  );
+
+  server.registerTool(
     "link_pr",
     {
       title: "Link pull request",
       description:
         "Adopt an existing GitHub PR (e.g. a PR URL in the problem) in one of your projects into this session, so " +
-        "Auto-fix defaults to off for PRs you did not author; autoFix overrides that. check_prs, the PR watcher and fix_pr cover it. Read-only on GitHub. Refuses merged/closed and fork PRs. " +
+        "check_prs, the PR watcher and fix_pr cover it. Auto-fix defaults to off for PRs you did not author; autoFix overrides that. Read-only on GitHub. Refuses merged/closed PRs; review: true accepts forks and disables watcher actions and fix_pr. Use post_pr_comments only on explicit human request. " +
         "Feedback and failing CI that predate the link, from any author, are recorded as already handled; the watcher acts only on newer feedback " +
         "from prWatch.allowAuthors. Existing comments from any author are included automatically by fix_pr; name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. The watcher never auto-promotes a linked draft. Idempotent. To change the PR afterwards " +
         "use fix_pr (never spawn_agent + open_pr, which creates a second PR).",
@@ -1322,12 +1375,13 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         autoFix: z.boolean().optional(),
         url: z.string().describe("The PR URL, e.g. https://github.com/<owner>/<repo>/pull/<n>"),
         project: z.string().optional().describe("Project name, to disambiguate; must match the PR's repo"),
+        review: z.boolean().optional().describe("Review-only link; accepts forks and disables automatic watcher actions"),
       },
     },
-    async ({ url, project, autoFix }) => {
+    async ({ url, project, autoFix, review }) => {
       const config = await reloader.get();
       requireSession();
-      const result = await linkSessionPr({ sessionId, config, url, project, autoFix });
+      const result = await linkSessionPr({ sessionId, config, url, project, autoFix, review });
       try {
         spawnPrWatcher(sessionId, config); // no-op when disabled or already running
       } catch {

@@ -230,6 +230,13 @@ describe("watcher promotion", () => {
       expect(logs.some(message => message.includes("auto-fix is off for this PR"))).toBe(true);
     });
   });
+  test("skips review-only PRs before polling or posting", async () => {
+    await fixture(async ({ session, pr, config, checks, promote }) => {
+      await watchPr(session, { ...pr, review_only: 1 }, config, () => {});
+      expect(checks).not.toHaveBeenCalled();
+      expect(promote).not.toHaveBeenCalled();
+    });
+  });
   test("settles disallowed pending feedback without spawning or blocking promotion", async () => {
     await fixture(async ({ session, pr, config, promote }) => {
       const db = await import("../src/db");

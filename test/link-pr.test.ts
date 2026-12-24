@@ -263,6 +263,13 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     expect(listSessionPrs(session.id)).toEqual([]);
   });
 
+  test("accepts a fork as review-only", async () => {
+    const session = createSession({ title: "review fork" });
+    view = { ...view, state: "OPEN", isCrossRepository: true };
+    await linkSessionPr({ sessionId: session.id, config, url, review: true });
+    expect(listSessionPrs(session.id)[0]!.review_only).toBe(1);
+  });
+
   test("leaves a PR this session opened alone", async () => {
     const session = createSession({ title: "own" });
     upsertSessionPr({ sessionId: session.id, url, number: 42, state: "draft", projectName: "app", headBranch: "tack/pr/x/y" });

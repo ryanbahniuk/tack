@@ -84,8 +84,9 @@ interface ProcResult {
  * must never block on `spawnSync`. Never throws for a non-zero exit — callers decide
  * — but a missing binary still surfaces as a rejected spawn, which callers catch.
  */
-async function run(cmd: string[], cwd: string): Promise<ProcResult> {
-  const proc = Bun.spawn(cmd, { cwd, env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+async function run(cmd: string[], cwd: string, input?: string): Promise<ProcResult> {
+  const proc = Bun.spawn(cmd, { cwd, env: process.env, stdin: input === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
+  if (input !== undefined) { proc.stdin!.write(input); proc.stdin!.end(); }
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -95,8 +96,8 @@ async function run(cmd: string[], cwd: string): Promise<ProcResult> {
 }
 
 /** Runs `cmd`, returning stdout, or throwing a one-line reason on failure. */
-async function runOk(cmd: string[], cwd: string, what: string): Promise<string> {
-  const r = await run(cmd, cwd);
+async function runOk(cmd: string[], cwd: string, what: string, input?: string): Promise<string> {
+  const r = await run(cmd, cwd, input);
   if (r.code !== 0) throw new Error(`${what} failed: ${lastLine(r.stderr || r.stdout)}`);
   return r.stdout;
 }
@@ -1158,4 +1159,10 @@ function htmlUrl(out: string): string | null {
   } catch {
     return null;
   }
+}
+
+export async function postPrReview(repoPath: string, number: number, comments: Array<{ path: string; line: number; side: "LEFT" | "RIGHT"; body: string }>): Promise<string | null> {
+  const { owner, name } = await ghRepo(repoPath);
+  const out = await runOk(["gh", "api", "-X", "POST", `repos/${owner}/${name}/pulls/${number}/reviews`, "--input", "-"], repoPath, "gh api (review)", JSON.stringify({ event: "COMMENT", comments }));
+  return htmlUrl(out);
 }
