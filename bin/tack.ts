@@ -64,6 +64,8 @@ import {
   setSessionAwaitingInputIfFree,
   setSupervisorTurnStartedAt,
   markSessionFirstPrompt,
+  getPrimaryLock,
+  releasePrimaryLock,
 } from "../src/db";
 import { resolveTodoRef, reconcileTodos, promoteTodo } from "../src/todo/todos";
 import { todoSessionStatus } from "../src/todo/status";
@@ -83,8 +85,9 @@ import {
 } from "../src/supervisor/supervise";
 import { describeRestart, parkRestartedSupervisor, restartAllSessions, restartSession } from "../src/session/restart";
 import { RESTART_MESSAGE, isSessionStale, refreshBlockedReason, refreshSession } from "../src/session/refresh";
-import { resolveEditTarget, worktreeEditSummary } from "../src/session/edit";
-import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, resolveManualProject } from "../src/session/manual";
+import { editWorkspaceCandidates, resolveEditTarget, resolvePrimaryEditChoice, worktreeEditSummary } from "../src/session/edit";
+import { primaryWorktreePath } from "../src/worktree/worktree";
+import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, openManualPrimary, resolveManualProject } from "../src/session/manual";
 import { resolveShellTarget, runWorkspaceShell, shellExitNotice, workspaceLabel } from "../src/session/shell";
 import { isApprovePrompt } from "../src/supervisor/approve-prompt";
 import { PERMISSION_REASON, clearPermissionPrompt, markPermissionPrompt } from "../src/supervisor/permission-prompt";
@@ -1696,7 +1699,8 @@ const sessionEdit = defineCommand({
     // value; with it set, this positional names the project instead of an agent.
     agent: { type: "positional", description: "Agent id (required when several worktrees exist); with --new, the project", required: false },
     new: { type: "boolean", description: "Create a scratch workspace (its own clean worktree) for a project and edit it" },
-    pr: { type: "string", description: "Open a PR workspace tracking this session PR number (with --new)" },
+    pr: { type: "string", description: "Check out this session PR in its primary worktree" },
+    project: { type: "string", description: "Edit this project's primary worktree" },
     force: { type: "boolean", description: "Allow editing a pending or running agent's worktree" },
     "print-path": { type: "boolean", description: "Print just the worktree path without opening an editor" },
   },
@@ -1704,7 +1708,15 @@ const sessionEdit = defineCommand({
     const id = String(args.session);
     requireSession(id);
     let target: ReturnType<typeof resolveEditTarget>;
-    if (args.new) {
+    if (!args.new && (args.project || args.pr)) {
+      const config = await loadConfig();
+      const choice = resolvePrimaryEditChoice(listSessionPrs(id), args.project, args.pr);
+      if (args.agent || !choice.ok) { console.error(pc.red(choice.ok ? "Do not combine an agent id with --project or --pr." : choice.message)); return process.exit(1); }
+      try {
+        const agent = openManualPrimary(config, id, choice.project, choice.pr);
+        target = { ok: true, agent, path: agent.worktree_path! };
+      } catch (err) { console.error(pc.red((err as Error).message)); return process.exit(1); }
+    } else if (args.new) {
       const config = await loadConfig();
       const matches = args.pr ? listSessionPrs(id).filter(p => p.number === Number(args.pr) && (p.state === "open" || p.state === "draft")) : [];
       if (args.pr && (matches.length !== 1 || args.agent)) { console.error(pc.red("Specify one unambiguous open session PR number without a project.")); return process.exit(1); }
@@ -1717,7 +1729,7 @@ const sessionEdit = defineCommand({
       }
       let created;
       try {
-        created = createManualWorkspace(config, id, resolved.project, pr);
+        created = pr ? openManualPrimary(config, id, resolved.project, pr) : createManualWorkspace(config, id, resolved.project);
       } catch (err) {
         console.error(pc.red(`Could not create a workspace: ${(err as Error).message}`));
         return process.exit(1);
@@ -1726,23 +1738,41 @@ const sessionEdit = defineCommand({
       console.error(pc.dim(`Created ${pr ? "PR" : "scratch"} workspace ${created.id} for ${resolved.project} on ${created.branch}`));
       target = { ok: true, agent: created, path: created.worktree_path! };
     } else {
-      if (args.pr) { console.error(pc.red("--pr requires --new")); return process.exit(1); }
-      target = resolveEditTarget(listAgents(id), args.agent, existsSync, { force: args.force });
+      const agents = listAgents(id);
+      const candidates = args.agent ? agents : editWorkspaceCandidates(agents, existsSync);
+      if (!args.agent && !args["print-path"]) for (const a of candidates) {
+        const lock = getPrimaryLock(id, a.project_name);
+        const pr = listSessionPrs(id).find(p => p.id === a.session_pr_id);
+        console.error(`${a.id}  ${a.project_name}${pr ? ` PR #${pr.number}` : ""}  ${a.worktree_path === primaryWorktreePath(id, a.project_name) ? `primary · ${lock ? `${lock.kind}: ${lock.holder_agent_id}` : "unlocked"}` : "scratch"}  ${a.worktree_path}`);
+      }
+      target = resolveEditTarget(candidates, args.agent, existsSync, { force: args.force });
+      if (target.ok && target.path === primaryWorktreePath(id, target.agent.project_name)) {
+        try {
+          const agent = openManualPrimary(await loadConfig(), id, target.agent.project_name);
+          target = { ok: true, agent, path: agent.worktree_path! };
+        } catch (err) { console.error(pc.red((err as Error).message)); return process.exit(1); }
+      }
     }
     if (!target.ok) {
       console.error(pc.red(target.message));
-      for (const a of target.candidates ?? [])
-        console.error(`${a.id}  ${a.kind === "manual" ? (a.session_pr_id ? "PR workspace  " : "scratch  ") : ""}${a.project_name}  ${a.status}  ${a.branch ?? "(no branch)"}  ${a.worktree_path}`);
+      for (const a of !args.agent && !args["print-path"] ? [] : target.candidates ?? []) {
+        const lock = getPrimaryLock(id, a.project_name);
+        const pr = listSessionPrs(id).find(p => p.id === a.session_pr_id);
+        console.error(`${a.id}  ${a.project_name}${pr ? ` PR #${pr.number}` : ""}  ${a.worktree_path === primaryWorktreePath(id, a.project_name) ? `primary · ${lock ? `${lock.kind}: ${lock.holder_agent_id}` : "unlocked"}` : "scratch"}  ${a.worktree_path}`);
+      }
       return process.exit(1);
     }
-    if (args["print-path"]) { console.log(target.path); return; }
+    const release = () => releasePrimaryLock(id, target.ok ? target.agent.project_name : "", target.ok ? target.agent.id : "");
+    if (args["print-path"]) { console.log(target.path); release(); return; }
     try {
       openWorktreeInEditor(target.path);
     } catch (err) {
+      release();
       console.error(pc.red(`Could not open an editor: ${(err as Error).message}`));
       console.error(pc.dim("Set $VISUAL or $EDITOR."));
       return process.exit(1);
     }
+    release();
     try {
       worktreeEditSummary(target.agent, listSessionPrs(id), target.path)
         .forEach((line, i) => console.log(i < 2 ? line : pc.dim(line)));
@@ -1791,7 +1821,12 @@ const sessionShell = defineCommand({
       }
       path = agent.worktree_path!;
     } else ({ agent, path } = target);
-    await runWorkspaceShell(agent, listSessionPrs(id), path, "cli", config.dashboard.shellInTmux);
+    if (path === primaryWorktreePath(id, agent.project_name)) {
+      try { agent = openManualPrimary(config, id, agent.project_name); path = agent.worktree_path!; }
+      catch (err) { console.error(pc.red((err as Error).message)); return process.exit(1); }
+    }
+    try { await runWorkspaceShell(agent, listSessionPrs(id), path, "cli", path === primaryWorktreePath(id, agent.project_name) ? false : config.dashboard.shellInTmux); }
+    finally { releasePrimaryLock(id, agent.project_name, agent.id); }
     try { console.log(shellExitNotice(agent, listSessionPrs(id))); }
     catch (err) { console.error(pc.red(`Could not summarize the worktree: ${(err as Error).message}`)); }
   },

@@ -519,6 +519,17 @@ const migrations: Migration[] = [
     );
     CREATE INDEX IF NOT EXISTS todos_open_position ON todos (completed_at, position);
   ` },
+  { version: 40, name: "primary_worktree_locks", sql: `
+    CREATE TABLE IF NOT EXISTS primary_worktree_locks (
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      project_name TEXT NOT NULL,
+      holder_agent_id TEXT NOT NULL,
+      pid INTEGER NOT NULL,
+      acquired_at TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('run', 'manual')),
+      PRIMARY KEY (session_id, project_name)
+    );
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

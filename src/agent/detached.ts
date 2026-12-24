@@ -8,13 +8,20 @@ import {
   agentDependsOn,
   bumpAgentAttempt,
   getAgent,
+  getPrimaryLock,
+  getSessionPr,
+  releasePrimaryLock,
   setAgentActivity,
+  setAgentError,
   setAgentPid,
+  setAgentStatus,
   type AgentStatus,
 } from "../db";
 import type { TackConfig } from "../config/schema";
 import { runAgent } from "./execute";
 import { MANUAL_NOT_RUNNABLE } from "../session/manual";
+import { PrimaryWorktreeLocked, primaryWorktreePath } from "../worktree/worktree";
+import { postFix, triggerPrWatch } from "../prwatch/watch";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const TERMINAL: ReadonlySet<AgentStatus> = new Set(["done", "failed", "stopped"]);
@@ -89,26 +96,84 @@ export async function runAgentToCompletion(agentId: string, config: TackConfig, 
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
   // Before stamping a pid: a manual row must never look like it has a live runner.
   if (agent.kind === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
+  if (agent.kind !== "pr_fix") return runAgentLoop(agentId, config, options);
+  const controller = new AbortController();
+  const onSignal = () => controller.abort();
+  process.once("SIGTERM", onSignal);
+  process.once("SIGHUP", onSignal);
+  try { await runAgentLoop(agentId, config, options, controller.signal); }
+  finally {
+    process.off("SIGTERM", onSignal);
+    process.off("SIGHUP", onSignal);
+    if (controller.signal.aborted) {
+      setAgentStatus(agentId, "stopped");
+      if (getPrimaryLock(agent.session_id, agent.project_name)?.pid === process.pid)
+        releasePrimaryLock(agent.session_id, agent.project_name, agentId);
+    }
+  }
+}
+
+async function runAgentLoop(agentId: string, config: TackConfig, options: { resume?: boolean; preflight?: RunnerPreflight }, signal?: AbortSignal): Promise<void> {
+  const agent = getAgent(agentId)!;
   setAgentPid(agentId, process.pid);
 
   // Dependency ordering (SPEC "correctness of parallel work"): the supervisor can fan
   // out every agent at once with declared `dependsOn`, and each runner holds here
   // until its prerequisites finish — no separate scheduler. The agent stays `pending`
   // (not `running`) while it waits, so the dashboard shows it hasn't started.
-  await waitForDependencies(agentId);
+  await waitForDependencies(agentId, signal);
 
   // Transient-failure retry: re-run a failed agent (in the same worktree, so partial
   // committed work persists) when the error looks like a provider/network blip, with
   // exponential backoff. Continuations retain their conversation across retries.
   for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) return;
     // A continuation retry must never replay the original cold assignment.
     const continuation = Boolean(getAgent(agentId)?.continuation_prompt_ref || agent.continues_agent_id);
-    await drain(runAgent(agentId, config, {
+    try { await drain(runAgent(agentId, config, {
       resume: (options.resume && attempt === 0) || (attempt > 0 && continuation),
       preflight: options.preflight,
       startupLogging: true,
-    }));
+      signal,
+    })); } catch (error) {
+      if (signal?.aborted) return;
+      if (error instanceof PrimaryWorktreeLocked && agent.kind === "pr_fix") {
+        setAgentActivity(agentId, `waiting for primary worktree held by ${error.holder.holder_agent_id}`);
+        await sleep(3000);
+        attempt--;
+        continue;
+      }
+      if (agent.kind === "pr_fix") {
+        setAgentError(agentId, error instanceof Error ? error.message : String(error));
+        setAgentStatus(agentId, "failed");
+        const current = getAgent(agentId);
+        if (current?.worktree_path !== primaryWorktreePath(agent.session_id, agent.project_name))
+          releasePrimaryLock(agent.session_id, agent.project_name, agentId);
+        void triggerPrWatch(agent.session_id, config).catch(() => {});
+      } else throw error;
+    }
     const row = getAgent(agentId);
+    if (row?.kind === "pr_fix" && row.worktree_path === primaryWorktreePath(row.session_id, row.project_name) &&
+        getPrimaryLock(row.session_id, row.project_name)?.holder_agent_id === row.id) {
+      while (true) {
+        if (signal?.aborted) return;
+        const current = getAgent(agentId);
+        if (!current || current.post_fixed_at || getPrimaryLock(row.session_id, row.project_name)?.holder_agent_id !== row.id) break;
+        if (!config.prWatch.enabled && current.session_pr_id) {
+          const pr = getSessionPr(current.session_pr_id);
+          const project = config.projects.find(p => p.name === current.project_name);
+          if (!pr || !project) {
+            setAgentError(agentId, "Cannot finish PR fix: its PR or project is missing");
+            setAgentStatus(agentId, "failed");
+            releasePrimaryLock(row.session_id, row.project_name, row.id);
+            return;
+          }
+          await postFix(current, pr, project, config, message => console.error(message));
+        }
+        await sleep(3000);
+      }
+      return;
+    }
     if (!row || row.status !== "failed") return;
     if (attempt >= MAX_TRANSIENT_RETRIES || !isTransientError(row.error)) return;
     const next = bumpAgentAttempt(agentId);
@@ -120,10 +185,11 @@ export async function runAgentToCompletion(agentId: string, config: TackConfig, 
 
 /** Blocks until every declared dependency reaches a terminal state (or is gone),
  * polling the shared DB. Surfaces the wait as the agent's live activity. */
-async function waitForDependencies(agentId: string): Promise<void> {
+async function waitForDependencies(agentId: string, signal?: AbortSignal): Promise<void> {
   const deps = agentDependsOn(getAgent(agentId)!);
   if (deps.length === 0) return;
   for (;;) {
+    if (signal?.aborted) return;
     const pending = deps.filter((id) => {
       const d = getAgent(id);
       return d !== null && !TERMINAL.has(d.status);

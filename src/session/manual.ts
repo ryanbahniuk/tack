@@ -2,8 +2,8 @@ import { tmuxKillWorkspaceSession } from "./tmux";
 import { spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import type { TackConfig } from "../config/schema";
-import { createManualAgent, deleteAgent, listAgents, listSessionPrs, type AgentRow, type SessionPrRow } from "../db";
-import { createWorktree, createManualPrWorktree, removeWorktree, untrackedFiles, worktreeDiff } from "../worktree/worktree";
+import { acquirePrimaryLock, createManualAgent, deleteAgent, listAgents, listSessionPrs, releasePrimaryLock, type AgentRow, type SessionPrRow } from "../db";
+import { acquirePrimaryWorktree, createManualPrWorktree, createPrimaryWorktree, createWorktree, existingWorktree, primaryWorktreePath, removeWorktree, untrackedFiles, worktreeDiff } from "../worktree/worktree";
 import { shortId } from "../util/id";
 
 /**
@@ -68,12 +68,37 @@ export function createManualWorkspace(config: TackConfig, sessionId: string, pro
   if (!project) throw new Error(`Unknown project "${projectName}"`);
   if (pr) {
     if (pr.session_id !== sessionId || pr.project_name !== projectName || !pr.head_branch || !["open", "draft"].includes(pr.state ?? "")) throw new Error("PR is not an open session PR with a head branch");
-    const existing = listAgents(sessionId).find(a => a.kind === "manual" && a.session_pr_id === pr.id && a.worktree_path && existsSync(a.worktree_path));
+    const existing = listAgents(sessionId).find(a => a.kind === "manual" && a.session_pr_id === pr.id && a.worktree_path && a.worktree_path !== primaryWorktreePath(sessionId, projectName) && existsSync(a.worktree_path));
     if (existing) return existing;
   }
   const id = shortId("agt");
   const wt = pr ? createManualPrWorktree(project.path, sessionId, id, pr.head_branch!) : createWorktree(project.path, sessionId, id);
   return createManualAgent({ id, sessionId, projectName, worktreePath: wt.path, branch: wt.branch, diffBase: wt.base, sessionPrId: pr?.id });
+}
+
+export function openManualPrimary(config: TackConfig, sessionId: string, projectName: string, pr?: SessionPrRow): AgentRow {
+  const project = config.projects.find(p => p.name === projectName);
+  if (!project) throw new Error(`Unknown project "${projectName}"`);
+  const path = primaryWorktreePath(sessionId, projectName);
+  const id = shortId("agt");
+  const existingPrId = !pr ? [...listAgents(sessionId)].reverse().find(a => a.worktree_path === path && a.session_pr_id)?.session_pr_id : null;
+  let wt;
+  if (pr) {
+    if (pr.session_id !== sessionId || pr.project_name !== projectName || !pr.head_branch || !["open", "draft"].includes(pr.state ?? "")) throw new Error("PR is not an open session PR with a head branch");
+    wt = acquirePrimaryWorktree(project.path, sessionId, projectName, pr.head_branch, id, process.pid, "manual");
+  } else if (existsSync(path)) {
+    const lock = acquirePrimaryLock(sessionId, projectName, id, process.pid, "manual");
+    if (!lock.ok) throw new Error(`Primary worktree is held by ${lock.holder.holder_agent_id} (${lock.holder.kind})`);
+    try { wt = existingWorktree(project.path, path, `tack/${sessionId}/primary`); }
+    catch (error) { releasePrimaryLock(sessionId, projectName, id); throw error; }
+  } else {
+    const lock = acquirePrimaryLock(sessionId, projectName, id, process.pid, "manual");
+    if (!lock.ok) throw new Error(`Primary worktree is held by ${lock.holder.holder_agent_id} (${lock.holder.kind})`);
+    try { wt = createPrimaryWorktree(project.path, sessionId, projectName); }
+    catch (error) { releasePrimaryLock(sessionId, projectName, id); throw error; }
+  }
+  try { return createManualAgent({ id, sessionId, projectName, worktreePath: wt.path, branch: wt.branch, diffBase: wt.base, sessionPrId: pr?.id ?? existingPrId ?? undefined }); }
+  catch (error) { releasePrimaryLock(sessionId, projectName, id); throw error; }
 }
 
 /**
@@ -154,6 +179,8 @@ export function discardManualWorkspace(
 ): DiscardResult {
   const agent = listAgents(sessionId).find(a => a.id === agentId);
   if (!agent) return { ok: false, reason: "not_found", message: `${agentId} is not in session ${sessionId}.` };
+  if (agent.worktree_path === primaryWorktreePath(sessionId, agent.project_name))
+    return { ok: false, reason: "not_manual", message: `${agentId} uses a primary worktree; primary worktrees cannot be discarded.` };
   if (agent.kind !== "manual") return { ok: false, reason: "not_manual", message: `${agentId} is not a workspace; only workspaces can be discarded.` };
   const prs = listSessionPrs(sessionId);
   const authored = prs.find(p => p.agent_id === agent.id && (p.state === "open" || p.state === "draft"));

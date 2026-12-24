@@ -98,7 +98,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 
 1. Pressing `c` puts you in the supervisor's own interactive chat (Claude Code or Codex). Describe the problem you are trying to solve.
 2. The supervisor reads Tack-owned snapshots of the relevant repos and proposes a plan. An **approval prompt** appears. If it doesn't, type `/approve` in the chat or run `tack session approve <session>`.
-3. Agents spawn in their own worktrees. Detach with `prefix d` or exit the chat to get back to the dashboard. Agents show up in its Session → Agent → PR tree with cost and liveness. Press `enter` or `o` on a session to rejoin its supervisor.
+3. Workers and reviewers spawn in their own worktrees. PR fixes and verification sessions borrow the session's primary worktree for that project. Detach with `prefix d` or exit the chat to get back to the dashboard. Agents show up in its Session → Agent → PR tree with cost and liveness. Press `enter` or `o` on a session to rejoin its supervisor.
 4. When the work is done, the supervisor commits, pushes and opens **draft PRs**, one per unit of work, and a PR watch process takes over from there. When `commit.gpgsign` is enabled, Tack signs unsigned agent commits before pushing. If post-fix signing is blocked, unlock the signing agent; Tack retries automatically for 24 hours. `wait_for_agents` waits for post-fix processing and reports when signing needs attention.
 
 ---
@@ -106,7 +106,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 ## Before your first session
 
 - **This spends real money.** Every supervisor and agent run is billed to your runtime logins. You can see per-session cost in `tack dashboard` and `tack session list`.
-- **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch, and each agent works in its own worktree.
+- **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch; workers have their own worktrees and PR fixes and verification sessions share a locked primary per project.
 - **PRs open without asking, by default.** With `autoOpenPrs: true`, the supervisor commits, pushes and opens draft PRs on its own. Set `autoOpenPrs: false` and it asks first, then confirms each PR before opening it.
 - **PR watch acts on its own.** For every open PR it fixes review comments from allowed authors (`prWatch.allowAuthors`; an explicit `fix_pr` reads comments from anyone), failing CI and merge conflicts, pushes, refreshes an out-of-date PR description and replies on GitHub. Once a draft is addressed and green, it marks the PR ready to review. To turn this off, use these settings:
   - `prWatch.enabled: false`: no watcher at all.
@@ -298,6 +298,8 @@ tack session shell <session> --new [project]  # shell in a new scratch workspace
 tack session shell <session> [agent]          # shell in an existing workspace or agent worktree (--force if running)
 tack session discard <session> <id> [--force] # remove a workspace's worktree, local branch and row
 tack session edit <session> [agent]           # open a worktree in $VISUAL / $EDITOR (fallback vim, then vi)
+tack session edit <session> --project <name>  # edit the project's primary worktree
+tack session edit <session> --pr <n>          # check out the PR head in its project's primary
 tack session edit <session> [agent] --force   # allowed even if the agent is pending or running
 tack session edit <session> --print-path      # just print the path
 tack session edit <session> --new [project]   # create a scratch workspace and open it in your editor
@@ -332,13 +334,14 @@ tack session edit <session> --new [project]   # create a scratch workspace and o
   $TACK_BASE_REF HEAD`), so `git log --oneline $TACK_BASE_REF..HEAD` works anywhere.
   Either is left unset when it can't be resolved. Scratch and agent branches never
   get an upstream, so a stray `git push` can't land on the default branch.
-- `discard` refuses when an open PR was opened from the workspace. It also refuses
+- `discard` refuses primary worktrees and workspaces with an open PR. It also refuses
   when the workspace holds uncommitted or untracked changes, or local commits (past
   its fork point, or ahead of `origin/<branch>` for a PR workspace), unless you pass
   `--force`. It never deletes or pushes a remote branch.
-- You can omit the agent when the session has only one worktree, and the project
-  when only one qualifies. Tack never commits or pushes for you. Editing or opening
-  a shell in a running agent's worktree asks you to confirm with `y` (`--force` on the CLI).
+- Without an agent, `edit` considers the session's primary and scratch worktrees;
+  when several exist it lists them and asks for a choice. `--project` selects a
+  primary and `--pr` checks out a PR in its project's primary. Tack never commits
+  or pushes manual edits. Primaries refuse an editor while a run holds the lock.
 
 ### Persona reviews and PR auto-fix
 
@@ -378,12 +381,10 @@ chat, use `/review <persona> [focus…]` and `/pr-fix [on|off]`.
   are reported without changes. `maxFixRunsPerDay` caps automatic runs per PR per
   rolling 24h; failed runs count, and supervisor `fix_pr` runs are exempt. Bot
   PR-summary comments are ignored.
-- **Agent reuse.** With `agentReuse.enabled`, later fixes on a PR reuse its existing
-  fix agent — same agent id, same conversation and worktree — when its last run
-  succeeded, finished within `maxIdleHours` on the same runtime, and its worktree
-  fast-forwards to the PR head. Otherwise a new fix agent continues the PR's last
-  successful conversation (the fix agent's or the PR author's) when it qualifies,
-  or starts fresh. The daily cap counts runs, so reuse doesn't get around it.
+- **Agent reuse.** Later fixes reuse the PR's fix agent record. Primary-worktree runs
+  start from the current PR head and serialize with verification and manual editing.
+  Existing per-agent worktrees keep their continuation behavior. The daily cap counts
+  runs, so reuse doesn't get around it.
 - **Replies.** Inline review comments get a reply in their own thread. Replies to
   conversation comments and review summaries are batched into one top-level comment
   per fix run, which quotes and links each original and cites the pushed fixes. CI

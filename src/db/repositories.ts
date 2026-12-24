@@ -3,6 +3,43 @@ import type { Database } from "bun:sqlite";
 import { getDb } from "./connection";
 import { nowIso, shortId } from "../util/id";
 import type { RuntimeKind } from "../config/schema";
+import { isAlive } from "../process/self";
+
+export interface PrimaryWorktreeLock {
+  session_id: string;
+  project_name: string;
+  holder_agent_id: string;
+  pid: number;
+  acquired_at: string;
+  kind: "run" | "manual";
+}
+
+export function getPrimaryLock(sessionId: string, project: string): PrimaryWorktreeLock | null {
+  return getDb().prepare("SELECT * FROM primary_worktree_locks WHERE session_id = ? AND project_name = ?").get(sessionId, project) as PrimaryWorktreeLock | null;
+}
+
+export function acquirePrimaryLock(sessionId: string, project: string, holder: string, pid: number, kind: "run" | "manual" = "run"): { ok: true } | { ok: false; holder: PrimaryWorktreeLock } {
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error("Primary lock requires a positive pid");
+  const db = getDb();
+  return db.transaction(() => {
+    const current = getPrimaryLock(sessionId, project);
+    if (current && isAlive(current.pid)) return { ok: false as const, holder: current };
+    db.prepare(`INSERT INTO primary_worktree_locks (session_id, project_name, holder_agent_id, pid, acquired_at, kind)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, project_name) DO UPDATE SET
+      holder_agent_id = excluded.holder_agent_id, pid = excluded.pid, acquired_at = excluded.acquired_at, kind = excluded.kind`)
+      .run(sessionId, project, holder, pid, nowIso(), kind);
+    return { ok: true as const };
+  }).immediate();
+}
+
+export function releasePrimaryLock(sessionId: string, project: string, holder: string): void {
+  getDb().prepare("DELETE FROM primary_worktree_locks WHERE session_id = ? AND project_name = ? AND holder_agent_id = ?").run(sessionId, project, holder);
+}
+
+export function updatePrimaryLockPid(sessionId: string, project: string, holder: string, pid: number): boolean {
+  return getDb().prepare("UPDATE primary_worktree_locks SET pid = ? WHERE session_id = ? AND project_name = ? AND holder_agent_id = ?")
+    .run(pid, sessionId, project, holder).changes === 1;
+}
 
 // ---------------------------------------------------------------------------
 // Row types (mirror the schema in migrate.ts). Text refs are filesystem paths.

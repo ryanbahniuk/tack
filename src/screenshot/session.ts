@@ -6,8 +6,9 @@ import type { Model, TackConfig } from "../config/schema";
 import { resolveModel, roleModelKeys } from "../config/load";
 import {
   getAgent, getSessionPr, setAgentActivity, setAgentCost, setAgentError, setAgentPid, setAgentRefs, setAgentResumeRef,
-  setAgentStatus, setAgentUsage, type AgentRow,
+  setAgentStatus, setAgentUsage, releasePrimaryLock, updatePrimaryLockPid, type AgentRow,
 } from "../db";
+import { primaryWorktreePath } from "../worktree/worktree";
 import { readArtifact, writeAgentArtifact } from "../artifacts/store";
 import { buildScreenshotSessionContext } from "../context/build";
 import { LOGS_DIR } from "../paths";
@@ -213,6 +214,7 @@ export function finalizeScreenshotSession(config: TackConfig, agentId: string, o
   } finally {
     try { (cleanup.unboot ?? unbootForAgent)(agent.session_id, agentId); } catch {}
     try { (cleanup.restore ?? restoreDisplaced)(config, agent.session_id, agentId); } catch {}
+    releasePrimaryLock(agent.session_id, agent.project_name, agentId);
     const now = getAgent(agentId);
     if (now && !isTerminalAgentStatus(now.status)) {
       if (!outcome.ok) setAgentError(agentId, outcome.reason ?? "The screenshot session failed.");
@@ -243,6 +245,9 @@ export async function runScreenshotSession(config: TackConfig, agentId: string, 
   if (isTerminalAgentStatus(agent.status)) return { code: 1, status: agent.status };
   if (agent.status === "running" && agent.pid !== process.pid && isAlive(agent.pid))
     throw new Error(`Screenshot session ${agentId} is already running (pid ${agent.pid}).`);
+  if (agent.worktree_path === primaryWorktreePath(agent.session_id, agent.project_name) &&
+      !updatePrimaryLockPid(agent.session_id, agent.project_name, agentId, process.pid))
+    throw new Error(`Screenshot session ${agentId} no longer holds its primary worktree lock.`);
   setAgentPid(agentId, process.pid);
   setAgentStatus(agentId, "running");
   setAgentError(agentId, null);
@@ -256,6 +261,9 @@ export async function runScreenshotSession(config: TackConfig, agentId: string, 
     finalizeScreenshotSession(config, agentId, outcome, deps.cleanup);
   };
   const fail = (reason: string) => { finalize({ ok: false, reason }); return { code: 1, status: getAgent(agentId)?.status ?? "failed" }; };
+  const onSignal = (signal: NodeJS.Signals) => { finalize({ ok: false, reason: `the screenshot session was closed (${signal})` }); process.exit(1); };
+  const signals = ["SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.once(signal, onSignal);
   try {
     let model: Model;
     try { model = screenshotModel(config, agent.model ?? undefined); }
@@ -287,23 +295,18 @@ export async function runScreenshotSession(config: TackConfig, agentId: string, 
     const spec = runtime.interactiveCommand(opts);
     // Trust only; no allow rules are written into the PR checkout.
     (deps.prepare ?? ((o: RunOptions) => runtime.prepareInteractive?.(o)))({ ...opts, mcpServers: [] });
-    const onSignal = (signal: NodeJS.Signals) => { finalize({ ok: false, reason: `the screenshot session was closed (${signal})` }); process.exit(1); };
-    const signals = ["SIGTERM", "SIGHUP"] as const;
-    for (const signal of signals) process.once(signal, onSignal);
     let exit;
-    try {
-      setAgentActivity(agentId, SCREENSHOT_WAITING_FOR_ATTACH);
-      await (deps.waitForAttach ?? waitForTmuxClient)();
-      setAgentActivity(agentId, "attended Claude in Chrome session");
-      exit = await (deps.spawn ?? spawnInteractive)(spec, cwd);
-    } finally { for (const signal of signals) process.off(signal, onSignal); }
+    setAgentActivity(agentId, SCREENSHOT_WAITING_FOR_ATTACH);
+    await (deps.waitForAttach ?? waitForTmuxClient)();
+    setAgentActivity(agentId, "attended Claude in Chrome session");
+    exit = await (deps.spawn ?? spawnInteractive)(spec, cwd);
     recoverCost(getAgent(agentId)!, model, cwd, sessionRef);
     if (exit.code === 0) finalize({ ok: true });
     else finalize({ ok: false, reason: exit.signal ? `claude was killed (${exit.signal})` : `claude exited with code ${exit.code}` });
     return { code: exit.code ?? 1, status: getAgent(agentId)?.status ?? "failed" };
   } catch (error) {
     return fail((error as Error).message);
-  }
+  } finally { for (const signal of signals) process.off(signal, onSignal); }
 }
 
 export function screenshotSessionNote(started: boolean): string {

@@ -38,6 +38,8 @@ import {
   listSessionDocumentsBySession,
   listSessionPrs,
   getAgent,
+  getPrimaryLock,
+  releasePrimaryLock,
   listSessionPrsBySession,
   listSessions,
   type AgentRow,
@@ -59,14 +61,14 @@ import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, hol
 import { CONFIG_PATH, collapseHome } from "../paths";
 import { configEditorInvocation, editorInvocation } from "../util/editor";
 import { quietRuntimeDriftWarnings, withoutQuietRuntimeDrift } from "../runtimes/resolve";
-import { resolveEditTarget } from "../session/edit";
-import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, manualWorkspaceRisk, workspaceAtRisk } from "../session/manual";
+import { editWorkspaceCandidates, resolveEditTarget } from "../session/edit";
+import { createManualWorkspace, describeWorkspaceRisk, discardManualWorkspace, manualWorkspaceRisk, openManualPrimary, workspaceAtRisk } from "../session/manual";
 import { optionWorkspace, runWorkspaceShell, shellExitNotice, shellPickerOptions, workspaceLabel, workspaceMarker, type ShellOption } from "../session/shell";
 import { selfCommand } from "../process/self";
 import { isTerminalAgentStatus } from "./follow";
 import { agentArtifactPath, readArtifact } from "../artifacts/store";
 import { refreshSessionPrs, fetchPrBody } from "../projects/prs";
-import { remoteDefaultBranch, squashCommitMessage, squashPrBranch } from "../worktree/worktree";
+import { primaryWorktreePath, remoteDefaultBranch, squashCommitMessage, squashPrBranch } from "../worktree/worktree";
 import { isWatchablePr, prFixBusy, spawnPrWatcher, triggerPrWatch } from "../prwatch/watch";
 import { isAlive } from "../process/self";
 import { closeJiraClient, refreshSessionJiraTickets, resolveTicketUrl, type JiraRefreshResult } from "../projects/jira";
@@ -320,7 +322,7 @@ type Launch =
   | { kind: "shell"; path: string; agentId: string }
   /** Create a workspace, then take the `shell` or `edit` path. Created after Ink
    * tears down: the worktree fetch can take seconds and must not freeze the UI. */
-  | { kind: "manual"; sessionId: string; project: string; prId?: string; open: "shell" | "edit" }
+  | { kind: "manual"; sessionId: string; project: string; prId?: string; primary?: boolean; open: "shell" | "edit" }
   | { kind: "ops" }
   | { kind: "create" }
   | { kind: "config" }
@@ -962,7 +964,13 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (a.kind !== "manual" || !a.worktree_path || !existsSync(a.worktree_path)) continue;
       try { markers[a.id] = workspaceMarker(manualWorkspaceRisk(a, prs)); } catch { /* marker is cosmetic */ }
     }
-    const options = shellPickerOptions({ projects: config?.projects.map(p => p.name) ?? [], agents, prs, exists: existsSync, markers });
+    const options = shellPickerOptions({ projects: config?.projects.map(p => p.name) ?? [], agents: agents.filter(a => a.kind === "manual" && a.worktree_path !== primaryWorktreePath(sessionId, a.project_name)), prs, exists: existsSync, markers });
+    const primaries: ShellOption[] = editWorkspaceCandidates(agents, existsSync).filter(a => a.worktree_path === primaryWorktreePath(sessionId, a.project_name)).map(a => {
+      const lock = getPrimaryLock(sessionId, a.project_name);
+      const pr = prs.find(p => p.id === a.session_pr_id);
+      return { kind: "workspace", label: `primary · ${a.project_name}${pr ? ` · PR #${pr.number}` : ""} · ${lock ? `${lock.kind}: ${lock.holder_agent_id}` : "unlocked"}`, project: a.project_name, workspace: a };
+    });
+    options.unshift(...primaries);
     return { sessionId, options, cursor: Math.max(0, Math.min(cursor, options.length - 1)) };
   };
   const openShellPick = (sessionId: string) => {
@@ -1480,8 +1488,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       if (key.return || input === "e") {
         const open = key.return ? "shell" : "edit";
         setShellPick(null);
-        if (workspace) onLaunch({ kind: open, path: workspace.worktree_path!, agentId: workspace.id });
-        else onLaunch({ kind: "manual", sessionId: shellPick.sessionId, project: option.project, prId: option.kind === "pr" ? option.pr.id : undefined, open });
+        if (option.kind === "pr") onLaunch({ kind: "manual", sessionId: shellPick.sessionId, project: option.project, prId: option.pr.id, primary: true, open });
+        else if (workspace && workspace.worktree_path === primaryWorktreePath(shellPick.sessionId, option.project)) onLaunch({ kind: "manual", sessionId: shellPick.sessionId, project: option.project, primary: true, open });
+        else if (workspace) onLaunch({ kind: open, path: workspace.worktree_path!, agentId: workspace.id });
+        else onLaunch({ kind: "manual", sessionId: shellPick.sessionId, project: option.project, open });
         return exit();
       }
       if (input === "D") {
@@ -2600,7 +2610,7 @@ export async function runDashboard(): Promise<void> {
         if (!config) throw new Error("config is unavailable");
         const pr = prId ? listSessionPrs(launch.sessionId).find(p => p.id === prId) : undefined;
         if (prId && !pr) throw new Error("The selected PR no longer exists");
-        const created = createManualWorkspace(config, launch.sessionId, launch.project, pr);
+        const created = launch.primary ? openManualPrimary(config, launch.sessionId, launch.project, pr) : createManualWorkspace(config, launch.sessionId, launch.project, pr);
         pendingNotice = `${workspaceLabel(created, pr ? [pr] : [])} workspace · ${collapseHome(created.worktree_path!)}`;
         const target = { path: created.worktree_path!, agentId: created.id };
         launch = launch.open === "shell" ? { kind: "shell", ...target } : { kind: "edit", ...target };
@@ -2610,10 +2620,22 @@ export async function runDashboard(): Promise<void> {
       }
     }
 
+    if (launch.kind === "shell" || launch.kind === "edit") {
+      const agent = getAgent(launch.agentId);
+      if (agent && launch.path === primaryWorktreePath(agent.session_id, agent.project_name) && getPrimaryLock(agent.session_id, agent.project_name)?.holder_agent_id !== agent.id) {
+        try {
+          if (!config) throw new Error("config is unavailable");
+          const manual = openManualPrimary(config, agent.session_id, agent.project_name);
+          launch.path = manual.worktree_path!;
+          launch.agentId = manual.id;
+        } catch (err) { pendingNotice = `could not open primary: ${err instanceof Error ? err.message : String(err)}`; continue; }
+      }
+    }
     if (launch.kind === "shell") {
       const agent = getAgent(launch.agentId);
       if (!agent) { pendingNotice = `${launch.agentId} no longer exists`; continue; }
-      const parked = await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard", config?.dashboard.shellInTmux);
+      const parked = await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard", launch.path === primaryWorktreePath(agent.session_id, agent.project_name) ? false : config?.dashboard.shellInTmux);
+      if (!parked) releasePrimaryLock(agent.session_id, agent.project_name, agent.id);
       try { pendingNotice = shellExitNotice(agent, listSessionPrs(agent.session_id), undefined, parked); }
       catch (err) { pendingNotice = `could not summarize ${agent.id}: ${(err as Error).message}`; }
       continue;
@@ -2642,11 +2664,13 @@ export async function runDashboard(): Promise<void> {
         try { worktreeEditSummary(agent, listSessionPrs(agent.session_id), launch.path).forEach(line => console.log(line)); }
         catch (err) { console.error(`Could not summarize the worktree: ${(err as Error).message}`); }
       }
+      let parked = false;
       if (agent && config?.dashboard.shellAfterEdit !== false) {
-        const parked = await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard", config?.dashboard.shellInTmux);
+        parked = await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard", launch.path === primaryWorktreePath(agent.session_id, agent.project_name) ? false : config?.dashboard.shellInTmux);
         try { pendingNotice = shellExitNotice(agent, listSessionPrs(agent.session_id), undefined, parked); }
         catch (err) { pendingNotice = `could not summarize ${agent.id}: ${(err as Error).message}`; }
       }
+      if (agent && !parked) releasePrimaryLock(agent.session_id, agent.project_name, agent.id);
     }
   }
 }
