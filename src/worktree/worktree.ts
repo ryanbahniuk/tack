@@ -621,6 +621,32 @@ export async function syncSnapshot(repo: string, sessionId: string, project: str
   return { path, ref, sha, fetched };
 }
 
+export async function syncPrSnapshot(repo: string, sessionId: string, project: string, number: number): Promise<SnapshotSync & { baseRef: string; mergeBase: string }> {
+  assertRepoRoot(repo);
+  const ref = `refs/tack/pr/${number}`;
+  const f = await gitAsync(["fetch", "origin", `+refs/pull/${number}/head:${ref}`], repo, { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const fetched = f.code === 0 && !f.timedOut;
+  const sha = tryResolveCommit(repo, ref);
+  if (!sha) throw new Error(`Cannot fetch PR #${number}: no local PR ref exists`);
+  const baseRef = remoteDefaultBranch(repo);
+  if (!baseRef) throw new Error(`Cannot determine default branch for PR #${number}`);
+  const baseFetch = defaultBranchFetch(baseRef);
+  await gitAsync(baseFetch.args, repo, { timeoutMs: FETCH_TIMEOUT_MS, env: baseFetch.env });
+  const base = await gitAsync(["merge-base", sha, baseRef], repo);
+  if (base.code !== 0 || !base.out) throw new Error(`Cannot determine merge base for PR #${number}`);
+  const root = sessionSnapshotsRoot(sessionId);
+  const path = join(root, `${project}@pr-${number}`);
+  if (!existsSync(path)) {
+    mkdirSync(root, { recursive: true });
+    const r = await gitAsync(["worktree", "add", "--detach", path, sha], repo);
+    if (r.code !== 0) throw new Error(`failed to create snapshot worktree at ${path}: ${r.err || r.out}`);
+  } else {
+    const r = await gitAsync(["checkout", "--detach", "--force", sha], path);
+    if (r.code !== 0) throw new Error(`failed to update snapshot worktree at ${path}: ${r.err || r.out}`);
+  }
+  return { path, ref, sha, fetched, baseRef, mergeBase: base.out };
+}
+
 /** The pinned fork point of a `tack/…` branch, or null if none was recorded. */
 export async function worktreeBase(repo: string, branch: string): Promise<string | null> {
   const r = await gitAsync(["rev-parse", "--verify", "--quiet", baseRef(branch)], repo);

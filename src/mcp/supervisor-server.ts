@@ -64,8 +64,9 @@ import { checkModelOffered } from "../runtimes/availability";
 import { spawnAgentRunner } from "../agent/detached";
 import { spawnSessionTitler } from "../session/title";
 import { manualWorkspaceDiff } from "../session/manual";
-import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot } from "../worktree/worktree";
 import {
+  ghViewerLogin,
   enrichCiLogs,
   normalizeCiFailures,
   fetchReviewThreads,
@@ -423,15 +424,17 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "and checks out its latest default branch into a read-only snapshot worktree, returning the path. " +
         "Investigate ONLY under the returned paths (never the projects' original checkouts). If another " +
         "project turns out to be relevant, sync it before reading it; on a follow-up, re-sync before " +
-        "re-investigating so you read current code.",
+        "re-investigating so you read current code. To read or review an existing PR, pass prs and diff mergeBase..HEAD in its returned path; do not spawn an agent to fetch it.",
       inputSchema: {
-        projects: z.array(z.string()).min(1).describe("Project names from list_projects"),
+        projects: z.array(z.string()).min(1).optional().describe("Project names from list_projects"),
+        prs: z.array(z.object({ project: z.string(), number: z.number().int().positive() })).optional(),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ projects }) => {
+    async ({ projects, prs: requestedPrs }) => {
       const config = await reloader.get();
-      const names = [...new Set(projects)]; // a duplicate would race two syncs on one path
+      if (!projects?.length && !requestedPrs?.length) throw new Error("Provide projects or prs");
+      const names = [...new Set([...(projects ?? []), ...(requestedPrs ?? []).map(pr => pr.project)])]; // a duplicate would race two syncs on one path
       const unknown = names.filter((n) => !config.projects.some((p) => p.name === n));
       if (unknown.length)
         throw new Error(
@@ -456,6 +459,11 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           };
         }),
       );
+      for (const pr of new Map((requestedPrs ?? []).map(pr => [`${pr.project}#${pr.number}`, pr])).values()) {
+        const project = config.projects.find(p => p.name === pr.project)!;
+        const r = await syncPrSnapshot(project.path, sessionId, project.name, pr.number);
+        results.push({ project: project.name, pr: pr.number, ...r, ...(!r.fetched ? { note: "fetch failed or timed out; snapshot is at the last-fetched commit" } : {}) } as typeof results[number]);
+      }
       return text(results);
     },
   );
@@ -867,6 +875,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "Do not use spawn_agent + open_pr to change an existing PR: that creates a second PR. The agent " +
         "automatically gets a merge step if GitHub reports a conflict and any pending review feedback or failing CI checks. " +
         "Runs one fix at a time per PR: refuses while another fix is running or awaiting its push. " +
+        "Set allowOtherAuthor only when the human explicitly asked to push changes to that person’s PR. " +
         "Supervisor fix_pr runs are not subject to the watcher's daily cap and do not count toward it. " +
         "Existing comments are included automatically; review threads, reviews and conversation comments from any author are included, " +
         "whether or not they are on prWatch.allowAuthors (which only limits which comments the PR watcher acts on automatically). Name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. " +
@@ -874,6 +883,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "put the reply text in prompt. Tack posts the replies, including on comments an earlier run already handled. " +
         "Never give the human replies to paste or say you can't comment on GitHub. Returns immediately with the agent id.",
       inputSchema: {
+        allowOtherAuthor: z.boolean().optional().describe("Set only when the human explicitly asked to push changes to this person’s PR"),
         skipExisting: z.boolean().optional().describe("Leave comments from before the link out of this run; use for a change unrelated to them"),
         fresh: z.boolean().optional().describe("Force a new conversation on the PR's fix agent instead of reusing or continuing the PR lineage"),
         pr: z
@@ -886,7 +896,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         model: z.string().optional().describe("Model key; defaults to roles.agent (picked at random when several are set)"),
       },
     },
-    async ({ pr: ref, prompt, model, fresh: forceFresh, skipExisting }) => {
+    async ({ pr: ref, prompt, model, fresh: forceFresh, skipExisting, allowOtherAuthor }) => {
       const config = await reloader.get();
       const session = requireSession();
       // Same plan-gate as spawn_agent: a fix run is an agent run.
@@ -898,6 +908,11 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         );
       const pr = resolveSessionPr(listSessionPrs(sessionId), ref);
       const tag = `PR #${pr.number ?? "?"}`;
+      if (pr.linked_at && !pr.pr_fix_enabled && pr.author_login && !allowOtherAuthor) {
+        const project = config.projects.find(p => p.name === pr.project_name);
+        const viewer = project ? await ghViewerLogin(project.path).catch(() => null) : null;
+        if (viewer && viewer.toLowerCase() !== pr.author_login.toLowerCase()) throw new Error(`${tag} was authored by @${pr.author_login}; set allowOtherAuthor only if the human explicitly asked to push changes to their PR.`);
+      }
       if (!isWatchablePr(pr)) throw new Error(`${tag} is ${pr.state}; there's nothing to fix.`);
       if (pr.number === null) throw new Error(`${tag} (${pr.url}) has no PR number recorded; can't fix it.`);
       if (!pr.head_branch)
@@ -1063,6 +1078,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
             number: pr.number,
             url: pr.url,
             title: pr.title,
+            author: pr.author_login,
             state: pr.state,
             mergeable: pr.mergeable,
             ciStatus: pr.ci_status,
@@ -1241,19 +1257,20 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       title: "Link pull request",
       description:
         "Adopt an existing GitHub PR (e.g. a PR URL in the problem) in one of your projects into this session, so " +
-        "check_prs, the PR watcher and fix_pr cover it. Read-only on GitHub. Refuses merged/closed and fork PRs. " +
+        "Auto-fix defaults to off for PRs you did not author; autoFix overrides that. check_prs, the PR watcher and fix_pr cover it. Read-only on GitHub. Refuses merged/closed and fork PRs. " +
         "Feedback and failing CI that predate the link, from any author, are recorded as already handled; the watcher acts only on newer feedback " +
         "from prWatch.allowAuthors. Existing comments from any author are included automatically by fix_pr; name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. The watcher never auto-promotes a linked draft. Idempotent. To change the PR afterwards " +
         "use fix_pr (never spawn_agent + open_pr, which creates a second PR).",
       inputSchema: {
+        autoFix: z.boolean().optional(),
         url: z.string().describe("The PR URL, e.g. https://github.com/<owner>/<repo>/pull/<n>"),
         project: z.string().optional().describe("Project name, to disambiguate; must match the PR's repo"),
       },
     },
-    async ({ url, project }) => {
+    async ({ url, project, autoFix }) => {
       const config = await reloader.get();
       requireSession();
-      const result = await linkSessionPr({ sessionId, config, url, project });
+      const result = await linkSessionPr({ sessionId, config, url, project, autoFix });
       try {
         spawnPrWatcher(sessionId, config); // no-op when disabled or already running
       } catch {

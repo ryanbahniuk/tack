@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { TACK_HOME } from "../src/paths";
-import { sessionSnapshotsRoot, syncSnapshot } from "../src/worktree/worktree";
+import { sessionSnapshotsRoot, syncSnapshot, syncPrSnapshot } from "../src/worktree/worktree";
 
 // TACK_HOME is pointed at a scratch dir by the test preload (test/setup.ts); refuse
 // to run against a real home rather than litter it with snapshot worktrees.
@@ -139,4 +139,33 @@ describe("syncSnapshot", () => {
     expect(r.sha).toBe(initial);
     expect(git(["rev-parse", "HEAD"], r.path)).toBe(initial);
   });
+});
+
+
+test("PR snapshots move in place and fall back to a cached ref when fetch fails", async () => {
+  const { origin, project, upstream, initial } = makeProject();
+  const first = commit(upstream, "pr.txt", "first");
+  git(["push", "--quiet", "origin", "HEAD:refs/pull/12/head"], upstream);
+  const snapshot = await syncPrSnapshot(project, "ses_pr", "app", 12);
+  expect(snapshot).toMatchObject({ sha: first, mergeBase: initial, ref: "refs/tack/pr/12", baseRef: "origin/main", fetched: true });
+  const second = commit(upstream, "pr.txt", "second");
+  git(["push", "--quiet", "origin", "HEAD:refs/pull/12/head"], upstream);
+  expect(await syncPrSnapshot(project, "ses_pr", "app", 12)).toMatchObject({ path: snapshot.path, sha: second });
+  git(["remote", "set-url", "origin", `${origin}-missing`], project);
+  expect(await syncPrSnapshot(project, "ses_pr", "app", 12)).toMatchObject({ sha: second, fetched: false });
+  await expect(syncPrSnapshot(project, "ses_pr", "app", 13)).rejects.toThrow("PR #13");
+  rmSync(sessionSnapshotsRoot("ses_pr"), { recursive: true, force: true });
+});
+
+
+test("deleting a session removes PR worktrees and refs", async () => {
+  const { project, upstream } = makeProject();
+  git(["push", "--quiet", "origin", "HEAD:refs/pull/22/head"], upstream);
+  const { createSession } = await import("../src/db");
+  const { deleteSession } = await import("../src/session/lifecycle");
+  const session = createSession({ title: "snapshot cleanup" });
+  const snapshot = await syncPrSnapshot(project, session.id, "app", 22);
+  deleteSession(session.id, { projects: [{ name: "app", path: project }] } as any);
+  expect(spawnSync("git", ["rev-parse", "--verify", snapshot.ref], { cwd: project }).status).not.toBe(0);
+  expect(git(["worktree", "list", "--porcelain"], project)).not.toContain(snapshot.path);
 });

@@ -184,6 +184,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "## How to work",
     "1. From the problem and the project descriptions alone — without reading any",
     "   code — decide which projects are affected and call `sync_projects` with them.",
+    "   To read or review an existing PR, including another person’s, pass prs to sync_projects and read and diff mergeBase..HEAD in the returned path. Never spawn an agent just to fetch a PR branch.",
     "   Then investigate (read-only) ONLY under the paths it returns, to ground your",
     "   plan; never read the projects' original checkout paths. If another project",
     "   turns out to be relevant, sync it before reading it. On a resumed follow-up,",

@@ -183,6 +183,7 @@ export interface AmendmentRow {
 }
 
 export interface SessionPrRow {
+  author_login: string | null;
   /** First automatic promotion; never cleared when a human returns it to draft. */
   ready_promoted_at: string | null;
   merged_at: string | null;
@@ -963,6 +964,10 @@ export function setSessionPrBodyRef(id: string, ref: string): void {
 
 /** Latches the first successful automatic promotion, preserving it across polls. */
 /** Flip one PR's own auto-fix switch; the session-level flag is untouched. */
+export function setSessionPrAuthor(id: string, author: string): void {
+  getDb().prepare(`UPDATE session_prs SET author_login = ? WHERE id = ?`).run(author, id);
+}
+
 export function setSessionPrFixEnabledForPr(id: string, enabled: boolean): void {
   getDb().prepare(`UPDATE session_prs SET pr_fix_enabled = ?, updated_at = ? WHERE id = ?`).run(enabled ? 1 : 0, nowIso(), id);
 }

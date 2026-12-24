@@ -135,6 +135,13 @@ describe("autoLinkNote", () => {
   const already: AutoLinkOutcome = { url: "u", ref: "acme/app#2", status: "already", project: "app", title: "Old" };
   const skipped: AutoLinkOutcome = { url: "u", ref: "acme/app#9", status: "skipped", reason: "already merged" };
 
+  test("warns against fixing another author's PR without a human request", () => {
+    const note = autoLinkNote([{ ...linked, author: "alice", autoFix: false, autoFixReason: "authored by @alice, not you" }]);
+    expect(note).toContain("Auto-fix is off");
+    expect(note).toContain("@alice");
+    expect(note).toContain("unless the human explicitly asks");
+  });
+
   test("null when there's nothing to report", () => expect(autoLinkNote([])).toBeNull());
 
   test("lists linked PRs with guidance, and what wasn't linked", () => {

@@ -217,6 +217,19 @@ describe("watcher promotion", () => {
     try { await run({ session, pr, config, logs: [], checks, promote }); }
     finally { for (const mock of mocks.reverse()) mock.mockRestore(); }
   }
+  test("linked PR by another author with fresh feedback does not spawn a fix", async () => {
+    await fixture(async ({ session, pr, config, logs }) => {
+      const db = await import("../src/db");
+      db.markSessionPrLinked(pr.id);
+      db.setSessionPrAuthor(pr.id, "alice");
+      db.setSessionPrFixEnabledForPr(pr.id, false);
+      db.insertPrFeedback({ sessionPrId: pr.id, sourceId: "fresh", sourceKind: "issue_comment", author: "alice", bodyRef: "/body", url: pr.url });
+      config.projects[0]!.prWatch = { allowAuthors: { bots: [], humans: ["alice"] } };
+      await watchPr(session, db.getSessionPr(pr.id)!, config, message => logs.push(message));
+      expect(db.listPrFixAgents(pr.id)).toHaveLength(0);
+      expect(logs.some(message => message.includes("auto-fix is off for this PR"))).toBe(true);
+    });
+  });
   test("settles disallowed pending feedback without spawning or blocking promotion", async () => {
     await fixture(async ({ session, pr, config, promote }) => {
       const db = await import("../src/db");

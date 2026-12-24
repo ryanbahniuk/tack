@@ -67,6 +67,9 @@ export interface AutoLinkOutcome {
   status: "linked" | "already" | "skipped";
   project?: string;
   title?: string;
+  author?: string;
+  autoFix?: boolean;
+  autoFixReason?: string;
   reason?: string;
 }
 
@@ -134,7 +137,7 @@ export async function autoLinkPromptPrs(input: {
         continue;
       }
       const already = !!result.alreadySessionPr || linkedBefore.has(ref.toLowerCase());
-      outcomes.push({ url: result.url || url, ref, status: already ? "already" : "linked", project: result.project, title: result.title });
+      outcomes.push({ url: result.url || url, ref, status: already ? "already" : "linked", project: result.project, title: result.title, author: result.author, autoFix: result.autoFix, autoFixReason: result.autoFixReason });
     } catch (err) {
       outcomes.push({ url, ref, status: "skipped", reason: skipReason((err as Error)?.message ?? String(err)) });
     } finally {
@@ -164,6 +167,8 @@ export function autoLinkNote(outcomes: AutoLinkOutcome[]): string | null {
       "They're session PRs now: change them with fix_pr, never spawn_agent + open_pr. Existing comments are included automatically; name a sourceId or URL in prompt to focus on or revisit one, or use skipExisting: true for an unrelated change.",
     );
   }
+  const otherAuthors = linked.filter(o => !o.autoFix && o.autoFixReason);
+  if (otherAuthors.length) parts.push(`Auto-fix is off for ${otherAuthors.map(o => `${o.ref} (${o.autoFixReason})`).join(", ")}; do not use fix_pr on them unless the human explicitly asks for changes to that PR.`);
   if (skipped.length) {
     const list = skipped.map((o) => `${o.ref} (${o.reason ?? "couldn't be linked"})`).join(", ");
     parts.push(linked.length ? `Not linked: ${list}.` : `Tack didn't auto-link PR URLs from the human's message: ${list}.`);

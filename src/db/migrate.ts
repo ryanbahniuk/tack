@@ -519,6 +519,7 @@ const migrations: Migration[] = [
     );
     CREATE INDEX IF NOT EXISTS todos_open_position ON todos (completed_at, position);
   ` },
+  { version: 40, name: "session_pr_author", sql: ``, addColumns: [{ table: "session_prs", column: "author_login", type: "TEXT" }] },
 ];
 
 /** Applies any pending migrations in a single transaction. */
