@@ -1,14 +1,20 @@
 import { isAbsolute, relative, sep } from "node:path";
-import { getSession } from "../db/repositories";
-import { parseArtifactUrl } from "../publish/claude-artifact";
-import { linkSessionReadme } from "../session/readme";
+import { findSessionProjectionByUrl, getSession, insertProjection } from "../db/repositories";
+import { parseArtifactUrl } from "../publish/urls";
+import { nowIso, shortId } from "../util/id";
 import { canonicalWritePath } from "./write-guard";
 
-export function readmePublishedDecision(
+function recordArtifact(sessionId: string, url: string, title: string | null): boolean {
+  if (!getSession(sessionId) || findSessionProjectionByUrl(sessionId, url)) return false;
+  insertProjection({ id: shortId("prj"), session_id: sessionId, connection: "claude-artifact", kind: "claude-artifact", format: "html", url, title, published_at: nowIso() });
+  return true;
+}
+
+export function projectionPublishedDecision(
   raw: string,
   sessionId: string,
   artifactsDir: string,
-  deps: { getSession: (id: string) => { readme_url: string | null } | null; linkSessionReadme: (id: string, url: string) => unknown } = { getSession, linkSessionReadme },
+  record: typeof recordArtifact = recordArtifact,
 ): { additionalContext?: string } {
   try {
     const input = JSON.parse(raw);
@@ -20,14 +26,7 @@ export function readmePublishedDecision(
     if (!tail || tail === ".." || tail.startsWith(`..${sep}`) || isAbsolute(tail)) return {};
     const url = parseArtifactUrl(JSON.stringify(input.tool_response) ?? "") ?? (typeof tool.url === "string" ? tool.url : undefined);
     if (!url) return {};
-    const session = deps.getSession(sessionId);
-    if (!session) return {};
-    if (!session.readme_url) {
-      deps.linkSessionReadme(sessionId, url);
-      return { additionalContext: `Linked ${url} as this session's README.` };
-    }
-    if (session.readme_url === url) return {};
-    return { additionalContext: `The session README is still ${session.readme_url}. Call link_readme with ${url} only if this page should replace it; ask the human if unclear.` };
+    return record(sessionId, url, typeof tool.title === "string" ? tool.title : null) ? { additionalContext: `Recorded ${url} as a projection of this session.` } : {};
   } catch {
     return {};
   }

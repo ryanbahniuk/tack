@@ -102,7 +102,7 @@ function copyName(dir: string, caption: string, ext: string, own?: string): stri
  * is why only image bytes are ever copied. Attaching the same path again replaces
  * its entry.
  */
-export function attachScreenshot(input: { sessionId: string; agentId: string; path: string; caption: string; config?: Pick<TackConfig, "readme"> }): ScreenshotEntry & { attached: number } {
+export function attachScreenshot(input: { sessionId: string; agentId: string; path: string; caption: string; config?: Pick<TackConfig, "connections"> }): ScreenshotEntry & { attached: number } {
   const caption = input.caption.replace(/\s+/g, " ").trim();
   if (!caption) throw new Error("Give a caption describing what the screenshot shows.");
   const source = isAbsolute(input.path) ? normalize(input.path) : input.path;

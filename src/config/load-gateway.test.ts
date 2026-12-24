@@ -40,7 +40,7 @@ test("gateway bins expand home and empty wrapper args remain empty", async () =>
 test("grok gateway configurations fail load", async () => {
   await expect(load({ models: [{ ...claude, runtime: "grok" }, direct], roles: { supervisor: "direct", agent: "gateway", summary: "direct" } })).rejects.toThrow(/openrouter gateway.*grok/);
 });
-for (const role of ["supervisor", "readme"] as const) {
+for (const role of ["supervisor", "projection"] as const) {
   test(`gateway models can serve the ${role} role`, async () => {
     const config = await load({ roles: { supervisor: "direct", agent: "direct", summary: "direct", [role]: "gateway" } });
     expect(config.roles[role]).toEqual(["gateway"]);
@@ -81,6 +81,6 @@ test("a gateway claude model does not select the artifact publisher by default",
   const which = spyOn(Bun, "which").mockReturnValue(null);
   try {
     const config = await load({ models: [claude, { ...direct, runtime: "codex" }], roles: { supervisor: "direct", agent: "gateway", summary: "direct" } });
-    expect(config.readme?.publisher).toBe("local");
+    expect(config.projections?.defaultConnection).toBe("local");
   } finally { which.mockRestore(); }
 });

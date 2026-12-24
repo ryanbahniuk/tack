@@ -50,8 +50,8 @@ src/session/lifecycle.ts stop / archive / delete
 src/session/edit.ts      worktree editor target resolution + post-edit Git summary
 src/session/manual.ts    manual workspaces (kind "manual"; scratch / PR workspaces): project resolution, creation, live diff, at-risk check, discard
 src/session/shell.ts     workspace shells: T picker options, banner/exit notice, $SHELL hand-off, `session shell` target resolution
-src/session/readme.ts    bounded session digest, README authoring and link management
-src/publish/             pluggable README publishers: local, Claude Artifact, Confluence, Google Doc (connector.ts: shared headless claude run + PUBLISHED_URL/PRIVATE parsing)
+src/projection/          session projections: digest, authoring specs, create/refresh/edit/publish/link (index.ts), detached runner, `session readme` alias mapping
+src/publish/             connection resolution + pluggable publishers: local, Claude Artifact, Confluence, Google Doc (connector.ts: shared headless claude run + PUBLISHED_URL/PRIVATE parsing)
 src/session/review.ts    human-requested persona review startup
 src/session/screenshot.ts screenshot_pr startup (open session PR with boot config → attended screenshot session)
 src/screenshot/          screenshot sessions: session.ts (attended Claude in Chrome spec, tmux launch, wrapper + finalize), url.ts (localhost guard), boot.ts (boot_app + health wait), attach.ts, publish.ts (gh upload + PR body section), tools.ts (MCP registration)
@@ -150,7 +150,7 @@ review/auto-fix on all of a session's PRs or one, and `s` squashes a single PR o
 - Live runs cost money and mutate repos — validate with `tack agent <project>
   "<small task>"` before `tack session create`.
 - **Grok (v1) is headless-only and verify-only.** `loadConfig` rejects it on
-  `supervisor`/`readme`. Tack never installs it (no npm package; `PACKAGE` is
+  `supervisor`/`projection`. Tack never installs it (no npm package; `PACKAGE` is
   partial). Each run writes git-excluded `.grok/config.toml` + `.grok/sandbox.toml`
   into the worktree and refuses repos that track them. `restrict_network` is a
   no-op on macOS. Its streaming-json schema is undocumented, so re-check
@@ -182,7 +182,7 @@ refresh of stale processes without reviving agents. Logic lives in
 
 Release-gated dependencies use `open_pr` with `awaitsRelease` after opening the upstream PR, or `await_release` when the upstream PR opens after the downstream one (it also restarts a timed-out, failed or abandoned link). PR watch waits for a containing GitHub release or tag. If none appears and the upstream merge commit's GitHub CI (check runs plus commit statuses) is settled green, it queues an unversioned bump to the newest published version: right away for repos without version tags, or after 30 minutes for repos that tag. Failed merge-commit CI fails the link. Dependency fixes are uncapped and block draft promotion while they wait. No package registry or configuration setting determines publication; `probeCommitCi` and `scanReleases` (`src/prwatch/dependency.ts`) take an injectable `GhRunner`.
 
-Session READMEs can be linked or unlinked with `tack session readme <id> --link <url>` / `--unlink` or supervisor tools `link_readme` / `unlink_readme`. Regeneration republishes into and overwrites the linked URL when the chosen destination owns it; `--no-publish` keeps the link. `readme.publisher` sets the default destination (`claude-artifact`, `confluence`, `google-doc`, `local`); `--to <kind>` or the dashboard `S` → `D` → `p` picker overrides it for one run, and a plain refresh keeps the destination that owns the current URL. Confluence and Google Docs publishing need the claude runtime plus the user's Atlassian MCP / Google Drive connector (`claude mcp list` shows server names): the publish run sets `inheritUserMcp` (drops `--strict-mcp-config`) but stays read-only and shell-less, allowing only `Read` and the listed connector tools. Every other run keeps strict MCP isolation. Tests inject runners; never make live publish calls. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
+Session projections (`src/projection/`, SPEC "Projections") publish a session's content through named `connections`; publishers take settings from the connection, never from `config.readme` (legacy, mapped at load). Refresh never overwrites hand edits without `--force`; edit and publish make no model call. Publishing is human-triggered only. Tests inject publishers, authors and runners; never make live publish calls.
 
 ## Boot worktree selection
 

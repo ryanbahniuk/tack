@@ -135,7 +135,7 @@ describe("operational repositories", () => {
     expect(all.runs).toBe(3);
     expect(all.tokens).toBe(1165);
     expect(all.total).toBeCloseTo(0.53);
-    expect(all.byKind).toEqual([{ kind: "readme", runs: 1, tokens: 1000, cost: 0.5 }, { kind: "title", runs: 2, tokens: 165, cost: expect.closeTo(0.03) }]);
+    expect(all.byKind).toEqual([{ kind: "projection", runs: 1, tokens: 1000, cost: 0.5 }, { kind: "title", runs: 2, tokens: 165, cost: expect.closeTo(0.03) }]);
     expect(operationalCostSummary("2025-01-01T00:00:00.000Z", db).byKind.map(k => k.kind)).toEqual(["title"]);
     db.close();
   });

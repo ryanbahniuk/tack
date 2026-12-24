@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { CONFIG_PATH, expandHome } from "../paths";
-import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, isHttpMcpServer, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig } from "./schema";
+import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, isHttpMcpServer, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection } from "./schema";
+import { connectionOfKind, withBuiltInConnections } from "../publish/connections";
 import { validateBootDependencies } from "../boot/dependencies";
 
 /**
@@ -23,8 +24,10 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   if (parsed.browser?.chromePath) warnChromePathOnce();
 
   // Normalize once so all consumers see ordered, distinct candidate keys.
+  const { readme: readmeRole, projection: projectionRole, connector, ...requiredRoles } = parsed.roles;
+  if (readmeRole) warnDeprecatedOnce(projectionRole ? "roles.readme is deprecated and ignored because roles.projection is set" : "roles.readme is deprecated; rename it to roles.projection");
   const roles = Object.fromEntries(
-    Object.entries({ ...parsed.roles, readme: parsed.roles.readme ?? parsed.roles.supervisor }).map(([role, value]) => [role, [...new Set(Array.isArray(value) ? value : [value])]]),
+    Object.entries({ ...requiredRoles, projection: projectionRole ?? readmeRole ?? parsed.roles.supervisor, ...(connector ? { connector } : {}) }).map(([role, value]) => [role, [...new Set(Array.isArray(value) ? value : [value])]]),
   ) as ResolvedRoles;
   const models: Model[] = parsed.models.map((model) => {
     if (!model.gateway) return model;
@@ -47,7 +50,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
       throw new Error(
         `roles.${role} = "${incompatible}" uses the grok runtime, which Tack supports for headless runs only (agent, summary, reviews, PR fixes). ` +
           `The ${role} role needs the attended hooks (plan approval, prompt and permission notifications) that only claude implements — pin it to a claude or codex model.` +
-          (role === "readme" && !parsed.roles.readme ? " (roles.readme defaults to roles.supervisor when unset.)" : ""),
+          (role === "projection" && !projectionRole && !readmeRole ? " (roles.projection defaults to roles.supervisor when unset.)" : ""),
       );
     }
   }
@@ -93,6 +96,9 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   }
   validateBootDependencies(parsed.projects);
 
+  const claudeAvailable = () => Boolean(parsed.runtimes.claude || models.some(m => m.runtime === "claude" && !m.gateway) || Bun.which("claude"));
+  const { connections, projections } = resolveProjectionConfig(parsed, claudeAvailable);
+
   const connectorNames = new Set<string>();
   const supervisorConnectors = parsed.supervisorConnectors.map((connector) => {
     if (connectorNames.has(connector.name)) throw new Error(`Duplicate supervisor connector "${connector.name}".`);
@@ -124,11 +130,8 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     models,
     gateways: parsed.gateways,
     roles,
-    readme: {
-      publisher: parsed.readme?.publisher ?? (parsed.runtimes.claude || models.some(m => m.runtime === "claude" && !m.gateway) || Bun.which("claude") ? "claude-artifact" : "local"),
-      ...(parsed.readme?.confluence ? { confluence: parsed.readme.confluence } : {}),
-      ...(parsed.readme?.googleDoc ? { googleDoc: parsed.readme.googleDoc } : {}),
-    },
+    connections,
+    projections,
     personas,
     runtimes: {
       claude: expandBin(parsed.runtimes.claude),
@@ -152,6 +155,36 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     draftPrs: parsed.draftPrs,
     jira: parsed.jira,
   };
+}
+
+function resolveProjectionConfig(parsed: ReturnType<typeof ConfigSchema.parse>, claudeAvailable: () => boolean): { connections: Connection[]; projections: { defaultConnection: string } } {
+  const declared: Connection[] = parsed.connections;
+  const names = new Set<string>();
+  for (const { name } of declared) {
+    if (names.has(name)) throw new Error(`Duplicate connection name "${name}".`);
+    names.add(name);
+  }
+  const legacy = parsed.readme;
+  for (const [key, kind] of [["confluence", "confluence"], ["googleDoc", "google-doc"]] as const) {
+    if (!legacy?.[key]) continue;
+    warnDeprecatedOnce(declared.some(c => c.kind === kind || c.name === kind)
+      ? `readme.${key} is deprecated and ignored because connections defines ${kind}`
+      : `readme.${key} is deprecated; move it to a ${kind} entry in connections`);
+  }
+  const connections = withBuiltInConnections(declared, { confluence: legacy?.confluence, "google-doc": legacy?.googleDoc });
+  if (legacy?.publisher) warnDeprecatedOnce("readme.publisher is deprecated; use projections.defaultConnection");
+  const explicit = parsed.projections?.defaultConnection;
+  if (explicit && !connections.some(c => c.name === explicit))
+    throw new Error(`projections.defaultConnection = "${explicit}" is not a connection. Known: ${connections.map(c => c.name).join(", ")}`);
+  const kind = legacy?.publisher ?? (claudeAvailable() ? "claude-artifact" : "local");
+  return { connections, projections: { defaultConnection: explicit ?? (connectionOfKind({ connections }, kind) ?? connections[0]!).name } };
+}
+
+const warned = new Set<string>();
+function warnDeprecatedOnce(message: string): void {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.warn(`! ${message}`);
 }
 
 function expandSandbox(s: AgentSandbox): AgentSandbox {

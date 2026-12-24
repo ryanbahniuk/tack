@@ -18,7 +18,7 @@ import { costFromPricing, type TokenUsage } from "./pricing";
  * on a new flag.
  *
  * v1 scope: headless runs only (worker, pr_fix and review agents, the read-only
- * `summary` role). Config load refuses grok for `supervisor`/`readme`, whose
+ * `summary` role). Config load refuses grok for `supervisor`/`projection`, whose
  * attended hooks are claude-only, so `interactiveCommand` exists only for the
  * interface.
  *
