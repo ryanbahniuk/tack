@@ -1,5 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { claudeProjectSlug } from "../src/runtimes/claude-paths";
+import { linkSessionDocument } from "../src/session/documents";
 import {
   addSharedContext,
   createSession,
@@ -11,6 +16,7 @@ import {
   migrate,
   recordPrFeedbackDecision,
   setSessionPrBodyRef,
+  setSessionResumeRef,
   setSessionStatus,
   upsertSessionJiraTicket,
   upsertSessionPr,
@@ -202,5 +208,86 @@ describe("readPastSession", () => {
       { author: "bob", sourceKind: "issue_comment", path: null, line: null, decision: "pending", body: "", reply: "", replyUrl: null },
     ]);
     expect(readPastSession("ses_nope")).toBeNull();
+  });
+});
+
+describe("readPastSession documents and conversation", () => {
+  let dir: string;
+  let opts: { home: string; tackHome: string };
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "tack-past-"));
+    opts = { home: join(dir, "home"), tackHome: join(dir, "tack_home") };
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  function supervised(events: unknown[] | null, runtime = "claude", resumeRef: string | null = "ref") {
+    const s = createSession({ title: `${TOKEN} conversation` });
+    getDb().prepare(`UPDATE sessions SET runtime = ? WHERE id = ?`).run(runtime, s.id);
+    if (resumeRef) setSessionResumeRef(s.id, resumeRef);
+    if (events) {
+      const projectDir = join(opts.home, ".claude", "projects", claudeProjectSlug(join(opts.tackHome, "supervisor", s.id)));
+      mkdirSync(projectDir, { recursive: true });
+      writeFileSync(join(projectDir, "ref.jsonl"), events.map((e) => JSON.stringify(e)).join("\n"));
+    }
+    return s;
+  }
+  const event = (type: string, content: unknown, extra = {}) => ({ type, message: { content }, ...extra });
+  const conversation = (id: string, conversationOffset?: number) => {
+    const result = readPastSession(id, { ...opts, conversationOffset })!.conversation;
+    if (!result.available) throw new Error(result.reason);
+    return result;
+  };
+
+  test("returns messages with separate text and tool caps, skipping meta events", () => {
+    const s = supervised([
+      event("user", "question " + "q".repeat(9000)),
+      event("user", "meta secret", { isMeta: true }),
+      event("assistant", [{ type: "tool_use", id: "c1", name: "Read", input: "i".repeat(9000) }]),
+    ]);
+    const { text, totalChars, offset, nextOffset } = conversation(s.id);
+    const [question, call] = text.split("\n\nassistant: ");
+    expect(question).toStartWith("user: question ");
+    expect(question).toHaveLength("user: ".length + 8000);
+    expect(call).toStartWith("Tool call Read (c1)");
+    expect(call).toHaveLength(1500);
+    expect(text).not.toContain("meta secret");
+    expect({ totalChars, offset, nextOffset }).toEqual({ totalChars: text.length, offset: 0, nextOffset: null });
+  });
+
+  test("defaults to the last page and pages earlier parts by offset, beyond the 512 KB report tail", () => {
+    const s = supervised([
+      event("user", "FIRST"),
+      ...Array.from({ length: 100 }, () => event("assistant", "x".repeat(7000))),
+      event("assistant", "LAST"),
+    ]);
+    const last = conversation(s.id);
+    expect(last.totalChars).toBeGreaterThan(512 * 1024);
+    expect(last.offset).toBe(last.totalChars - 20000);
+    expect(last.text).toHaveLength(20000);
+    expect(last.text).toEndWith("LAST");
+    expect(last.nextOffset).toBeNull();
+    const first = conversation(s.id, 0);
+    expect(first.text).toStartWith("user: FIRST");
+    expect(first.nextOffset).toBe(20000);
+    expect(conversation(s.id, first.nextOffset!).offset).toBe(20000);
+    expect(conversation(s.id, last.totalChars + 5)).toMatchObject({ offset: last.totalChars, text: "", nextOffset: null });
+  });
+
+  test("explains why a conversation is unavailable", () => {
+    const reason = (id: string) => {
+      const result = readPastSession(id, opts)!.conversation;
+      return result.available ? "" : result.reason;
+    };
+    expect(reason(supervised([event("user", "hi")], "codex").id)).toContain("codex");
+    expect(reason(supervised(null).id)).toContain("not found");
+    expect(reason(supervised(null, "claude", null).id)).toContain("resume_ref");
+  });
+
+  test("includes the session's linked documents", () => {
+    const s = supervised(null);
+    linkSessionDocument({ sessionId: s.id, input: "https://example.com/spec", addedBy: "human" });
+    expect(readPastSession(s.id, opts)!.documents).toEqual([
+      { id: expect.any(String), kind: "url", title: null, source: "https://example.com/spec", localPath: null, addedBy: "human" },
+    ]);
   });
 });
