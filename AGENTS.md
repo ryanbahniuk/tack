@@ -195,7 +195,7 @@ off, are never enabled by the client, and stops preserve history and worktrees.
 Creates use durable client request IDs. Mirrors live in `mirror_*` tables keyed by
 `(origin_host, id)`, never in the local session tables. Read tools use the
 `REMOTE_TOOLS` allowlist; bump `REMOTE_PROTOCOL_VERSION` when a response shape changes
-incompatibly. Tests inject the transport and ssh runner; never run real ssh.
+incompatibly. Interactive attach runs the remote Tack’s `session resume` over `ssh -t`, independent of remote writes; a marker adjusts only the nested tmux status hint. Tests inject the transport and ssh runner; never run real ssh.
 
 ## Boot worktree selection
 

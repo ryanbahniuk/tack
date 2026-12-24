@@ -123,6 +123,7 @@ import { renderStreamEvent, type Pending } from "../src/cli/render";
 import { captureViaEditor, openInEditor, openWorktreeInEditor } from "../src/util/editor";
 import { runCoordinationServer } from "../src/mcp/coordination-server";
 import { RemoteMirror } from "../src/remote/mirror";
+import { attachRemote } from "../src/remote/attach";
 import { randomUUID } from "node:crypto";
 import { runRemoteServer } from "../src/remote/mcp-server";
 import { preflightHost } from "../src/remote/preflight";
@@ -1183,10 +1184,16 @@ const sessionCreate = defineCommand({
       }
       if (!problem) throw new Error("A problem is required for a remote session");
       const mirror = new RemoteMirror([host]);
+      let session: unknown;
       try {
-        const session = await mirror.write(host.name, "create_session", { problem, client_request_id: randomUUID() });
+        session = await mirror.write(host.name, "create_session", { problem, client_request_id: randomUUID() });
         console.log(JSON.stringify(session));
       } finally { await mirror.close(); }
+      if (process.stdin.isTTY && process.stdout.isTTY) {
+        const id = (session as { id?: unknown })?.id;
+        if (typeof id !== "string") throw new Error("Remote creation returned no session id");
+        attachRemote(host, id);
+      }
       return;
     }
     await recoverAttachedSourceCost();
@@ -1307,16 +1314,25 @@ const sessionResume = defineCommand({
   },
   args: {
     session: { type: "positional", required: false, description: "Session id" },
+    host: { type: "string", description: "Resume on a configured remote host" },
     "from-env": { type: "boolean", description: "Resume the session in TACK_ATTACHED_SESSION (used by the tmux prefix R shortcut)" },
     message: { type: "string", alias: "m", description: "Seed a message on resume (foreground) or the follow-up (--background)" },
     background: { type: "boolean", alias: "b", description: "Resume headless & detached instead of interactively" },
   },
   async run({ args }) {
-    await recoverAttachedSourceCost();
     const sessionId = args.session ?? (args["from-env"] ? process.env.TACK_ATTACHED_SESSION : undefined);
     if (args["from-env"] && !sessionId) throw new Error("TACK_ATTACHED_SESSION is not set");
     if (!sessionId) throw new Error("Pass a session id or --from-env");
     const id = String(sessionId);
+    if (args.host) {
+      if (args.background || args.message || args["from-env"]) throw new Error("Remote resume does not support background, message, or from-env options");
+      const config = await loadConfig();
+      const host = config.hosts?.find((h) => h.name === args.host);
+      if (!host) throw new Error(`Unknown remote host ${args.host}`);
+      attachRemote(host, id);
+      return;
+    }
+    await recoverAttachedSourceCost();
     requireSession(id);
     const message = args.message !== undefined ? String(args.message).trim() : undefined;
 
