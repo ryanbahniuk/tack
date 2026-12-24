@@ -90,6 +90,7 @@ export interface RunOptions {
    * this. See `approvalPrompt` for the wording shown on that prompt.
    */
   approvalTools?: string[];
+  extraAutoAllowServers?: { name: string; exclude: string[] }[];
   /**
    * The human-facing message shown on the `approvalTools` confirmation prompt (e.g.
    * "Open a PR for this?"). Supplied as the hook's `permissionDecisionReason` so the

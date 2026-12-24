@@ -1,12 +1,12 @@
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, normalize } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, normalize } from "node:path";
 import type { TackConfig } from "../config/schema";
 import { agentScreenshotsDir, readArtifact, screenshotArtifactPath, writeScreenshotArtifact } from "../artifacts/store";
 import { getSessionDocument } from "../db";
 import { linkSessionDocument, unlinkSessionDocument } from "../session/documents";
 import { screenshotSlug } from "./url";
 
-export const MAX_SCREENSHOTS = 5;
+export const MAX_SCREENSHOTS = 8;
 export const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
 
 /** `path` is the capture the model named; `file` is Tack's copy of it, which is what
@@ -45,7 +45,11 @@ export function writeScreenshotPublish(sessionId: string, agentId: string, recor
 /** `read_agent_output`'s view: what was attached and, once published, where it lives. */
 export function screenshotOutput(sessionId: string, agentId: string) {
   const publish = readScreenshotPublish(sessionId, agentId);
+  const entries = readScreenshotManifest(sessionId, agentId);
+  const checks = readChecks(sessionId, agentId).map(c => { const shot = entries.find(e => e.path === c.screenshotPath); return { title: c.title, status: c.status, expected: c.expected, actual: c.actual, ...(shot && publish?.urls[shot.docId] ? { url: publish.urls[shot.docId] } : {}) }; });
+  const checkSummary = { pass: checks.filter(c => c.status === "pass").length, fail: checks.filter(c => c.status === "fail").length, blocked: checks.filter(c => c.status === "blocked").length };
   return {
+    frontend: readFrontend(sessionId, agentId), checks, checkSummary,
     screenshots: readScreenshotManifest(sessionId, agentId).map(({ docId, path, caption }) => ({ docId, path, caption, ...(publish?.urls[docId] ? { url: publish.urls[docId] } : {}) })),
     ...(publish ? { screenshotPublish: { status: publish.status, ...(publish.error ? { error: publish.error } : {}) } } : {}),
   };
@@ -136,4 +140,29 @@ export function carryOverScreenshots(sessionId: string, fromAgentId: string, toA
   const entries = readScreenshotManifest(sessionId, fromAgentId).filter((e) => getSessionDocument(e.docId)).slice(0, MAX_SCREENSHOTS);
   if (entries.length) writeScreenshotManifest(sessionId, toAgentId, entries);
   return entries;
+}
+
+export interface VerificationCheck { title: string; expected: string; actual: string; status: "pass" | "fail" | "blocked"; steps?: string; screenshotPath?: string }
+const verificationPath = (sessionId: string, agentId: string, name: string) => join(dirname(agentScreenshotsDir(sessionId, agentId)), name);
+export function readFrontend(sessionId: string, agentId: string): string | undefined {
+  try { return JSON.parse(readFileSync(verificationPath(sessionId, agentId, "verification.json"), "utf8")).frontend; } catch { return undefined; }
+}
+export function writeFrontend(sessionId: string, agentId: string, frontend: string): void {
+  const path = verificationPath(sessionId, agentId, "verification.json");
+  mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify({ frontend }));
+}
+export function readChecks(sessionId: string, agentId: string): VerificationCheck[] {
+  try { return JSON.parse(readFileSync(verificationPath(sessionId, agentId, "verification.checks.json"), "utf8")); } catch { return []; }
+}
+export function writeChecks(sessionId: string, agentId: string, checks: VerificationCheck[]): void {
+  const path = verificationPath(sessionId, agentId, "verification.checks.json");
+  mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(checks, null, 2));
+}
+export function recordCheck(sessionId: string, agentId: string, check: VerificationCheck): VerificationCheck[] {
+  if (!check.title.trim() || !check.expected.trim() || !check.actual.trim() || !["pass", "fail", "blocked"].includes(check.status)) throw new Error("A title, expected result, actual result and valid status are required.");
+  if (check.screenshotPath !== undefined && !readScreenshotManifest(sessionId, agentId).some(e => e.path === check.screenshotPath)) throw new Error("screenshotPath must match an attached screenshot path.");
+  const checks = readChecks(sessionId, agentId); const index = checks.findIndex(c => c.title === check.title);
+  if (index < 0 && checks.length >= 30) throw new Error("At most 30 checks may be recorded.");
+  if (index < 0) checks.push(check); else checks[index] = check;
+  writeChecks(sessionId, agentId, checks); return checks;
 }

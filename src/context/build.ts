@@ -267,6 +267,9 @@ export interface ScreenshotSessionContextParts {
   prompt: string;
   /** Captions attached by an earlier run on this PR that never published. */
   carriedOver?: string[];
+  frontend?: string;
+  changedFiles?: string[];
+  carriedChecks?: { title: string; status: string }[];
 }
 
 /**
@@ -278,50 +281,29 @@ export interface ScreenshotSessionContextParts {
 export function buildScreenshotSessionContext(parts: ScreenshotSessionContextParts): string {
   const n = parts.pr.number ?? "?";
   const sections = [
+    `# Tack frontend verification session\n\nPR #${n} (${parts.pr.url}); head branch: ${parts.pr.headBranch}; project: ${parts.projectName}; frontend: ${parts.frontend ?? parts.projectName}.\nYou are read-only and use Claude in Chrome with the human present.`,
+    ...(parts.changedFiles ? [`## Changed files\n\n${parts.changedFiles.slice(0, 100).map(f => `- ${f}`).join("\n")}${parts.changedFiles.length > 100 ? `\n+${parts.changedFiles.length - 100} more` : ""}`] : []),
+    `## What to verify\n\n${parts.prompt.trim()}`,
     [
-      "# Tack screenshot session",
-      "",
-      `This is an attended screenshot session for PR #${n} (${parts.pr.url}) in project ${parts.projectName}.`,
-      `Your working directory is checked out at the PR's head (\`${parts.pr.headBranch}\`). The human is here with you,`,
-      "and you take screenshots in their real Chrome through Claude in Chrome (the `mcp__claude-in-chrome__*` tools).",
-      "You are read-only: you can't edit files or run shell commands. Tack's `tack` tools boot the app and publish.",
-    ].join("\n"),
-    ["## What to show", "", parts.prompt.trim() || "(no description given; ask the human what to capture)"].join("\n"),
-    [
-      "## Steps",
-      "",
-      "1. If the `mcp__claude-in-chrome__*` tools are missing, tell the human to connect Claude in Chrome (run `/chrome`,",
-      "   with Chrome open and the extension installed and signed in) and stop until they say it is connected.",
-      "2. Call `boot_app`. The project's declared boot dependencies boot with it; pass `projects` only for other projects it needs. Use the returned `url`.",
+      "## Steps", "",
+      "1. If the `mcp__claude-in-chrome__*` tools are missing, tell the human to connect Claude in Chrome with `/chrome`, with Chrome open and the extension installed and signed in; stop until connected.",
+      "2. Call `boot_app`. The project's declared boot dependencies and resolved frontend boot with it; pass `projects` only for other projects it needs. Use the frontend's returned `url`.",
       "   If a project is not `ready`/`started`, stop and report its `error` and `logTail` verbatim.",
-      "3. Call `tabs_context_mcp`, then `tabs_create_mcp` to open a new tab, and navigate that tab to the url.",
-      "   Never use or navigate the human's existing tabs.",
-      "4. Only open http(s) pages on localhost, 127.0.0.1 or [::1]; Tack blocks anything else.",
-      "5. Reach the state to show. Never type credentials or real member data; rely on the project's boot",
-      "   environment (e.g. `AUTH_MODE=dev`) for sign-in, and if the app demands a real login, stop and say so.",
-      "6. Capture with the `computer` tool, action `screenshot`, with `save_to_disk: true`, and look at the image.",
-      "   Retake it if it shows a loading state, an error page, a login screen or the wrong view.",
-      "7. Call `attach_screenshot` with the saved file's absolute path and a one-sentence caption of what it shows",
-      "   (at most 5; 1–3 is best).",
-      "8. Call `finish_screenshots` once to publish them to the PR description, then tell",
-      "   the human they can exit (`/exit`).",
+      "3. Call `tabs_context_mcp`, then open a new tab with `tabs_create_mcp` and navigate that tab to the url. Never use the human's existing tabs.",
+      "4. Build a short test plan from the changed files and prompt: the happy path plus relevant edge cases, including empty or zero states, validation and boundary inputs, long text, error responses, permission or role differences, navigation and refresh, and loading states. If the request is screenshots-only, skip edge-case testing.",
+      "5. Run each check and call `record_check` with its expected and actual result and status.",
+      "6. At key states and every failure, capture with the `computer` tool, action `screenshot`, with `save_to_disk: true`, and look at the image. Retake it if it shows a loading state, an error page, a login screen or the wrong view. Call `attach_screenshot` with the absolute path and caption, up to 8.",
+      "7. Call `finish_verification` once to publish, then tell the human they can exit (`/exit`).",
     ].join("\n"),
     [
-      "## Rules",
-      "",
-      "- Never run `gh` or call GitHub yourself; `finish_screenshots` publishes. Nothing is published if the session",
-      "  ends without it.",
-      "- Don't reuse the human's tabs, read their other sites, or change browser settings.",
-      "- If boot or the browser fails, stop and report the exact error instead of working around it.",
+      "## Rules", "",
+      "- Only open http(s) pages on localhost, 127.0.0.1 or [::1]. Never use the human's existing tabs, read their other sites, or change browser settings.",
+      "- Never type credentials or real member data; rely on the project's boot environment (e.g. `AUTH_MODE=dev`) for sign-in. If the app demands a real login, stop and say so.",
+      "- Never run `gh` or call GitHub yourself; `finish_verification` publishes. Nothing is published if the session ends without it.",
+      "- If boot or the browser fails, stop and report the exact error verbatim instead of working around it.",
     ].join("\n"),
   ];
-  if (parts.carriedOver?.length)
-    sections.push([
-      "## Already attached",
-      "",
-      "An earlier session for this PR attached these and never published them. They count toward the 5; publish them",
-      "with `finish_screenshots`, or attach replacements first:",
-      ...parts.carriedOver.map((c) => `- ${c}`),
-    ].join("\n"));
+  if (parts.carriedOver?.length) sections.push(["## Already attached", "", "These count toward the 8; publish them with `finish_verification`, or attach replacements first:", ...parts.carriedOver.map(c => `- ${c}`)].join("\n"));
+  if (parts.carriedChecks?.length) sections.push(["## Carried-over checks", "", "Re-record a check by title to replace it:", ...parts.carriedChecks.map(c => `- ${c.title}: ${c.status}`)].join("\n"));
   return writeContextFile(parts.sessionId, `${parts.agentId}-screenshot`, sections.join("\n\n") + "\n");
 }

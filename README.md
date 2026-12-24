@@ -392,7 +392,7 @@ chat, use `/review <persona> [focus…]` and `/pr-fix [on|off]`.
 
 </details>
 
-### PR screenshots (Claude in Chrome)
+### Frontend verification (Claude in Chrome)
 
 Waiting screenshot sessions appear in the dashboard Inbox; press Enter to attach.
 
@@ -405,11 +405,11 @@ PR's project needs [`boot`](#projects), and the session only runs on a claude mo
 (`roles.agent` when it is one, otherwise your first configured claude model).
 
 ```bash
-tack session screenshot <session> --pr <n> [--prompt "what to show"] [--model <key>]
-tack session screenshot <session> --attach <agentId>     # join one the supervisor started
+tack session verify <session> --pr <n> --prompt "what to verify" [--frontend <project>] [--model <key>] [--replace]
+tack session verify <session> --attach <agentId>     # join one the supervisor started
 ```
 
-Ask the supervisor for screenshots and it calls `screenshot_pr`. That checks out the
+Ask the supervisor for screenshots and it calls `verify_pr`. That checks out the
 PR head and parks the session in tmux. If your terminal is attached to the supervisor,
 Tack switches it to the screenshot session and returns it to the supervisor when the
 session ends. Otherwise, use the returned `--attach` command. In the dashboard's agent picker (`v`), press `a` or
@@ -418,14 +418,13 @@ runs the session in your terminal.
 
 In the session, Claude boots the app through Tack's `boot_app`, along with the projects
 its `boot.dependsOn` declares (e.g. the API a frontend calls), opens it in a **new
-tab** and captures it. Dependency servers the run started are stopped when it ends;
+tab** and builds a short test plan for the happy path and relevant edge cases. It records pass, fail or blocked checks and captures key states and every failure. A screenshots-only request skips edge-case testing. Dependency servers the run started are stopped when it ends;
 ones that were already running stay up. Navigation is limited to http(s) on `localhost`, `127.0.0.1`
 and `[::1]`: a hook denies any other URL. The session can't edit files or run shell
-commands, and it leaves Claude Code's and the extension's own permission prompts in
-place. Claude attaches and publishes without a Tack prompt. Publishing uploads the images to the `tack/screenshots/<session>`
-branch and rewrites only the PR description's Screenshots block, never the PR branch.
+commands. Chrome tools are allowed while navigation remains restricted to localhost. Publishing requires human approval. Publishing uploads the images to the `tack/screenshots/<session>`
+branch and rewrites only the marked PR description block, never the PR branch. With checks, it publishes a frontend verification summary with counts and results followed by screenshots; without checks it retains the Screenshots format.
 If you exit before finishing, nothing is published and the run shows `not published`.
-Running it again for the same PR carries the attachments over. If the Claude in Chrome
+Running it again for the same PR carries checks and attachments over. If the Claude in Chrome
 tools are missing, run `/chrome` in the session to connect the extension.
 
 ---

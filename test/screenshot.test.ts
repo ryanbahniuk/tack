@@ -16,7 +16,7 @@ import { agentScreenshotsDir, readArtifact } from "../src/artifacts/store";
 import { createCoordinationServer } from "../src/mcp/coordination-server";
 import { SCREENSHOT_TOOLS } from "../src/screenshot/tools";
 import { isAllowedBrowserUrl, screenshotSlug, screenshotUrlGuardDecision } from "../src/screenshot/url";
-import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, readScreenshotPublish, screenshotOutput } from "../src/screenshot/attach";
+import { MAX_SCREENSHOTS, attachScreenshot, readScreenshotManifest, readScreenshotPublish, screenshotOutput, recordCheck, readChecks, writeFrontend } from "../src/screenshot/attach";
 import { ensureScreenshotBranch, finishScreenshots, publishScreenshots, screenshotBranch, SCREENSHOTS_END, SCREENSHOTS_START, upsertScreenshotSection } from "../src/screenshot/publish";
 import {
   SCREENSHOT_KICKOFF, bringClientsToScreenshot, returnClientsToSupervisor, runScreenshotSession, screenshotModel, screenshotRunOptions,
@@ -60,7 +60,7 @@ const CODEX = { key: "gpt", provider: "openai", name: "G", version: "1", runtime
 
 function config(boot = true, over: { models?: object[]; agent?: string[] } = {}): TackConfig {
   return {
-    projects: [{ name: "web", path: "/repo/web", description: "", ...(boot ? { boot: { run: "bun dev", url: "http://localhost:3000" } } : {}) }],
+    projects: [{ name: "web", path: "/repo/web", description: "", frontend: true, ...(boot ? { boot: { run: "bun dev", url: "http://localhost:3000" } } : {}) }],
     models: over.models ?? [CLAUDE],
     roles: { supervisor: ["m"], agent: over.agent ?? ["m"], summary: ["m"], readme: ["m"] },
     personas: [], bootRecipes: {}, readAllowlist: [], supervisorMcpServers: [], supervisorConnectors: [], runtimes: {},
@@ -82,12 +82,9 @@ describe("localhost URL guard", () => {
 
   const hook = (tool_name: string, tool_input: unknown) => screenshotUrlGuardDecision(JSON.stringify({ tool_name, tool_input }));
 
-  test("navigate and tabs_create_mcp to a local app are left to the normal permission prompts", () => {
-    expect(hook("mcp__claude-in-chrome__navigate", { url: "http://localhost:3000/settings", tabId: 4 })).toBeNull();
-    expect(hook("mcp__claude-in-chrome__navigate", { url: "localhost:3000" })).toBeNull();
-    expect(hook("mcp__claude-in-chrome__navigate", { url: "back", tabId: 4 })).toBeNull();
-    expect(hook("mcp__claude-in-chrome__tabs_create_mcp", {})).toBeNull();
-    expect(hook("mcp__claude-in-chrome__tabs_create_mcp", { url: "http://127.0.0.1:5173" })).toBeNull();
+  test("navigation to localhost is explicitly allowed", () => {
+    for (const input of [{ url: "http://localhost:3000" }, { url: "back" }, {}])
+      expect(hook("mcp__claude-in-chrome__navigate", input)?.permissionDecision).toBe("allow");
   });
 
   test("any other URL on a navigation tool is denied with a reason", () => {
@@ -157,10 +154,10 @@ describe("attended screenshot spec", () => {
     expect(mcp.tack.args.slice(-3)).toEqual(["__mcp", "ses_s", "agt_s"]);
     const s = settings();
     expect(s.permissions.allow).toEqual(["mcp__tack"]);
-    expect(s.permissions.ask).toBeUndefined();
+    expect(s.permissions.ask).toEqual(["mcp__tack__finish_verification", "mcp__tack__finish_screenshots"]);
     const hooks = s.hooks.PreToolUse as Hook[];
     const allow = hooks.find((h) => h.hooks[0]!.command.includes('"permissionDecision":"allow"'))!;
-    for (const tool of ["boot_app", "attach_screenshot", "finish_screenshots"])
+    for (const tool of ["boot_app", "attach_screenshot", "record_check"])
       expect(new RegExp(allow.matcher).test(`mcp__tack__${tool}`)).toBe(true);
     expect(hooks.some((h) => h.hooks.some((x) => x.command.includes("__screenshot-approve")))).toBe(false);
   });
@@ -356,6 +353,7 @@ describe("publishing screenshots to the PR", () => {
     expect(calls.some((c) => c.join(" ").includes("feature"))).toBe(false);
     expect(readArtifact(getSessionPr(pr.id)!.body_ref)).toBe(patch[5]!.slice("body=".length));
     expect(screenshotOutput(session.id, agent.id)).toEqual({
+      frontend: undefined, checks: [], checkSummary: { pass: 0, fail: 0, blocked: 0 },
       screenshots: [{ docId, path: join(dir, "home.png"), caption: "Home page", url }],
       screenshotPublish: { status: "published" },
     });
@@ -442,7 +440,7 @@ describe("finish_screenshots", () => {
       const result = await client.callTool({ name: "finish_screenshots", arguments: {} });
       const body = JSON.parse((result.content as { text: string }[])[0]!.text);
       expect(body).toMatchObject({ status: "published" });
-      expect(body.next).toContain("can exit");
+      expect(body.next).toContain("/exit");
     } finally { await client.close(); cleanup(); unboot.mockRestore(); }
   });
 });
@@ -467,7 +465,7 @@ describe("screenshot client handoff", () => {
     const calls: string[] = [];
     const deps = { clients: (name: string) => { calls.push(name); return ["a", "b"]; }, switch: (client: string, target: string) => { calls.push(`${client}:${target}`); return client === "a"; }, statusHint: (id: string, command?: string) => { calls.push(`${id}:${command}`); }, hasSession: () => false };
     expect(bringClientsToScreenshot("ses", "agt", deps)).toBe(1);
-    expect(calls).toEqual(["tack-ses", "a:tack-shot-agt", "b:tack-shot-agt", "shot-agt:tack session screenshot ses --attach agt"]);
+    expect(calls).toEqual(["tack-ses", "a:tack-shot-agt", "b:tack-shot-agt", "shot-agt:tack session verify ses --attach agt"]);
     calls.length = 0;
     expect(returnClientsToSupervisor("ses", "agt", deps)).toBe(0);
     expect(calls).toEqual([]);
@@ -564,11 +562,12 @@ describe("attended screenshot session wrapper", () => {
     let body = "";
     const writer = spyOn(store, "writeContextFile").mockImplementation((_s, _n, text) => { body = text; return "/dev/null"; });
     try {
-      buildScreenshotSessionContext({ sessionId: "ses_ctx", agentId: "agt_ctx", projectName: "web", pr: { number: 12, url: "https://github.com/acme/web/pull/12", headBranch: "feature" }, prompt: "the settings page", carriedOver: ["Home"] });
+      buildScreenshotSessionContext({ sessionId: "ses_ctx", agentId: "agt_ctx", projectName: "web", pr: { number: 12, url: "https://github.com/acme/web/pull/12", headBranch: "feature" }, prompt: "the settings page", carriedOver: ["Home"], changedFiles: ["src/page.tsx"], frontend: "web" });
     } finally { writer.mockRestore(); }
-    expect(body).toContain("screenshot session for PR #12");
+    expect(body).toContain("PR #12");
     expect(body).toContain("the settings page");
-    for (const text of ["`boot_app`", "`tabs_context_mcp`", "`tabs_create_mcp`", "`save_to_disk: true`", "`attach_screenshot`", "`finish_screenshots`", "`/chrome`", "localhost, 127.0.0.1 or [::1]", "Never type credentials or real member data"])
+    expect(body).toContain("src/page.tsx");
+    for (const text of ["boot_app", "tabs_context_mcp", "tabs_create_mcp", "save_to_disk: true", "attach_screenshot", "finish_verification", "/chrome", "localhost, 127.0.0.1 or [::1]", "Never type credentials or real member data"])
       expect(body).toContain(text);
     expect(body).toContain("- Home");
     expect(body).not.toContain("headless");
@@ -578,6 +577,33 @@ describe("attended screenshot session wrapper", () => {
 describe("startScreenshot", () => {
   const ok = () => ({ ok: true as const });
   const worktree = (() => ({ repo: "/repo/web", path: "/wt/shot", branch: "tack/shot", base: "abc" })) as any;
+  test("resolves frontend dependencies and refuses invalid or ambiguous choices before creating a row", () => {
+    const { session, agent } = fixture(); setAgentStatus(agent.id, "done");
+    const cfg = config(); cfg.projects[0]!.frontend = false;
+    const web = { ...cfg.projects[0]!, name: "ui", frontend: true, boot: { ...cfg.projects[0]!.boot!, dependsOn: ["web"] } };
+    const deps = { checkModel: ok, worktree, launch: () => false };
+    const fallback = startScreenshot(cfg, session.id, { pr: 12, prompt: "x" }, deps);
+    expect(fallback.frontend).toBe("web");
+    expect(fallback.note).toContain("No frontend: true project was found");
+    setAgentStatus(fallback.agentId, "done");
+    const boot = cfg.projects[0]!.boot!;
+    cfg.projects[0]!.boot = { ...boot, url: undefined };
+    expect(() => startScreenshot(cfg, session.id, { pr: 12, prompt: "x" }, deps)).toThrow("no boot URL");
+    cfg.projects[0]!.boot = { ...boot, url: undefined, recipe: "with-url" };
+    cfg.bootRecipes["with-url"] = { url: "http://localhost:3000" } as any;
+    const recipeFallback = startScreenshot(cfg, session.id, { pr: 12, prompt: "x" }, deps);
+    expect(recipeFallback.frontend).toBe("web");
+    setAgentStatus(recipeFallback.agentId, "done");
+    cfg.projects[0]!.boot = boot;
+    expect(() => startScreenshot(cfg, session.id, { pr: 12, prompt: "x", frontend: "web" }, deps)).toThrow("frontend project with boot");
+    cfg.projects.push(web, { ...web, name: "other" });
+    expect(() => startScreenshot(cfg, session.id, { pr: 12, prompt: "x" }, deps)).toThrow("ui, other");
+    cfg.projects.pop();
+    const selected = startScreenshot(cfg, session.id, { pr: 12, prompt: "x" }, deps);
+    expect(selected.frontend).toBe("ui");
+    setAgentStatus(selected.agentId, "done");
+    expect(startScreenshot(cfg, session.id, { pr: 12, prompt: "x", frontend: "ui" }, deps).frontend).toBe("ui");
+  });
   test("refuses closed PRs, projects without boot, and a busy PR", () => {
     const closed = fixture({ state: "closed" });
     expect(() => startScreenshot(config(), closed.session.id, { pr: 12, prompt: "x" }, { checkModel: ok, worktree, launch: () => true })).toThrow("only open session PRs");
@@ -595,7 +621,7 @@ describe("startScreenshot", () => {
     const launched: string[] = [];
     try {
       const result = startScreenshot(config(), session.id, { pr: 12, prompt: "the settings page" }, { checkModel: ok, worktree, launch: (_s, a) => { launched.push(a.worktree_path!); return true; } });
-      expect(result).toMatchObject({ pr: 12, model: "m", launched: true, attach: `tack session screenshot ${session.id} --attach ${result.agentId}` });
+      expect(result).toMatchObject({ pr: 12, model: "m", launched: true, attach: `tack session verify ${session.id} --attach ${result.agentId}` });
       expect(result.note).toContain("Chrome open and the Claude in Chrome extension connected");
       expect(launched).toEqual(["/wt/shot"]);
       expect(runner).not.toHaveBeenCalled();
@@ -633,10 +659,12 @@ describe("startScreenshot", () => {
     const dir = scratch();
     writeFileSync(join(dir, "a.png"), PNG);
     attachScreenshot({ sessionId: session.id, agentId: agent.id, path: join(dir, "a.png"), caption: "Home" });
+    recordCheck(session.id, agent.id, { title: "Home", expected: "visible", actual: "visible", status: "pass" });
     stopAgent(agent.id);
     expect(readScreenshotPublish(session.id, agent.id)?.status).toBe("not_published");
     const result = startScreenshot(config(), session.id, { pr: 12, prompt: "x" }, { checkModel: ok, worktree, launch: () => true });
     expect(result.carriedOver).toBe(1);
+    expect(readChecks(session.id, result.agentId)[0]?.title).toBe("Home");
     expect(readScreenshotManifest(session.id, result.agentId).map((e) => e.caption)).toEqual(["Home"]);
   });
 
@@ -722,7 +750,7 @@ describe("stopping screenshot sessions", () => {
     const { session, agent, pr } = fixture();
     setAgentActivity(agent.id, "waiting for the human to attach");
     const live = screenshotLiveState(session.id, getAgent(agent.id)!, { attached: () => true });
-    expect(live).toEqual({ prNumber: 12, activity: "waiting for the human to attach", attached: true, attach: `tack session screenshot ${session.id} --attach ${agent.id}` });
+    expect(live).toEqual({ prNumber: 12, activity: "waiting for the human to attach", attached: true, attach: `tack session verify ${session.id} --attach ${agent.id}` });
     setAgentStatus(agent.id, "stopped");
     const ended = screenshotLiveState(session.id, getAgent(agent.id)!, { attached: () => true });
     expect(ended).toEqual({ prNumber: 12, activity: "waiting for the human to attach" });
@@ -738,16 +766,36 @@ describe("stopping screenshot sessions", () => {
     finally { await client.close(); }
   }
 
+  test("legacy supervisor tool aliases share the primary handlers", async () => {
+    const { session, agent } = fixture();
+    approveSessionPlan(session.id);
+    for (const [primary, alias, args] of [
+      ["verify_pr", "screenshot_pr", { pr: 999, prompt: "check" }],
+      ["focus_verification", "focus_screenshot", { agentId: "missing" }],
+      ["stop_verification", "stop_screenshot", { agentId: "missing" }],
+    ] as const) {
+      const a = await callSupervisor(session.id, primary, args);
+      const b = await callSupervisor(session.id, alias, args);
+      expect(b).toEqual(a);
+      expect(a.isError).toBe(true);
+    }
+    setAgentStatus(agent.id, "stopped");
+    const primary = await callSupervisor(session.id, "stop_verification", { agentId: agent.id });
+    const alias = await callSupervisor(session.id, "stop_screenshot", { agentId: agent.id });
+    expect(alias).toEqual(primary);
+    expect(alias.isError).not.toBe(true);
+  });
+
   test("focus_screenshot refuses ended sessions naming screenshot_pr, and check_agents shows screenshot fields", async () => {
     const { session, agent } = fixture();
     approveSessionPlan(session.id);
     const live = await callSupervisor(session.id, "check_agents", {});
     expect(live.content[0]!.text).toMatch(/"prNumber":\s*12/);
-    expect(live.content[0]!.text).toContain(`tack session screenshot ${session.id} --attach ${agent.id}`);
+    expect(live.content[0]!.text).toContain(`tack session verify ${session.id} --attach ${agent.id}`);
     setAgentStatus(agent.id, "stopped");
     const refused = await callSupervisor(session.id, "focus_screenshot", { agentId: agent.id });
     expect(refused.isError).toBe(true);
-    expect(refused.content[0]!.text).toContain("screenshot_pr");
+    expect(refused.content[0]!.text).toContain("verify_pr");
   });
 });
 
@@ -792,6 +840,15 @@ describe("coordination server", () => {
     expect(results[0]!.error).toContain("ses_other");
     expect(results[0]!.error).not.toContain("ask the human");
     expect(results.find((r) => r.project === "api")).toMatchObject({ status: "failed", error: "Unknown project api." });
+  });
+  test("boot_app adds the resolved frontend while pinning the PR project", async () => {
+    const { session, agent } = fixture();
+    const cfg = config(); cfg.projects.push({ ...cfg.projects[0]!, name: "ui", boot: { ...cfg.projects[0]!.boot!, dependsOn: ["web"] } });
+    writeFrontend(session.id, agent.id, "ui");
+    const seen: any[] = [];
+    await screenshotBoot.bootForAgent(cfg, session.id, agent.id, [], { boot: ((_c: TackConfig, _s: string, opts: any) => { seen.push(opts); return []; }) as any });
+    expect(seen[0].projects).toEqual(["web", "ui"]);
+    expect(seen[0].agents.web).toBe(agent.id);
   });
   test("boot_app replaces a running server with the screenshot checkout", async () => {
     const { session, agent } = fixture();
@@ -1071,5 +1128,33 @@ describe("browser.chromePath", () => {
       expect(loaded).not.toHaveProperty("browser");
       expect(warn.mock.calls.filter((c) => String(c[0]).includes(CHROME_PATH_DEPRECATION))).toHaveLength(1);
     } finally { warn.mockRestore(); }
+  });
+});
+
+describe("verification checks", () => {
+  test("validates, replaces and caps checks", () => {
+    const { session, agent } = fixture();
+    const check = { title: "Home", expected: "shown", actual: "shown", status: "pass" as const };
+    expect(() => recordCheck(session.id, agent.id, { ...check, screenshotPath: "/missing" })).toThrow("attached screenshot");
+    recordCheck(session.id, agent.id, check);
+    recordCheck(session.id, agent.id, { ...check, actual: "missing", status: "fail" });
+    expect(readChecks(session.id, agent.id)).toHaveLength(1);
+    expect(readChecks(session.id, agent.id)[0]!.status).toBe("fail");
+    for (let i = 1; i < 30; i++) recordCheck(session.id, agent.id, { ...check, title: `Check ${i}` });
+    expect(() => recordCheck(session.id, agent.id, { ...check, title: "overflow" })).toThrow("30");
+  });
+  test("publishes failures first with counts", () => {
+    const result = upsertScreenshotSection("", [], [
+      { title: "Works", expected: "yes", actual: "yes", status: "pass" },
+      { title: "Broken", expected: "yes", actual: "no", status: "fail" },
+    ], "web");
+    expect(result).toContain("## Frontend verification");
+    expect(result).toContain("Frontend: web · 1 pass, 1 fail, 0 blocked");
+    expect(result.indexOf("❌ Broken")).toBeLessThan(result.indexOf("✅ Works"));
+  });
+  test("Chrome allow hook excludes navigation and publishing is gated", () => {
+    const opts = screenshotRunOptions({ sessionId: "s", agentId: "a", cwd: "/tmp", model: CLAUDE as Model, bin: "claude", contextFile: "/tmp/c", sessionRef: "r" });
+    expect(opts.approvalTools).toContain("mcp__tack__finish_verification");
+    expect(opts.extraAutoAllowServers?.[0]?.exclude).toContain("mcp__claude-in-chrome__navigate");
   });
 });

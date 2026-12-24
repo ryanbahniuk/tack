@@ -326,10 +326,10 @@ type Launch =
   | { kind: "config" }
   | { kind: "output"; ref: string; title: string }
   | { kind: "follow"; agentId: string }
-  /** Join a pending or running attended screenshot session. */
+  /** Join a pending or running attended verification session. */
   | { kind: "screenshot"; sessionId: string; agentId: string };
 
-/** A screenshot session the human can still join from the agent picker. */
+/** A verification session the human can still join from the agent picker. */
 export function screenshotAttachable(a: Pick<AgentRow, "kind" | "status">): boolean {
   return a.kind === "screenshot" && (a.status === "pending" || a.status === "running");
 }
@@ -1549,12 +1549,12 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           onLaunch({ kind: "screenshot", sessionId: a.session_id, agentId: a.id });
           return exit();
         }
-        if (input === "a") return setRowStatus(pickerView.session.id, "info", a ? `${a.id} is not a pending or running screenshot session` : "no agent selected");
+        if (input === "a") return setRowStatus(pickerView.session.id, "info", a ? `${a.id} is not a pending or running verification session` : "no agent selected");
       }
       if (input === "x") {
         const a = agents[Math.min(agentCursor, agents.length - 1)];
         if (a && screenshotAttachable(a)) return setConfirm({ action: "stopScreenshot", sessionId: a.session_id, agentId: a.id });
-        return setRowStatus(pickerView.session.id, "info", a ? `${a.id} is not a pending or running screenshot session` : "no agent selected");
+        return setRowStatus(pickerView.session.id, "info", a ? `${a.id} is not a pending or running verification session` : "no agent selected");
       }
       if (key.return || input === "o" || input === "v") {
         const a = agents[Math.min(agentCursor, agents.length - 1)];
@@ -1712,7 +1712,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     : confirm.action === "discard"
     ? `Discard ${confirm.label}? ${confirm.risk.length ? `Loses ${confirm.risk.join(", ")}.` : "Nothing uncommitted or unpushed."} Removes its worktree and local branch; remote branches are kept. (y/N)`
     : confirm.action === "stopScreenshot"
-    ? `Stop screenshot session ${confirm.agentId}? Unpublished attachments carry over to the next one. (y/N)`
+    ? `Stop verification session ${confirm.agentId}? Unpublished attachments carry over to the next one. (y/N)`
     : confirm.action === "edit"
     ? `Agent ${confirm.agentId} is still running. Edit its worktree anyway? (y/N)`
     : confirm.action === "unboot"
@@ -2101,7 +2101,7 @@ function AgentsPanel({ view, cursor, status, frame, confirmText }: {
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
-        <Text dimColor>j/k move · enter/v view output · a attach screenshot session · x stop screenshot session · e edit worktree · n workspace shell · esc/q back</Text>
+        <Text dimColor>j/k move · enter/v view output · a attach verification session · x stop verification session · e edit worktree · n workspace shell · esc/q back</Text>
       </Box>
     </Box>
   );

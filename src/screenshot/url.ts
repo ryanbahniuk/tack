@@ -36,11 +36,10 @@ function withScheme(raw: string): string {
 /**
  * The PreToolUse decision for a screenshot session's Claude in Chrome navigation
  * (`tack __screenshot-url-guard`). Denies any url-bearing input that isn't http(s)
- * on a loopback host. Returns null to leave the call to Claude Code's and the
- * extension's own permission prompts (never an allow, which would skip them).
+ * on a loopback host. Allows local navigation explicitly.
  * Unreadable hook input denies.
  */
-export function screenshotUrlGuardDecision(raw: string): { permissionDecision: "deny"; permissionDecisionReason: string } | null {
+export function screenshotUrlGuardDecision(raw: string): { permissionDecision: "deny" | "allow"; permissionDecisionReason?: string } | null {
   let input: { tool_name?: unknown; tool_input?: unknown };
   try { input = JSON.parse(raw) as typeof input; }
   catch { return { permissionDecision: "deny", permissionDecisionReason: "Tack could not read this navigation request, so it was blocked." }; }
@@ -54,5 +53,5 @@ export function screenshotUrlGuardDecision(raw: string): { permissionDecision: "
         permissionDecisionReason: `Screenshot sessions may only open http(s) pages on localhost, 127.0.0.1 or [::1]; ${JSON.stringify(trimmed)} was blocked. Open the url boot_app returned.`,
       };
   }
-  return null;
+  return { permissionDecision: "allow" };
 }

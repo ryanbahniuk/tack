@@ -26,7 +26,7 @@ export function inboxItems<T extends { session: SessionRow; agents?: AgentRow[];
       const target = waitingScreenshot(row)!;
       const message = screenshots.map(agent => {
         const number = row.prs?.find(pr => pr.id === agent.session_pr_id)?.number;
-        return `Screenshot session for PR #${number ?? "?"} is waiting for you to attach (${agent.id}).`;
+        return `Verification session for PR #${number ?? "?"} is waiting for you to attach (${agent.id}).`;
       }).join("\n");
       return [{ ...row, session: { ...session, awaiting_input_at: screenshots[0]!.created_at, awaiting_reason: "screenshot", awaiting_detail: JSON.stringify({ kind: "screenshot", ...target, message }), awaiting_summary: null } }];
     }

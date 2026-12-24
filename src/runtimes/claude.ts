@@ -286,8 +286,8 @@ export class ClaudeRuntime implements Runtime {
       });
       const command = shellJoin(["printf", "%s", payload]);
       const gated = [...(opts.approvalTools ?? [])];
-      for (const s of opts.mcpServers) {
-        const matcher = autoAllowMatcher(s.name, gated);
+      for (const s of [...opts.mcpServers, ...(opts.extraAutoAllowServers ?? [])]) {
+        const matcher = autoAllowMatcher(s.name, [...gated, ...("exclude" in s ? s.exclude : [])]);
         preToolUse.push({ matcher, hooks: [{ type: "command", command }] });
       }
     }
