@@ -154,7 +154,7 @@ test("waiting screenshots take precedence over lost connections and retain real 
     const item = inboxItems([row])[0]!.session;
     expect(item.awaiting_input_at).toBe(older.created_at);
     expect(item.awaiting_summary).toBeNull();
-    expect(inboxDetail(item)).toEqual({ kind: "screenshot", agentId: older.id, prNumber: 12, message: "Screenshot session for PR #12 is waiting for you to attach (agt_old).\nScreenshot session for PR #? is waiting for you to attach (agt_new)." });
+    expect(inboxDetail(item)).toEqual({ kind: "screenshot", agentId: older.id, prNumber: 12, message: "Verification session for PR #12 is waiting for you to attach (agt_old).\nVerification session for PR #? is waiting for you to attach (agt_new)." });
     expect(waitingScreenshot({ agents: [newer] })).toEqual({ agentId: newer.id, prNumber: null });
     const prompt = { ...session, awaiting_input_at: "2026-02-01", awaiting_reason: "plan" };
     expect(inboxItems([{ ...row, session: prompt }])[0]!.session).toEqual(prompt);

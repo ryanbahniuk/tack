@@ -5,6 +5,8 @@ import { readArtifact, writeAmendmentArtifact, writePrFeedbackArtifact, writeAge
 import {
   setAgentReviewRef,
   createAmendment,
+  getAmendment,
+  getSession,
   getAgent,
   latestSharedContext,
   listAgentPrFeedback,
@@ -17,6 +19,12 @@ import type { TackConfig } from "../config/schema";
 import { registerScreenshotTools, type ScreenshotToolDeps } from "../screenshot/tools";
 import { unbootForAgent } from "../screenshot/boot";
 import { runAgentTask, stopTask, type TaskDeps } from "../agent/task";
+import { sessionLive } from "../cli/liveness";
+import { shortId } from "../util/id";
+
+/** How long `propose_amendment` waits for a verdict; below every runtime's MCP tool timeout. */
+export const AMENDMENT_WAIT_MS = 3 * 60_000;
+const AMENDMENT_POLL_MS = 2000;
 
 /**
  * The Tack coordination MCP server — the cross-runtime shared-state bus. Each
@@ -42,7 +50,7 @@ export async function runCoordinationServer(sessionId: string, agentId: string):
 
 /** Builds the server without connecting it, so tests can list its tools. Agent-kind
  * tools are registered only for that kind; `cleanup` releases what they hold. */
-export function createCoordinationServer(sessionId: string, agentId: string, deps: { screenshot?: Partial<ScreenshotToolDeps>; task?: Partial<TaskDeps> } = {}): { server: McpServer; cleanup: () => void } {
+export function createCoordinationServer(sessionId: string, agentId: string, deps: { screenshot?: Partial<ScreenshotToolDeps>; task?: Partial<TaskDeps>; amendment?: { waitMs?: number; pollMs?: number } } = {}): { server: McpServer; cleanup: () => void } {
   const server = new McpServer({ name: "tack", version: "1.0.0" });
   const cleanups: Array<() => void> = [];
   const cleanup = () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } };
@@ -106,22 +114,44 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     {
       description:
         "Propose an amendment to the shared context when you believe the contract is wrong or incomplete. " +
-        "Use sparingly — the supervisor is authoritative and adjudicates proposals.",
+        "Use sparingly — the supervisor is authoritative and adjudicates proposals. Waits up to about 3 minutes " +
+        "and returns the decision, the supervisor's note and any revised contract; with no decision by then, " +
+        "continue under the current contract.",
       inputSchema: { proposal: z.string().describe("What should change in the contract, and why") },
     },
-    async ({ proposal }) => {
-      const amendment = createAmendment({ sessionId, proposedBy: agentId, proposalRef: "" });
-      const ref = writeAmendmentArtifact(sessionId, amendment.id, "proposal", proposal);
-      // Backfill the ref now that we have the amendment id (proposal body on disk).
-      const { getDb } = await import("../db");
-      getDb().prepare(`UPDATE amendments SET proposal_ref = ? WHERE id = ?`).run(ref, amendment.id);
+    async ({ proposal }, { signal }) => {
+      const id = shortId("amd");
+      const before = latestSharedContext(sessionId)?.version ?? 0;
+      const ref = writeAmendmentArtifact(sessionId, id, "proposal", proposal);
+      let amendment = createAmendment({ id, sessionId, proposedBy: agentId, proposalRef: ref });
+
+      // A session with no supervisor process (`tack agent`) has nobody to answer.
+      const session = getSession(sessionId);
+      const waitMs = session && sessionLive(session) ? (deps.amendment?.waitMs ?? AMENDMENT_WAIT_MS) : 0;
+      const deadline = Date.now() + waitMs;
+      while (amendment.status === "pending" && Date.now() < deadline && !signal.aborted) {
+        await new Promise((r) => setTimeout(r, Math.min(deps.amendment?.pollMs ?? AMENDMENT_POLL_MS, deadline - Date.now())));
+        amendment = getAmendment(id) ?? amendment;
+      }
+      if (amendment.status === "pending")
+        return {
+          content: [{ type: "text", text: `Amendment ${id} recorded (pending supervisor review). Continue with the current contract meanwhile.` }],
+        };
+
+      const note = readArtifact(amendment.resolution_ref);
+      const latest = latestSharedContext(sessionId);
+      const revised = latest && latest.version > before ? readArtifact(latest.body_ref) : "";
       return {
-        content: [
-          {
-            type: "text",
-            text: `Amendment ${amendment.id} recorded (pending supervisor review). Continue with the current contract meanwhile.`,
-          },
-        ],
+        content: [{
+          type: "text",
+          text: [
+            `Amendment ${id} ${amendment.status} by the supervisor.`,
+            ...(note ? [`Supervisor's note: ${note}`] : []),
+            revised
+              ? `The shared contract changed. Follow this version from now on:\n\n${revised}`
+              : "The shared contract is unchanged; continue under it.",
+          ].join("\n\n"),
+        }],
       };
     },
   );

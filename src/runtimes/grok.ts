@@ -248,6 +248,7 @@ export function grokMcpToml(servers: McpServer[]): string {
     } else {
       out.push(`command = ${toml(s.command)}`, `args = ${tomlArray(s.args)}`);
       if (s.env && Object.keys(s.env).length) out.push(`env = ${tomlTable(s.env)}`);
+      if (s.toolTimeoutSec) out.push(`tool_timeout_sec = ${s.toolTimeoutSec}`);
     }
   }
   return out.join("\n") + "\n";

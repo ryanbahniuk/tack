@@ -188,6 +188,13 @@ release dependencies on an already-open PR), and `fix_pr` (a
 `pr_fix` agent on an existing session PR's own branch — §11 PR watch). Amendment resolution is therefore orchestrated by the system,
 not by the human — `tack dashboard` only surfaces pending amendments read-only.
 
+`propose_amendment` waits up to 3 minutes for the verdict and returns it with the
+supervisor's note and any revised contract; on timeout the agent carries on under the
+current one. It doesn't wait when the session has no live supervisor. Tack's `tack` MCP
+tool timeout is set above that wait. `resolve_amendment` accepts only a pending
+amendment of its own session, once. When it publishes a new contract it lists the other
+running agents, which launched with the old one and are not notified.
+
 ---
 
 ## 5. Cost tracking
@@ -1008,48 +1015,15 @@ reason `"permission"` and remove the marker:
 `idle_prompt` doesn't clear it. The PostToolUse hook is an `sh` guard on the marker,
 so an ordinary tool call never starts a Tack process.
 
-### Screenshot sessions
+### Frontend verification sessions
 
-Screenshots are taken in an **attended** Claude Code session that uses Claude in Chrome:
-the human's real Chrome, driven through the extension. (An earlier design launched a
-headless Chrome over `--remote-debugging-port`; managed Chrome policies that set
-`RemoteDebuggingAllowed = false` drop that socket seconds after launch, so it was removed.
-Tack never tries to get around that policy.) Browser tools are denied in every other Claude session Tack launches.
+The supervisor's plan-gated `verify_pr { pr, prompt, frontend?, model?, replace? }` and CLI `tack session verify <session> --pr <n> --prompt <text> [--frontend <project>] [--model <key>] [--replace]` start an attended Claude in Chrome session. `screenshot_pr` and `tack session screenshot` are aliases. Browser tools are denied in every other Claude session Tack launches. The agent kind remains `screenshot`; worktree, tmux and artifact paths remain unchanged.
 
-The supervisor's `screenshot_pr { pr, prompt, model? }` (plan-gated) and the CLI
-`tack session screenshot <session> --pr <n> [--prompt …] [--model k]` both call
-`startScreenshot`. It refuses closed or merged PRs, PRs with no head branch, projects
-without `boot`, a PR that already has a pending or running screenshot row, models the login
-doesn't offer, and any model that isn't claude (Claude in Chrome is a Claude Code feature).
-The model defaults to the first claude candidate of `roles.agent`, then the first configured
-claude model. It creates the `kind = 'screenshot'` row (`session_pr_id` set) and its PR-head
-worktree (`ensurePrWorktree`). With tmux, it parks `tack __screenshot-session <session> <agent>`
-in a detached session on Tack's tmux server (`tack-shot-<agent>`). It never starts a headless
-runner, and `runAgent` refuses screenshot rows. It returns `{ agentId, pr, model, attach,
-launched, switchedClients, note, carriedOver? }`. The supervisor request switches attached
-supervisor clients to the screenshot session and returns them when it ends. Otherwise `attach`
-is `tack session screenshot <session> --attach <agent>`. The note describes the handoff or
-attachment and asks for Chrome and the extension to be connected.
-`--attach` joins the tmux pane. Without tmux, it runs the wrapper in the foreground when the
-row is still pending. The CLI `--pr` form starts the session and attaches right away. The
-dashboard agent picker attaches with `a` (or Enter) on a pending or running screenshot row.
+Before creating a row, start refuses closed or merged PRs, missing head branches, projects without boot, unavailable or non-Claude models, and an active session for the PR unless `replace` is set. An explicit frontend must have `frontend: true` and boot. Otherwise the PR project is selected if it is a frontend, or the unique frontend with boot whose dependency closure includes it. Multiple candidates are refused and listed. If none matches, the PR project is used when its boot or boot recipe has a URL, with a note; otherwise start refuses and explains how to configure a frontend. Tack persists the selection in `verification.json` beside the existing screenshot sidecars.
 
-**Stop, replace, focus.** `stopScreenshot(session, agent)` (supervisor `stop_screenshot { agentId }`,
-CLI `tack session screenshot <session> --stop <agent>`, dashboard picker `x` with a y/N confirm)
-refuses unknown, foreign-session and non-screenshot agents, and reports `alreadyStopped` for a
-terminal row. Otherwise it returns any clients in the screenshot tmux session to the supervisor
-session first, then `stopAgent`, which does the same before killing the tmux session (so every
-stop path moves the human back instead of dropping their client), records `not_published`,
-unboots and restores displaced servers. It returns `{ agentId, pr, status, returnedClients,
-attachedScreenshots, note }`; attachments carry over to the next `screenshot_pr` for that PR.
-`screenshot_pr { replace: true }` stops the pending or running row only after every other refusal
-(merged PR, no boot, model, offered check) has passed, then starts the new one and adds
-`replaced: <oldAgentId>`; without `replace` the busy refusal names `replace: true` and
-`stop_screenshot`. `focus_screenshot { agentId }` switches the human's supervisor-attached
-clients into a pending or running row (`{ agentId, switchedClients, attach, note }`) and refuses
-ended rows. All three tools are plan-gated. For screenshot rows, `check_agents`,
-`wait_for_agents` and `read_agent_output` add `prNumber`, `activity` (when set) and, while
-pending or running, `attached` (a client is in the tmux session) and `attach`.
+Start creates the PR-head worktree and parks the attended wrapper in tmux. It returns `{ agentId, pr, frontend, model, attach, launched, switchedClients, note, carriedOver?, replaced? }`; attached supervisor clients are switched to it and returned on exit. Without tmux, attach runs the wrapper in the foreground. The dashboard can attach from the agent picker or Inbox.
+
+`stop_verification` (alias `stop_screenshot`) ends a pending or running session, returns switched clients, unboots and restores displaced servers, and records `not_published`; an ended row reports `alreadyStopped`. `replace: true` stops the existing row only after all other refusals pass, then starts another. `focus_verification` (alias `focus_screenshot`) switches attached supervisor clients to a live session and refuses ended rows. All three tools are plan-gated. Status and output expose `attached`, `activity`, `frontend`, `screenshots`, `screenshotPublish`, `checks` and `checkSummary`. Unpublished checks and screenshots carry over to the next run on that PR.
 
 The wrapper marks the row running (its pid), waits in tmux until a client attaches, then
 spawns `claude` with `ClaudeRuntime.interactiveCommand` in the worktree:
@@ -1058,21 +1032,9 @@ spawns `claude` with `ClaudeRuntime.interactiveCommand` in the worktree:
   required Claude Code version.
 - Read-only and shell-less: Edit, Write, MultiEdit, NotebookEdit and Bash are denied, as are
   the subagent and plan-mode tools.
-- Only the `tack` coordination server (`tack __mcp`), which registers just `boot_app`,
-  `attach_screenshot` and `finish_screenshots` for this kind. The whole server is auto-allowed, including
-  `attach_screenshot` and `finish_screenshots`; there is no per-call Tack approval.
-- `mcp__claude-in-chrome__*` is never pre-allowed, so Claude Code's and the extension's own
-  prompts stay. A PreToolUse hook on `navigate` and `tabs_create_mcp`
-  (`tack __screenshot-url-guard`, `RunOptions.preToolUseHooks`) denies any url-bearing input
-  that isn't http(s) on `localhost`, `127.0.0.1` or `[::1]` (a scheme-less value is read as
-  https, as `navigate` does; `back`/`forward` pass). It prints nothing otherwise and never
-  allows.
-- An `--append-system-prompt-file` (`buildScreenshotSessionContext`) with the PR, what to
-  show and the steps: `boot_app`; a new tab via `tabs_context_mcp` then `tabs_create_mcp`;
-  localhost only; no credentials or real member data; `computer` `screenshot` with
-  `save_to_disk: true`; look; `attach_screenshot` with the saved path and a caption (at
-  most 5); `finish_screenshots`. If the Chrome tools are missing, it tells the human to run
-  `/chrome` and stops. A short kickoff prompt seeds the first turn.
+- The `tack` server exposes `boot_app`, `record_check`, `attach_screenshot`, `finish_verification` and its alias `finish_screenshots`. Both finish tools require human approval.
+- Only in verification sessions, Claude in Chrome tools are auto-allowed except `navigate` and `tabs_create_mcp`. Their PreToolUse hook `__screenshot-url-guard` explicitly allows http(s) localhost, 127.0.0.1 and [::1] URLs and denies other URLs. Scheme-less values are checked as https and back/forward navigation is allowed; unreadable input is denied.
+- The session brief includes the PR, frontend, changed files, prompt, carried-over work and a test plan. It requires a new localhost-only tab, no credentials or real member data, and exact reporting of boot or browser errors.
 
 `prepareInteractive` records workspace trust for the worktree only; no allow rules are
 written into the PR checkout.
@@ -1093,9 +1055,10 @@ written into the PR checkout.
   through one `O_NOFOLLOW` descriptor. It may be at most 10 MB and must be a PNG or JPEG by
   magic bytes. Tack copies it to `<artifacts>/<session>/<agent>/screenshots/<caption-slug>.<png|jpg>`,
   links the copy as a session document (`added_by = 'agent'`, title = caption) and records
-  `{ docId, path, file, caption }` in `screenshots.manifest.json`. At most five; attaching
+  `{ docId, path, file, caption }` in `screenshots.manifest.json`. At most eight; attaching
   the same source path again replaces its entry and document.
-- `finish_screenshots` publishes and is idempotent: a recorded `published` or
+- `record_check { title, expected, actual, status, steps?, screenshotPath? }` stores up to 30 pass, fail or blocked checks in an artifact manifest. Re-recording a title replaces it; a screenshot path must match an attached image.
+- `finish_verification` and its alias `finish_screenshots` require per-call human approval, publish and are idempotent: a recorded `published` or
   `no_screenshots` is returned as is. It returns the record and tells the model to tell the
   human they can exit.
 
@@ -1105,7 +1068,7 @@ to `pr-<n>/<agent>-<file>` (PNG or JPEG) on that branch (`Add screenshot for #<n
 the commit-pinned blob URL with `?raw=true`. The PR head branch and diff are never touched.
 It then re-reads the live PR body, replaces or appends the block between
 `<!-- tack:screenshots:start -->` and `<!-- tack:screenshots:end -->` (`## Screenshots`, then
-an image and caption line per entry), patches the body and stores it as the session PR's
+an image and caption line per entry when there are no checks). With checks it uses `## Frontend verification`, names the frontend and pass/fail/blocked counts, lists failures first with expected and actual results, and places images under `### Screenshots`. It patches the body and stores it as the session PR's
 `body_ref`. Text outside the markers is never changed. A failure records `failed`, sets the
 agent error and keeps the documents; calling `finish_screenshots` again retries.
 
@@ -1118,8 +1081,8 @@ gone or archived, the worktree is missing, or the project is already running the
 dependency checkout reboots via `bootSession` without steal), and sets `done` on a normal exit or `failed` with the reason. SIGTERM
 or SIGHUP (stop, or the tmux session closing) finalizes the same way. `stopAgent` also kills
 the tmux session, records `not_published` and unboots, in case the wrapper never started. A
-stop that is already recorded is kept. A later `screenshot_pr` for the same PR carries over
-the manifest of the latest `not_published` or `failed` run so it can publish. `read_agent_output`
+stop that is already recorded is kept. A later `verify_pr` for the same PR carries over
+the manifests of the latest `not_published` or `failed` run so it can publish. `read_agent_output`
 shows `screenshots: [{ docId, caption, path, url? }]` and `screenshotPublish`.
 
 Screenshot rows are excluded from `check_conflicts`, `open_pr`, `continue_agent` (run

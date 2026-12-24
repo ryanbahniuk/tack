@@ -224,33 +224,18 @@ describe("supervisor context: linked documents", () => {
   });
 });
 
-describe("supervisor context: screenshots", () => {
-  test("calls screenshot_pr right away, never asks the human to run the app and never drives a browser", () => {
+describe("supervisor context: verification", () => {
+  test("calls verify_pr right away, never asks the human to run the app and never drives a browser", () => {
     const body = context(true);
-    expect(body).toContain("call `screenshot_pr`");
-    expect(body).toContain("right away. It boots the PR's app itself from the project's `boot` config");
-    expect(body).toContain("never ask the human to check");
-    expect(body).toContain("out the branch, run or boot the app, or tell you a port");
-    expect(body).toContain("Never drive a browser yourself");
-    expect(body).toContain("never put");
-    expect(body).toContain("screenshots in PR comments");
-    expect(body).toContain("Never ask a worker to run the app or a browser for screenshots");
+    for (const phrase of ["call `verify_pr` right away", "even if they say the app is already running", "It boots the PR's app itself", "`boot.dependsOn`", "resolved frontend", "never ask the human to check out the branch, run or boot the app, or tell you a port", "Never drive a browser yourself", "never put screenshots in PR comments", "Never ask a worker to run the app or a browser", "failed and blocked checks", "`fix_pr`", "human approves the publish"]) expect(body).toContain(phrase);
   });
-
-  test("stops, restarts and focuses screenshot sessions itself instead of sending the human to the dashboard", () => {
+  test("stops, restarts and focuses verification sessions itself instead of sending the human to the dashboard", () => {
     const body = context(true);
-    expect(body).toContain("`stop_screenshot`");
-    expect(body).toContain("`replace: true`");
-    expect(body).toContain("Never tell them to stop it from the dashboard");
-    expect(body).toContain("`focus_screenshot`");
-    expect(body).toContain("`attached` and `activity`");
+    for (const phrase of ["`stop_verification`", "`replace: true`", "Never tell them to stop it from the dashboard", "`focus_verification`", "`attached` and `activity`", "can't be continued or reviewed and never open PRs", "`screenshotPublish`", "`frontend`", "`checks`", "`checkSummary`"]) expect(body).toContain(phrase);
   });
-
   test("without boot config, points the human at the ops agent or tack config edit", () => {
     const body = context(true);
-    expect(body).toContain("has no `boot` config, say so");
-    expect(body).toContain("(`tack ops`, dashboard `O`)");
-    expect(body).toContain("`tack config edit` to add it");
+    for (const phrase of ["has no `boot` config, say so", "(`tack ops`, dashboard `O`)", "`tack config edit` to add it"]) expect(body).toContain(phrase);
   });
 });
 

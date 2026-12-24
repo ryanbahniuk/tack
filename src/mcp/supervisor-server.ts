@@ -21,6 +21,8 @@ import { CONFIG_PATH } from "../paths";
 import { getSession, getSessionPr, markSessionDocumentsAnnounced } from "../db";
 import {
   addSharedContext,
+  getAmendment,
+  getDb,
   agentTouches,
   approveSessionPlan,
   clearSessionAwaitingInput,
@@ -353,66 +355,56 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     return text(startPersonaReview(config, sessionId, { agentId, persona: name, prompt, model }));
   });
 
-  server.registerTool("screenshot_pr", {
-    title: "Screenshot pull request",
-    description:
-      "Start an attended screenshot session for an open session PR whose project has `boot` configured. Tack checks out " +
-      "the PR head and parks a Claude Code session (claude models only) that uses Claude in Chrome, the human's real " +
-      "Chrome through the extension. Tack switches the human’s terminal into the session when attached to this supervisor " +
-      "and brings them back afterward; otherwise they attach with the returned `attach` command. Chrome must be open " +
-      "with the Claude in Chrome extension connected. In the session, Claude " +
-      "boots the app through Tack, opens it in a new localhost-only tab, captures what `prompt` describes and attaches up to " +
-      "5 screenshots; the human approves each attachment and the publish, which uploads them to the PR description (never " +
-      "the PR branch). Use this instead of asking a worker to run the app or a browser. Returns immediately; follow it with " +
-      "wait_for_agents and read_agent_output (screenshots + screenshotPublish; `not_published` means the human exited before " +
-      "publishing, and a new screenshot_pr for that PR carries the attachments over). Refuses while another screenshot " +
-      "session is pending or running for that PR, unless `replace: true`, which stops that session first (attachments carry over) " +
-      "and reports `replaced`. Every other refusal runs before anything is stopped.",
+  for (const toolName of ["verify_pr", "screenshot_pr"] as const) server.registerTool(toolName, {
+    title: "Verify pull request",
+    description: (toolName === "screenshot_pr" ? "Alias of verify_pr. " : "") +
+      "Start an attended Claude in Chrome verification session for an open session PR with boot configured. Tack checks out the PR head and resolves a frontend with boot; pass frontend to choose one. Chrome and its extension must be connected. Tack switches the human's terminal or returns an attach command. The session boots the app, verifies it in a new localhost-only tab, records checks and attaches up to eight screenshots. The human approves publishing to the PR description. Use wait_for_agents and read_agent_output for results. A pending or running session is refused unless replace is true; all other refusals occur before it is stopped. Unpublished checks and screenshots carry over.",
     inputSchema: {
       pr: z.union([z.number().int(), z.string()]).describe("The session PR: its number (18 or \"#18\") or its URL"),
-      prompt: z.string().trim().min(1).describe("What to show: pages, states and interactions to capture"),
+      prompt: z.string().trim().min(1).describe("What to verify: pages, behavior, states and interactions"),
+      frontend: z.string().optional().describe("Frontend project to boot"),
       model: z.string().optional().describe("A claude model key; defaults to roles.agent when it is claude, else the first claude model"),
-      replace: z.boolean().optional().describe("Stop a pending or running screenshot session for this PR and start a new one"),
+      replace: z.boolean().optional().describe("Stop a pending or running verification session for this PR and start a new one"),
     },
-  }, async ({ pr, prompt, model, replace }) => {
+  }, async ({ pr, prompt, frontend, model, replace }) => {
     const config = await reloader.get();
     const session = requireSession();
-    if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before screenshot_pr.");
-    return text(startScreenshot(config, sessionId, { pr, prompt, model, replace, switchClients: true }));
+    if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before verify_pr.");
+    return text(startScreenshot(config, sessionId, { pr, prompt, frontend, model, replace, switchClients: true }));
   });
 
-  server.registerTool("stop_screenshot", {
-    title: "Stop screenshot session",
+  for (const toolName of ["stop_verification", "stop_screenshot"] as const) server.registerTool(toolName, {
+    title: "Stop verification session",
     description:
-      "Stop a pending or running attended screenshot session (the human asked to stop, kill or cancel it, or it is stuck). " +
+      (toolName === "stop_screenshot" ? "Alias of stop_verification. " : "") + "Stop a pending or running attended verification session (the human asked to stop, kill or cancel it, or it is stuck). " +
       "Returns the human's terminal to this supervisor session if it was switched in, releases the app it booted and records " +
-      "`not_published`; attachments carry over to the next screenshot_pr for that PR. To restart, call screenshot_pr with " +
+      "`not_published`; attachments carry over to the next verify_pr for that PR. To restart, call verify_pr with " +
       "`replace: true` instead. An already-ended session reports `alreadyStopped`.",
     inputSchema: { agentId: z.string().describe("The screenshot agent id") },
   }, async ({ agentId }) => {
-    if (!requireSession().plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before stop_screenshot.");
+    if (!requireSession().plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before stop_verification.");
     return text(stopScreenshot(sessionId, agentId));
   });
 
-  server.registerTool("focus_screenshot", {
-    title: "Focus screenshot session",
+  for (const toolName of ["focus_verification", "focus_screenshot"] as const) server.registerTool(toolName, {
+    title: "Focus verification session",
     description:
-      "Switch the human's terminal (when attached to this supervisor) into a pending or running screenshot session, for when " +
-      "they can't find it. Returns `switchedClients` and the `attach` command. Ended sessions are refused; start a new one with screenshot_pr.",
+      (toolName === "focus_screenshot" ? "Alias of focus_verification. " : "") + "Switch the human's terminal (when attached to this supervisor) into a pending or running verification session, for when " +
+      "they can't find it. Returns `switchedClients` and the `attach` command. Ended sessions are refused; start a new one with verify_pr.",
     inputSchema: { agentId: z.string().describe("The screenshot agent id") },
   }, async ({ agentId }) => {
     const session = requireSession();
-    if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before focus_screenshot.");
+    if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before focus_verification.");
     const a = getAgent(agentId);
     if (!a || a.session_id !== sessionId) throw new Error(`Unknown agent ${agentId}`);
-    if (a.kind !== "screenshot") throw new Error(`Agent ${agentId} is not a screenshot session.`);
-    if (a.status !== "pending" && a.status !== "running") throw new Error(`Screenshot session ${agentId} is ${a.status}; start a new one with screenshot_pr.`);
+    if (a.kind !== "screenshot") throw new Error(`Agent ${agentId} is not a verification session.`);
+    if (a.status !== "pending" && a.status !== "running") throw new Error(`Verification session ${agentId} is ${a.status}; start a new one with verify_pr.`);
     const switchedClients = bringClientsToScreenshot(sessionId, agentId);
     const attach = screenshotAttachCommand(sessionId, agentId);
     return text({
       agentId, switchedClients, attach,
       note: switchedClients > 0
-        ? "Switched the human’s terminal to the screenshot session; Tack returns them here when it ends."
+        ? "Switched the human’s terminal to the verification session; Tack returns them here when it ends."
         : `No terminal was attached here to switch. Give the human the attach command: ${attach}`,
     });
   });
@@ -1325,7 +1317,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Search past sessions",
       description:
-        "Search summaries of PAST sessions (archived included; never this one) that opened at least one PR, " +
+        "Search summaries of PAST sessions (archived included; never this one), " +
         "most recent first, to find similar prior work and its PRs. Every whitespace-separated query term must " +
         "match (case-insensitive) the session title or summary; `project` keeps sessions with a PR in it. " +
         "Returns ids, titles, projects, Jira keys, PRs and a snippet — follow up with read_past_session. " +
@@ -1380,7 +1372,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "This is also how the system routes amendments to you: if an agent proposes an amendment to the shared " +
         "contract while you wait, this returns early with `pendingAmendments` set (and done=false). Adjudicate " +
         "each with resolve_amendment (updating the shared context if you accept), then call wait_for_agents " +
-        "again to keep waiting. Agents continue under the current contract meanwhile.",
+        "again to keep waiting. Resolve promptly: the proposer waits a few minutes for your decision, then carries " +
+        "on under the current contract.",
       inputSchema: {
         agentIds: z.array(z.string()).optional().describe("Specific agents to await; omit for all"),
         timeoutSeconds: z.number().optional().describe(`Max wait (default ${WAIT_DEFAULT_TIMEOUT_SEC})`),
@@ -1512,8 +1505,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Resolve amendment",
       description:
-        "Adjudicate a pending amendment. On accept you may supply revised shared-context text, which becomes " +
-        "the new contract version.",
+        "Adjudicate a pending amendment of this session; unknown or already resolved ids are refused. On accept you " +
+        "may supply revised shared-context text, which becomes the new contract version. The proposer may be waiting " +
+        "for the decision and receives it with your note and the new contract. Other running agents are not told: " +
+        "`staleAgents` lists those still on the old contract.",
       inputSchema: {
         id: z.string(),
         decision: z.enum(["accept", "reject"]),
@@ -1522,15 +1517,35 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       },
     },
     async ({ id, decision, note, newContext }) => {
-      const resolutionRef = note ? writeAmendmentArtifact(sessionId, id, "resolution", note) : null;
-      resolveAmendment(id, decision === "accept" ? "accepted" : "rejected", resolutionRef);
-      if (decision === "accept" && newContext) {
-        const version = (latestVersion(sessionId) ?? 0) + 1;
-        const ref = writeSharedContext(sessionId, version, newContext);
-        addSharedContext({ sessionId, bodyRef: ref, authoredBy: "supervisor" });
-        return text({ ok: true, decision, newContextVersion: version });
-      }
-      return text({ ok: true, decision });
+      // Immediate, so the checks, files and rows are one step: a refused call writes
+      // nothing, and a waiting proposer never sees the verdict without its contract.
+      const version = getDb().transaction(() => {
+        const amendment = getAmendment(id);
+        if (!amendment || amendment.session_id !== sessionId)
+          throw new Error(`No amendment ${id} in this session. Use list_amendments for the pending ids.`);
+        const status = decision === "accept" ? "accepted" : "rejected";
+        if (amendment.status !== "pending")
+          throw new Error(`Amendment ${id} is already ${amendment.status} and can't be resolved again.`);
+        const resolutionRef = note ? writeAmendmentArtifact(sessionId, id, "resolution", note) : null;
+        if (!resolveAmendment(id, status, resolutionRef)) throw new Error(`Amendment ${id} is no longer pending.`);
+        if (decision !== "accept" || !newContext) return null;
+        const next = (latestVersion(sessionId) ?? 0) + 1;
+        addSharedContext({ sessionId, bodyRef: writeSharedContext(sessionId, next, newContext), authoredBy: "supervisor" });
+        return { next, proposedBy: amendment.proposed_by };
+      }).immediate();
+      if (!version) return text({ ok: true, decision });
+      const staleAgents = listAgents(sessionId)
+        .filter((a) => a.status === "running" && a.id !== version.proposedBy && a.kind !== "screenshot")
+        .map((a) => ({ id: a.id, project: a.project_name }));
+      return text({
+        ok: true,
+        decision,
+        newContextVersion: version.next,
+        staleAgents,
+        ...(staleAgents.length
+          ? { note: "These running agents launched with the old contract. You can follow up with continue_agent once they finish." }
+          : {}),
+      });
     },
   );
 
@@ -1555,7 +1570,7 @@ function agentSummary(a: ReturnType<typeof listAgents>[number]) {
     ...fixState(a),
     ...(a.kind ? { kind: a.kind } : {}),
     ...(a.kind === "manual" && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
-    ...(a.kind === "screenshot" ? screenshotLiveState(a.session_id, a) : {}),
+    ...(a.kind === "screenshot" ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id) } : {}),
     project: a.project_name,
     status: a.status,
     model: a.model,

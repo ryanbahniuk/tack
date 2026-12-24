@@ -4,6 +4,7 @@ import type { TackConfig } from "../config/schema";
 import { getAgent, getSession, listAgents, listBootLinks, type BootLink } from "../db";
 import { readArtifact, agentScreenshotsDir } from "../artifacts/store";
 import { bootSession, teardownOwnedBootLink, unbootSession } from "../boot";
+import { readFrontend } from "./attach";
 import { bootDependencies } from "../boot/dependencies";
 import { bootLogPath, processAlive, probe } from "../boot/exec";
 import type { BootPlan } from "../boot/recipe";
@@ -75,7 +76,7 @@ export async function bootForAgent(config: TackConfig, sessionId: string, agentI
 
   for (const name of bootDependencies(config, own)) dependencyOf[name] ??= own;
   const extras: string[] = [];
-  for (const name of [...new Set(extra)].filter((n) => n !== own && !dependencyOf[n])) {
+  for (const name of [...new Set([...extra, ...(readFrontend(sessionId, agentId) ? [readFrontend(sessionId, agentId)!] : [])])].filter((n) => n !== own && !dependencyOf[n])) {
     const project = config.projects.find((p) => p.name === name);
     if (!project) { results.push({ project: name, status: "failed", url: null, error: `Unknown project ${name}.` }); continue; }
     if (!project.boot) { results.push({ project: name, status: "skipped", url: null, error: `Project ${name} has no boot configuration.` }); continue; }

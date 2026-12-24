@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { launchArgv } from "../runtimes/gateway";
 import { SCREENSHOT_WAITING_FOR_ATTACH } from "./activity";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ import {
 } from "../session/tmux";
 import { uuid } from "../util/id";
 import { isTerminalAgentStatus } from "../cli/follow";
-import { MAX_SCREENSHOTS, readScreenshotManifest, readScreenshotPublish } from "./attach";
+import { MAX_SCREENSHOTS, readScreenshotManifest, readScreenshotPublish, readFrontend, readChecks } from "./attach";
 import { restoreDisplaced, unbootForAgent } from "./boot";
 import { recordNotPublished } from "./publish";
 import { CHROME_NAVIGATION_TOOLS } from "./url";
@@ -54,7 +55,7 @@ export function screenshotTmuxId(agentId: string): string {
 }
 
 export function screenshotAttachCommand(sessionId: string, agentId: string): string {
-  return `tack session screenshot ${sessionId} --attach ${agentId}`;
+  return `tack session verify ${sessionId} --attach ${agentId}`;
 }
 
 /** The attended spec's options: read-only and shell-less, Chrome connected, only
@@ -77,6 +78,8 @@ export function screenshotRunOptions(input: {
     disallowShell: true,
     denyTools: ["MultiEdit", "Bash"],
     enableChrome: true,
+    approvalTools: ["mcp__tack__finish_verification", "mcp__tack__finish_screenshots"],
+    extraAutoAllowServers: [{ name: "claude-in-chrome", exclude: [...CHROME_NAVIGATION_TOOLS] }],
     trustedDirs: [input.cwd],
     // boot_app can run install steps and wait minutes for a health probe.
     mcpServers: [{ name: SCREENSHOT_MCP_NAME, command: mcp.command, args: mcp.args, toolTimeoutSec: 900 }],
@@ -154,7 +157,7 @@ export async function attachScreenshotSession(config: TackConfig, sessionId: str
     return Bun.spawn(["tmux", ...tmuxAttachArgs(name)], { env, stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
   }
   if (agent.status !== "pending" || isAlive(agent.pid))
-    throw new Error(`Screenshot session ${agentId} is ${agent.status}${agent.status === "running" ? " elsewhere" : ""}; start a new one with \`tack session screenshot ${sessionId} --pr <n>\`.`);
+    throw new Error(`Screenshot session ${agentId} is ${agent.status}${agent.status === "running" ? " elsewhere" : ""}; start a new one with \`tack session verify ${sessionId} --pr <n>\`.`);
   return (await runScreenshotSession(config, agentId)).code;
 }
 
@@ -162,6 +165,7 @@ export interface ScreenshotSessionDeps {
   /** Spawns the attended claude TUI and resolves with its exit. */
   spawn?: (spec: InteractiveSpec, cwd: string) => Promise<{ code: number | null; signal?: string | null }>;
   chromeSupported?: (bin: string) => boolean | null;
+  changedFiles?: (cwd: string, diffBase: string) => string[] | undefined;
   bin?: string;
   waitForAttach?: () => Promise<void>;
   /** Pre-records workspace trust for the worktree (claude's `prepareInteractive`). */
@@ -265,10 +269,17 @@ export async function runScreenshotSession(config: TackConfig, agentId: string, 
     if (!pr) return fail("The screenshot session's PR is no longer recorded in this session.");
     const sessionRef = agent.resume_ref ?? uuid();
     setAgentResumeRef(agentId, sessionRef);
+    const changedFiles = agent.diff_base ? (deps.changedFiles ?? ((path, base) => {
+      const diff = spawnSync("git", ["diff", "--name-only", `${base}...HEAD`], { cwd: path, encoding: "utf8" });
+      return diff.status === 0 ? (diff.stdout.trim() ? diff.stdout.trim().split("\n") : []) : undefined;
+    }))(cwd, agent.diff_base) : undefined;
     const contextFile = buildScreenshotSessionContext({
       sessionId: agent.session_id, agentId, projectName: agent.project_name,
       pr: { number: pr.number, url: pr.url, headBranch: pr.head_branch ?? "" },
       prompt: readArtifact(agent.prompt_ref),
+      frontend: readFrontend(agent.session_id, agentId),
+      carriedChecks: readChecks(agent.session_id, agentId),
+      ...(changedFiles ? { changedFiles } : {}),
       carriedOver: readScreenshotManifest(agent.session_id, agentId).map((e) => e.caption),
     });
     const opts = screenshotRunOptions({ sessionId: agent.session_id, agentId, cwd, model, bin, contextFile, sessionRef });

@@ -53,7 +53,7 @@ src/session/shell.ts     workspace shells: T picker options, banner/exit notice,
 src/projection/          session projections: digest, authoring specs, create/refresh/edit/publish/link (index.ts), detached runner, `session readme` alias mapping
 src/publish/             connection resolution + pluggable publishers: local, Claude Artifact, Confluence, Google Doc (connector.ts: shared headless claude run + PUBLISHED_URL/PRIVATE parsing)
 src/session/review.ts    human-requested persona review startup
-src/session/screenshot.ts screenshot_pr startup (open session PR with boot config → attended screenshot session)
+src/session/screenshot.ts verify_pr startup (open session PR with boot config → attended verification session)
 src/screenshot/          screenshot sessions: session.ts (attended Claude in Chrome spec, tmux launch, wrapper + finalize), url.ts (localhost guard), boot.ts (boot_app + health wait), attach.ts, publish.ts (gh upload + PR body section), tools.ts (MCP registration)
 src/session/pr-fix.ts    session and per-PR auto-fix toggles
 src/session/link-pr.ts   link_pr / unlink_pr: adopt an existing GitHub PR (baseline its feedback (fix_pr reopens live comments automatically; sourceId or URL in prompt revisits one (a named review comment reopens even if already handled, so fix_pr can post replies), skipExisting skips unrelated comments), latch readiness)
@@ -192,25 +192,11 @@ checkout when none exist. PR-fix and screenshot worktrees are excluded unless ex
 Running dependencies are left alone; explicitly booted roots can be replaced. Restart and
 restore retain their original checkout.
 
-## Screenshot sessions
+## Frontend verification sessions
 
-Browser tools are denied in every other Claude session Tack launches.
+Browser tools are denied in every other Claude session Tack launches. `verify_pr` (alias `screenshot_pr`) and `tack session verify` (alias `screenshot`) start an attended `kind = 'screenshot'` session on an open PR with boot: a PR-head worktree and tmux-parked `tack __screenshot-session` wrapper running `claude --chrome` when the human attaches. Claude only. Before creating a row, select an explicit frontend with boot, the PR project if frontend, or its unique dependent frontend with boot. If none matches, use the PR project when its boot or recipe has a URL and report the fallback; refuse ambiguous matches, invalid explicit choices, and a missing frontend with no boot URL. The frontend sidecar lets `boot_app` add it automatically while pinning the PR project to its own checkout.
 
-`screenshot_pr` (and `tack session screenshot --pr`) starts an attended `kind = 'screenshot'`
-session on an open session PR whose project has `boot`: a PR-head worktree plus a tmux-parked
-`tack __screenshot-session` wrapper that runs `claude --chrome` (Claude in Chrome, the human's
-real Chrome) once the human attaches (`tack session screenshot <s> --attach <agent>`). Claude
-only; refuse codex/grok. The spec is read-only and shell-less and mounts only `boot_app`,
-`attach_screenshot` and `finish_screenshots` on the `tack` server. The whole `tack` server is
-auto-allowed (no per-call Tack approval), and a PreToolUse hook (`__screenshot-url-guard`) denies Claude in
-Chrome navigation off http(s) localhost/127.0.0.1/[::1]. Never pre-allow
-`mcp__claude-in-chrome__*` or try to get around Chrome policy. `attach_screenshot` copies a
-validated PNG/JPEG (absolute, regular file, no symlink, ≤ 10 MB) into the agent's screenshots
-dir. `finish_screenshots` uploads with `gh` to `tack/screenshots/<session>` and rewrites only
-the PR body's `<!-- tack:screenshots:start/end -->` block. Exiting without finishing records
-`not_published`, and a rerun carries the attachments over. `browser.chromePath` is ignored
-(warning at load). Tests inject the spawn, the chrome probe and a `GhRunner`; never launch
-Chrome, claude or GitHub from tests. See SPEC §11 "Screenshot sessions".
+The session is read-only and shell-less. Only verification sessions pre-allow Claude in Chrome tools; the navigation tools are excluded and `__screenshot-url-guard` explicitly allows localhost http(s) and denies other URLs. Never bypass Chrome policy. `record_check` stores up to 30 checks, replacing by title and requiring any screenshot path to match an attachment. `attach_screenshot` copies a validated PNG/JPEG (absolute regular file, no symlink, ≤ 10 MB, at most eight). `finish_verification` and its `finish_screenshots` alias require human approval, upload with `gh` to `tack/screenshots/<session>` and rewrite only the PR body's `<!-- tack:screenshots:start/end -->` block. Checks publish with counts and failure-first results above screenshots; without checks the old screenshot format remains. Exiting without publishing records `not_published`; a rerun carries checks and attachments over. Stop/replace/focus return or switch clients as appropriate; replace validates before stopping. `browser.chromePath` is ignored (warning at load). Tests inject the spawn, Chrome probe and a `GhRunner`; never launch Chrome, Claude or GitHub from tests. See SPEC §11.
 
 ## Session documents
 
