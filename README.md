@@ -105,6 +105,8 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 
 ## Before your first session
 
+[GUARDRAILS.md](./GUARDRAILS.md) lists what each agent can do, what needs your approval and how it is sandboxed.
+
 - **This spends real money.** Every supervisor and agent run is billed to your runtime logins. You can see per-session cost in `tack dashboard` and `tack session list`.
 - **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch; workers, reviewers, PR fixes and verification sessions share a locked primary worktree per project, with workers and reviewers each on their own branch.
 - **PRs open without asking, by default.** With `autoOpenPrs: true`, the supervisor commits, pushes and opens draft PRs on its own. Set `autoOpenPrs: false` and it asks first, then confirms each PR before opening it.
@@ -551,6 +553,8 @@ otherwise. If summarizing fails, the clone stays in place so a re-run reuses it.
 repo if it isn't configured yet.
 
 ### Agent sandbox
+
+For what each kind of agent can do and how it is held back, see [GUARDRAILS.md](./GUARDRAILS.md).
 
 Worktree agents run sandboxed, except for listed app tasks described below: their shell commands can't reach the network or
 read and write outside their worktree. Other commands that need additional hosts or paths can use an opt-in allowlist:

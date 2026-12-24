@@ -3,6 +3,7 @@
 Guidance for anyone — human or agent — working on **Tack itself**. For the full
 architecture, design decisions, and rationale, read **[SPEC.md](./SPEC.md)**; this
 file is the day-to-day contributor guide and points there for anything deeper.
+What each agent kind can do and how it is sandboxed is in **[GUARDRAILS.md](./GUARDRAILS.md)**.
 
 ## What Tack is (one line)
 
@@ -86,6 +87,8 @@ src/artifacts/store.ts   refs → files (the DB only stores paths)
 - **Cost:** trust claude's `total_cost_usd`; compute codex and grok from tokens × pricing.
   Models without pricing report no cost — keep that guardrail (SPEC §5).
 - **Git:** never commit unless explicitly asked.
+- **Guardrails doc:** when you change a permission posture, sandbox setting, tool
+  allow/deny list or approval gate, update GUARDRAILS.md.
 
 ## Common extensions
 
