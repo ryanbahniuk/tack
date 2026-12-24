@@ -34,12 +34,12 @@ test("grok is accepted for the headless agent and summary roles", async () => {
 });
 
 test("grok on the supervisor role is rejected because its attended hooks are claude-only", async () => {
-  await expect(load(`{ supervisor: ["opus", "grok"], agent: "opus", summary: "opus", readme: "opus" }`)).rejects.toThrow(
+  await expect(load(`{ supervisor: ["opus", "grok"], agent: "opus", summary: "opus", projection: "opus" }`)).rejects.toThrow(
     /roles\.supervisor = "grok" uses the grok runtime.*headless runs only.*attended hooks/,
   );
 });
 
-test("grok on the readme role is rejected, including when readme inherits the supervisor pin", async () => {
-  await expect(load(`{ supervisor: "opus", agent: "opus", summary: "opus", readme: "grok" }`)).rejects.toThrow(/roles\.projection = "grok"/);
+test("grok on the projection role is rejected, including when projection inherits the supervisor pin", async () => {
+  await expect(load(`{ supervisor: "opus", agent: "opus", summary: "opus", projection: "grok" }`)).rejects.toThrow(/roles\.projection = "grok"/);
   await expect(load(`{ supervisor: "grok", agent: "opus", summary: "opus" }`)).rejects.toThrow(/roles\.supervisor = "grok"/);
 });

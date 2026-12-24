@@ -1,5 +1,5 @@
 import type { Connection, TackConfig } from "../config/schema";
-import { connectorResult, PUBLISH_REPORT_INSTRUCTIONS, runPublishTurn, type PublishRunner } from "./connector";
+import { connectorResult, publishTools, PUBLISH_REPORT_INSTRUCTIONS, runPublishTurn, type PublishRunner } from "./connector";
 import type { PagePublisher } from "./types";
 import { ownsConfluenceUrl } from "./urls";
 
@@ -26,10 +26,11 @@ export function confluencePrompt(c: Connection, input: { file: string; title: st
 }
 
 export function confluencePublisher(config: TackConfig, connection: Connection, runner?: PublishRunner): PagePublisher {
-  const server = connection.mcpServer ?? "Atlassian";
+  const server = connection.mcpServers?.[0]?.name ?? "Atlassian";
+  const effective = { ...connection, mcpServers: connection.mcpServers ?? [{ name: server }] };
   return { kind: "confluence", label: "Confluence", format: "markdown", owns: ownsConfluenceUrl, async publish(input) {
-    const allowTools = ["Read", ...CONFLUENCE_TOOLS.map(t => `mcp__${server}__${t}`)];
-    const text = await runPublishTurn(config, input.file, confluencePrompt(connection, input), { allowTools, inheritUserMcp: true, runner, sessionId: input.sessionId });
-    return connectorResult(text, { label: "Confluence", owns: ownsConfluenceUrl, file: input.file, hint: `Check that the Atlassian MCP is connected in claude (claude mcp list) and that mcpServer on connection "${connection.name}" matches its name (currently "${server}").` });
+    const allowTools = publishTools(connection, CONFLUENCE_TOOLS.map(t => `mcp__${server}__${t}`));
+    const text = await runPublishTurn(config, input.file, confluencePrompt(connection, input), { allowTools, connection: effective, runner, sessionId: input.sessionId, model: connection.model });
+    return connectorResult(text, { label: "Confluence", owns: ownsConfluenceUrl, file: input.file, hint: `Check that the Atlassian MCP is connected in claude (claude mcp list) and that mcpServers on connection "${connection.name}" matches its name (currently "${server}").` });
   } };
 }

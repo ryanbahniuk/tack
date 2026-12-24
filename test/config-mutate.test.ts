@@ -137,7 +137,7 @@ describe("set / unset", () => {
     ]);
     let src = readFileSync(path, "utf8");
     expect(src).toContain('    { key: "b.2", provider: "p", name: "B", version: "2", runtime: "claude", id: "b" },\n  ],');
-    expect(src).toContain('  personas: [\n    { name: "strict", description: "Be strict.", model: "b.2" },\n  ],\n};');
+    expect(src).toContain('  personas: [{ name: "strict", description: "Be strict.", model: "b.2" }],\n};');
     expect((await loadConfig(path)).personas.map((p) => p.name)).toEqual(["strict"]);
 
     await apply(path, [
@@ -300,7 +300,7 @@ describe("boot changes", () => {
 
 describe("access settings", () => {
   const permitted = [
-    { op: "set", path: ["supervisorMcpServers"], value: [{ name: "server", command: "echo" }] },
+    { op: "set", path: ["connections"], value: [{ name: "server", kind: "mcp", mcpServers: [{ name: "server", command: "echo" }] }] },
     { op: "set", path: ["runtimes", "claude", "version"], value: "1.0.0" },
     { op: "set", path: ["runtimes", "claude", "bin"], value: "/bin/sh" },
     { op: "set", path: ["readAllowlist"], value: ["/"] },
@@ -328,27 +328,25 @@ describe("access settings", () => {
     expect((await loadConfig(path)).projects.find(p => p.name === "tack")?.agentSandbox).toBeUndefined();
   });
 
-  test("addresses MCP servers and connectors by name and reports changed access", async () => {
+  test("addresses connections by name and reports changed access", async () => {
     const path = configFile(BASE);
     const prepared = await prepareConfigChange(path, [
-      { op: "set", path: ["supervisorMcpServers", "Atlassian"], value: { name: "Atlassian", command: "uvx" } },
-      { op: "set", path: ["supervisorMcpServers", "Atlassian", "args"], value: ["serve"] },
-      { op: "set", path: ["supervisorConnectors", "docs"], value: { name: "docs", tools: ["read"] } },
+      { op: "set", path: ["connections", "Atlassian"], value: { name: "Atlassian", kind: "mcp", mcpServers: [{ name: "Atlassian", command: "uvx" }] } },
       { op: "set", path: ["readAllowlist"], value: ["/tmp"] },
     ]);
-    expect(prepared.changesAccess).toEqual(["supervisorMcpServers", "supervisorConnectors", "readAllowlist"]);
+    expect(prepared.changesAccess).toEqual(["connections", "readAllowlist"]);
     await commitConfigChange(prepared);
-    expect((await readAuthoredConfig(path)).supervisorMcpServers).toEqual([{ name: "Atlassian", command: "uvx", args: ["serve"] }]);
+    expect((await readAuthoredConfig(path)).connections).toEqual([{ name: "Atlassian", kind: "mcp", mcpServers: [{ name: "Atlassian", command: "uvx" }] }]);
   });
 
   test("rejects redacted values at any depth", async () => {
     const path = configFile(BASE);
-    await expect(prepareConfigChange(path, [{ op: "set", path: ["supervisorMcpServers"], value: [{ name: "s", command: "echo", env: { TOKEN: "<redacted>" } }] }])).rejects.toThrow("redacted");
+    await expect(prepareConfigChange(path, [{ op: "set", path: ["connections"], value: [{ name: "s", kind: "mcp", mcpServers: [{ name: "s", command: "echo", env: { TOKEN: "<redacted>" } }] }] }])).rejects.toThrow("redacted");
   });
 
   test("rejects rewriting computed MCP values", async () => {
-    const path = configFile(BASE.replace("export default {", 'export default { supervisorMcpServers: [{ name: "s", command: "echo", env: { TOKEN: process.env.TEST_TOKEN ?? "secret" } }],'));
-    await expect(prepareConfigChange(path, [{ op: "set", path: ["supervisorMcpServers", "s", "args"], value: ["x"] }])).rejects.toThrow("tack config edit");
+    const path = configFile(BASE.replace("export default {", 'export default { connections: [{ name: "s", kind: "mcp", mcpServers: [{ name: "s", command: "echo", env: { TOKEN: process.env.TEST_TOKEN ?? "secret" } }] }],'));
+    await expect(prepareConfigChange(path, [{ op: "set", path: ["connections", "s", "description"], value: "x" }])).rejects.toThrow("tack config edit");
   });
 
   test("replacing a project keeps its agentSandbox block", async () => {

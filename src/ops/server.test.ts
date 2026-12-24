@@ -169,13 +169,13 @@ test('CLI help resolves lazy nested commands and excludes hidden names', async (
 
 test('read_config returns the redacted view of a fixture config', async () => {
   const path = join(mkdtempSync(join(tmpdir(), 'ops-view-')), 'config.ts');
-  writeFileSync(path, `export default { supervisorMcpServers: [{ name: 'fixture', command: 'fixture', env: { SECRET: 'secret-value' } }] }`);
+  writeFileSync(path, `export default { connections: [{ name: 'fixture', kind: 'mcp', mcpServers: [{ name: 'fixture', command: 'fixture', env: { SECRET: 'secret-value' } }] }] }`);
   const view = await configTools.readConfigView(path);
   const spy = spyOn(configTools, 'readConfigView').mockResolvedValue(view);
   try {
     const call = await handlers();
     const result = await call('read_config');
-    expect(result.authored.supervisorMcpServers[0].env.SECRET).toBe('<redacted>');
+    expect(result.authored.connections[0].mcpServers[0].env.SECRET).toBe('<redacted>');
     expect(JSON.stringify(result)).not.toContain('secret-value');
   } finally { spy.mockRestore(); }
 });

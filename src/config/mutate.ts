@@ -34,7 +34,7 @@ export type ConfigChange = z.infer<typeof ConfigChangeSchema>;
 const KEPT_PROJECT_ON_REPLACE = ["boot", "agentSandbox"] as const;
 
 /** Arrays addressed by an element identifier rather than an index. */
-const IDENTIFIED: Record<string, string> = { projects: "name", personas: "name", models: "key", supervisorMcpServers: "name", supervisorConnectors: "name" };
+const IDENTIFIED: Record<string, string> = { projects: "name", personas: "name", models: "key", connections: "name" };
 
 export interface PreparedConfigChange {
   configPath: string;
@@ -42,7 +42,7 @@ export interface PreparedConfigChange {
   after: string;
   /** Unified, line-based diff of `before` → `after`, shown in the confirmation. */
   diff: string;
-  /** `diff` without any `supervisorMcpServers` env/header value, safe to hand to a model. */
+  /** `diff` without any `connections` env/header value, safe to hand to a model. */
   redactedDiff: string;
   /** Display form of each change's path, e.g. `models["gpt-5.1"].effort`. */
   changedPaths: string[];
@@ -191,7 +191,7 @@ export async function readAuthoredConfig(configPath: string): Promise<Record<str
 
 /**
  * Writes `src` to a temp file beside the config and runs the real `loadConfig` on
- * it, so cross-references (roles → models, persona models, `jira.mcpServer`, boot
+ * it, so cross-references (roles → models, persona models, `jira.connection`, boot
  * recipes) are checked exactly as the next session start would. Same directory so
  * relative imports resolve identically and the final `rename` stays atomic.
  * Returns the temp path (caller removes or renames it) plus the parsed result.
@@ -233,9 +233,9 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   const touched = [...new Set(changes.map((c) => c.path[0]!))];
   for (const key of touched) {
     if (isDeepStrictEqual(original[key], next[key])) continue;
-    if (key === "supervisorMcpServers") {
+    if (key === "connections") {
       const source = topLevelPropertySource(before, key);
-      if (source && hasComputedValues(source)) throw new Error("Use `tack config edit` for supervisorMcpServers: rewriting computed values would bake evaluated secrets into the file as literals.");
+      if (source && hasComputedValues(source)) throw new Error("Use `tack config edit` for connections: rewriting computed values would bake evaluated secrets into the file as literals.");
     }
     after = replaceTopLevelProperty(after, key, next[key] === undefined ? null : (indent) => renderTopLevel(key, next[key], indent));
   }
@@ -258,7 +258,7 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   );
   const changesBoot = !isDeepStrictEqual(original.bootRecipes, next.bootRecipes) ||
     !isDeepStrictEqual(bootBlocks(original), bootBlocks(next));
-  const changesAccess = ["supervisorMcpServers", "supervisorConnectors", "runtimes", "readAllowlist", "agentSandbox"].filter((key) => !isDeepStrictEqual(original[key], next[key]));
+  const changesAccess = ["connections", "runtimes", "readAllowlist", "agentSandbox"].filter((key) => !isDeepStrictEqual(original[key], next[key]));
   const sandboxBlocks = (config: Record<string, unknown>) => new Map(
     (Array.isArray(config.projects) ? config.projects : []).filter((p): p is Record<string, unknown> => isObject(p) && p.agentSandbox !== undefined).map((p) => [String(p.name), p.agentSandbox]),
   );
@@ -343,37 +343,30 @@ export function unifiedDiff(a: string, b: string, name = "config.ts", context = 
 /** Placeholder for values that must never leave the config (MCP server credentials). */
 export const REDACTED = "<redacted>";
 
-/** A copy of the raw config with every `supervisorMcpServers[].env` / `.headers` value redacted. */
+/** A copy of the raw config with every `connections[].mcpServers[].env` / `.headers` value redacted. */
+function connectionServers(raw: Record<string, unknown>): Record<string, unknown>[] {
+  return (Array.isArray(raw.connections) ? raw.connections : []).filter(isObject).flatMap(c => Array.isArray(c.mcpServers) ? c.mcpServers.filter(isObject) : []);
+}
 export function redactConfig(raw: Record<string, unknown>): Record<string, unknown> {
   const copy = structuredClone(raw);
-  if (Array.isArray(copy.supervisorMcpServers)) {
-    for (const server of copy.supervisorMcpServers) {
-      if (!isObject(server)) continue;
-      for (const field of ["env", "headers"] as const) {
-        const values = server[field];
-        if (isObject(values)) server[field] = Object.fromEntries(Object.keys(values).map((k) => [k, REDACTED]));
-      }
-    }
+  for (const server of connectionServers(copy)) for (const field of ["env", "headers"]) {
+    const values = server[field];
+    if (isObject(values)) server[field] = Object.fromEntries(Object.keys(values).map(k => [k, REDACTED]));
   }
   return copy;
 }
 
 type ConfigSide = { source: string; raw: Record<string, unknown> };
-
 function mcpSecrets(raw: Record<string, unknown>): string[] {
-  const servers = Array.isArray(raw.supervisorMcpServers) ? raw.supervisorMcpServers : [];
-  return servers.filter(isObject).flatMap((server) =>
-    [server.env, server.headers].filter(isObject).flatMap((values) => Object.values(values).map(String)));
+  return connectionServers(raw).flatMap(server => [server.env, server.headers].filter(isObject).flatMap(values => Object.values(values).map(String)));
 }
-
 async function redactDiff(diff: string, before: ConfigSide, after: ConfigSide, name: string): Promise<string> {
-  const hasCredentials = [before, after].some(({ raw }) =>
-    Array.isArray(raw.supervisorMcpServers) && raw.supervisorMcpServers.some((s) => isObject(s) && (s.env !== undefined || s.headers !== undefined)));
+  const hasCredentials = [before, after].some(({ raw }) => connectionServers(raw).some(s => s.env !== undefined || s.headers !== undefined));
   if (!hasCredentials) return diff;
   const render = async ({ source, raw }: ConfigSide) => {
-    const servers = redactConfig(raw).supervisorMcpServers;
-    if (servers === undefined) return (await formatConfigSource(source)).output;
-    return (await formatConfigSource(replaceTopLevelProperty(source, "supervisorMcpServers", (indent) => toTsLiteral(servers, indent)))).output;
+    const connections = redactConfig(raw).connections;
+    if (connections === undefined) return (await formatConfigSource(source)).output;
+    return (await formatConfigSource(replaceTopLevelProperty(source, "connections", indent => toTsLiteral(connections, indent)))).output;
   };
   let redacted = unifiedDiff(await render(before), await render(after), name);
   // A value can also sit outside the block (a const it refers to, a comment).

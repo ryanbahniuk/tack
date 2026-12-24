@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { isHttpMcpServer, type McpStdioServer, type TackConfig } from "../config/schema";
+import { type McpStdioServer, type TackConfig } from "../config/schema";
 import { listSessionJiraTickets, upsertSessionJiraTicket, type SessionJiraTicketRow } from "../db";
 
 /**
@@ -8,7 +8,7 @@ import { listSessionJiraTickets, upsertSessionJiraTicket, type SessionJiraTicket
  * watcher in update mode: start and assign a ticket, or transition it to Done and add one comment.
  *
  * Tack reads Jira as an MCP *client* of the Atlassian server already configured in
- * `supervisorMcpServers` (named by `config.jira.mcpServer`), not via the REST API.
+ * a connection (named by `config.jira.connection`), not via the REST API.
  * That's the same "shell out; don't reimplement" bet as `gh` for PRs: auth is
  * inherited, not handled. We spawn the server with `{ ...process.env, ...env }`
  * exactly as the supervisor's runtime would, so a server that caches its own OAuth
@@ -86,13 +86,13 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 
 function jiraServer(config: TackConfig): McpStdioServer | null {
   if (!config.jira) return null;
-  const server = config.supervisorMcpServers.find((s) => s.name === config.jira!.mcpServer);
-  return server && !isHttpMcpServer(server) ? server : null;
+  const server = config.connections?.find(c => c.name === config.jira!.connection)?.mcpServers?.[0];
+  return server && "command" in server ? server : null;
 }
 
 async function getConn(config: TackConfig): Promise<JiraConn> {
   const server = jiraServer(config);
-  if (!server) throw new Error("jira not configured (no matching supervisorMcpServers entry)");
+  if (!server) throw new Error("jira not configured (no matching connection)");
   if (conn && conn.serverName === server.name) return conn;
   if (conn) await closeJiraClient();
   if (connecting) return connecting;

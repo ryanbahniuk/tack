@@ -50,12 +50,12 @@ const change = [{ op: "set" as const, path: ["models", "gpt-6.1-sol", "effort"],
 
 test("read_config redacts MCP server env and reports effective values without a denylist", async () => {
   const path = configFile(STARTER_CONFIG.replace(
-    "supervisorMcpServers: [",
-    'supervisorMcpServers: [\n    { name: "Atlassian", command: "uvx", env: { TOKEN: "s3cret", SITE: "x" } },',
+    "export default ({",
+    'export default ({ connections: [{ name: "jira", kind: "mcp", mcpServers: [{ name: "Atlassian", command: "uvx", env: { TOKEN: "s3cret", SITE: "x" } }] }],',
   ));
   const view = await readConfigView(path);
   expect(JSON.stringify(view)).not.toContain("s3cret");
-  expect((view.authored.supervisorMcpServers as { env: unknown }[])[0]!.env).toEqual({ TOKEN: "<redacted>", SITE: "<redacted>" });
+  expect((view.authored.connections as { mcpServers: { env: unknown }[] }[])[0]!.mcpServers[0]!.env).toEqual({ TOKEN: "<redacted>", SITE: "<redacted>" });
   expect(view.effective).toMatchObject({ draftPrs: true, roles: { agent: ["gpt-6.1-sol"] }, prWatch: { autoReady: true } });
   expect(view.note).toContain("This session can't change the Tack config");
   expect((await readConfigView(path, { canWrite: true })).note).toContain("preview_config_update");
@@ -155,7 +155,7 @@ test("update_config writes connections while preserving the default connection",
   const result = await update(client({ action: "accept" }), [{ op: "set", path: ["connections"], value: [{ name: "drive", kind: "google-doc", folderId: "abc" }] }], path);
   expect(result.written).toBe(true);
   const config = await loadConfig(path);
-  expect(config.connections?.[0]).toEqual({ name: "drive", kind: "google-doc", folderId: "abc" });
+  expect(config.connections?.[0]).toMatchObject({ name: "drive", kind: "google-doc", folderId: "abc" });
   expect(config.projections?.defaultConnection).toBe("drive");
 });
 
@@ -220,15 +220,15 @@ test("preview warns about shell commands when boot changes", async () => {
 });
 
 const withSecrets = STARTER_CONFIG.replace(
-  "supervisorMcpServers: [",
-  'supervisorMcpServers: [\n    { name: "s", command: "echo", env: { TOKEN: "s3cret" } },\n    { name: "h", url: "https://example.test", headers: { Authorization: "Bearer hunter2" } },',
+  "export default ({",
+  'export default ({ connections: [{ name: "s", kind: "mcp", mcpServers: [{ name: "s", command: "echo", env: { TOKEN: "s3cret" } }, { name: "h", url: "https://example.test", headers: { Authorization: "Bearer hunter2" } }] }],',
 );
 
 for (const [label, changes] of [
   ["a neighbouring key", [{ op: "set", path: ["draftPrs"], value: false }]],
-  ["that server's args", [{ op: "set", path: ["supervisorMcpServers", "s", "args"], value: ["hello"] }]],
-  ["the secret itself", [{ op: "set", path: ["supervisorMcpServers", "s", "env", "TOKEN"], value: "n3wsecret" }]],
-  ["removing the block", [{ op: "unset", path: ["supervisorMcpServers"] }]],
+  ["that server's args", [{ op: "set", path: ["connections", "s", "mcpServers", "0", "args"], value: ["hello"] }]],
+  ["the secret itself", [{ op: "set", path: ["connections", "s", "mcpServers", "0", "env", "TOKEN"], value: "n3wsecret" }]],
+  ["removing the block", [{ op: "unset", path: ["connections"] }]],
 ] as [string, ConfigChange[]][]) {
   test(`preview never returns env or header values when editing ${label}`, async () => {
     const result = JSON.stringify(await preview(configFile(withSecrets), changes));
@@ -236,13 +236,13 @@ for (const [label, changes] of [
   });
 }
 
-test("preview redacts a secret declared outside the supervisorMcpServers block", async () => {
+test("preview redacts a secret declared outside the connections block", async () => {
   const path = configFile(`const TOKEN = "s3cret-value";
 export default {
   draftPrs: true,
   models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
   roles: { supervisor: "a", agent: "a", summary: "a" },
-  supervisorMcpServers: [{ name: "s", command: "echo", env: { TOKEN: TOKEN } }],
+  connections: [{ name: "s", kind: "mcp", mcpServers: [{ name: "s", command: "echo", env: { TOKEN: TOKEN } }] }],
 };
 `);
   const { diff } = await preview(path, [{ op: "set", path: ["draftPrs"], value: false }]);

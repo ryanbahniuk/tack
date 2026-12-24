@@ -148,12 +148,9 @@ export const RolesSchema = z.object({
   agent: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   summary: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   projection: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
-  /** Deprecated alias for `projection`. */
-  readme: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
-  connector: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
 });
 export type Roles = z.infer<typeof RolesSchema>;
-export type ResolvedRoles = Record<Exclude<keyof Roles, "connector" | "readme">, string[]> & { connector?: string[] };
+export type ResolvedRoles = Record<keyof Roles, string[]>;
 
 /**
  * How Tack reacts when a runtime's installed `--version` doesn't satisfy its
@@ -285,18 +282,8 @@ export const PrWatchSchema = z
   });
 export type PrWatch = z.infer<typeof PrWatchSchema>;
 
-/**
- * Session-scoped Jira tracking and optional completion checks. Tack
- * reads ticket title/status by acting as an MCP *client* of one of the
- * `supervisorMcpServers` — `mcpServer` names that entry — so it reuses whatever auth
- * that server already caches and never handles a token itself. `siteUrl` builds the
- * browse links (`<siteUrl>/browse/<KEY>`). `cloudId` is the Atlassian site id the
- * server's tools need; when omitted it falls back to the server's
- * `env.CONFLUENCE_CLOUD_ID`, then to asking the server
- * (`getAccessibleAtlassianResources`).
- */
 export const JiraConfigSchema = z.object({
-  mcpServer: z.string().min(1),
+  connection: z.string().min(1),
   siteUrl: z.string().min(1),
   cloudId: z.string().min(1).optional(),
   watch: z.object({
@@ -309,34 +296,31 @@ export const JiraConfigSchema = z.object({
 });
 export type JiraConfig = z.infer<typeof JiraConfigSchema>;
 
-export const SupervisorConnectorSchema = z.object({
-  name: z.string().regex(/^[A-Za-z0-9_.-]+$/),
-  description: z.string().optional(),
-  tools: z.array(z.union([z.string(), z.object({ name: z.string(), readOnly: z.boolean().optional() })])),
-});
-export type SupervisorConnector = { name: string; description?: string; tools: { name: string; readOnly: boolean }[] };
-
 const connectionName = z.string().regex(/^[A-Za-z0-9_.-]+$/);
-const confluenceSettings = { site: z.string().min(1).optional(), spaceKey: z.string().min(1).optional(), parentId: z.string().min(1).optional(), mcpServer: z.string().min(1).optional() };
-const googleDocSettings = { folderId: z.string().min(1).optional(), mcpServer: z.string().min(1).optional(), tools: z.array(z.string().min(1)).min(1).optional() };
-
-export const ConnectionSchema = z.discriminatedUnion("kind", [
-  z.object({ name: connectionName, kind: z.literal("claude-artifact") }),
-  z.object({ name: connectionName, kind: z.literal("confluence"), ...confluenceSettings }),
-  z.object({ name: connectionName, kind: z.literal("google-doc"), ...googleDocSettings }),
-  z.object({ name: connectionName, kind: z.literal("local") }),
-]);
-
+const inheritedServer = z.object({ name: z.string().min(1) }).strict();
+export const ConnectionSchema = z.object({
+  name: connectionName,
+  kind: z.enum(["claude-artifact", "confluence", "google-doc", "local", "mcp"]),
+  description: z.string().optional(), runtime: RuntimeKind.optional(), model: z.string().min(1).optional(),
+  mcpServers: z.array(z.union([inheritedServer, McpServerSchema])).optional(),
+  tools: z.array(z.union([z.string(), z.object({ name: z.string(), readOnly: z.boolean().optional() })])).optional(),
+  site: z.string().min(1).optional(), spaceKey: z.string().min(1).optional(), parentId: z.string().min(1).optional(), folderId: z.string().min(1).optional(),
+});
+export type ConnectionServer = McpServer | { name: string };
 export interface Connection {
   name: string;
-  kind: PublisherKind;
+  kind: PublisherKind | "mcp";
+  description?: string;
+  runtime?: RuntimeKind;
+  model?: string;
+  mcpServers?: ConnectionServer[];
+  tools?: { name: string; readOnly: boolean }[];
   site?: string;
   spaceKey?: string;
   parentId?: string;
   folderId?: string;
-  mcpServer?: string;
-  tools?: string[];
 }
+export type SupervisorConnector = Connection & { tools: { name: string; readOnly: boolean }[] };
 
 export const ConfigSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
@@ -345,15 +329,9 @@ export const ConfigSchema = z.object({
   bootRecipes: z.record(z.string(), BootRecipeSchema).default({}),
   models: z.array(ModelSchema).default([]),
   roles: RolesSchema,
-  /** Named publishing destinations for session projections; connector kinds reuse the user's claude MCP servers. */
+  /** Named external integrations and publishing destinations. */
   connections: z.array(ConnectionSchema).default([]),
   projections: z.object({ defaultConnection: z.string().min(1).optional() }).optional(),
-  /** Deprecated: mapped onto `connections` and `projections.defaultConnection`. */
-  readme: z.object({
-    publisher: z.enum(PUBLISHER_KINDS).optional(),
-    confluence: z.object(confluenceSettings).optional(),
-    googleDoc: z.object(googleDocSettings).optional(),
-  }).optional(),
   personas: z.array(PersonaSchema).default([]),
   /** Per-runtime binary path + pinned version. */
   runtimes: RuntimesSchema,
@@ -362,9 +340,6 @@ export const ConfigSchema = z.object({
   readAllowlist: z.array(z.string()).default([]),
   /** Sandbox allowances for every worktree agent (see `AgentSandboxSchema`). */
   agentSandbox: AgentSandboxSchema.optional(),
-  /** Extra MCP servers mounted for the supervisor only (see `McpServerSchema`). */
-  supervisorMcpServers: z.array(McpServerSchema).default([]),
-  supervisorConnectors: z.array(SupervisorConnectorSchema).default([]),
   /** Background PR polling + auto-fix (see `PrWatchSchema`). */
   prWatch: PrWatchSchema,
   baseCache: z.object({ enabled: z.boolean().default(true), intervalSeconds: z.number().positive().default(120), maxAgeSeconds: z.number().nonnegative().default(600) }).default({ enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 }),
@@ -394,7 +369,7 @@ export const ConfigSchema = z.object({
   autoLinkDocuments: z.boolean().default(true),
   /** Force new PRs to draft; the watcher promotes addressed, green PRs. */
   draftPrs: z.boolean().default(true),
-  /** Optional JIRA ticket tracking via one of `supervisorMcpServers` (see `JiraConfigSchema`). */
+  /** Optional Jira ticket tracking through a connection. */
   jira: JiraConfigSchema.optional(),
   /** Deprecated and ignored: screenshots now use Claude in Chrome in an attended
    * session. Still accepted so existing configs keep loading (with a warning). */
@@ -418,8 +393,6 @@ export interface TackConfig {
   gateways?: z.infer<typeof GatewaysSchema>;
   readAllowlist: string[];
   agentSandbox?: AgentSandbox;
-  supervisorMcpServers: McpServer[];
-  supervisorConnectors: SupervisorConnector[];
   prWatch: PrWatch;
   baseCache: { enabled: boolean; intervalSeconds: number; maxAgeSeconds: number };
   dashboard: { shellAfterEdit: boolean; shellInTmux: boolean };
