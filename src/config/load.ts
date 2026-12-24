@@ -80,6 +80,12 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   }
   validateBootDependencies(parsed.projects);
 
+  const hostNames = new Set<string>();
+  for (const { name } of parsed.hosts) {
+    if (hostNames.has(name)) throw new Error(`Duplicate host name "${name}".`);
+    hostNames.add(name);
+  }
+
   const claudeAvailable = () => Boolean(parsed.runtimes.claude || models.some(m => m.runtime === "claude" && !m.gateway) || Bun.which("claude"));
   const resolved = resolveProjectionConfig(parsed, claudeAvailable);
   const connectionNames = new Set<string>(), mounted = new Set<string>();
@@ -129,6 +135,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
 
   return {
     bootRecipes: parsed.bootRecipes,
+    hosts: parsed.hosts,
     projects: parsed.projects.map((p) => ({
       ...p,
       path: expandHome(p.path),

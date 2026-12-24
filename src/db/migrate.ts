@@ -585,6 +585,43 @@ const migrations: Migration[] = [
     db.prepare("UPDATE _migrations SET name = 'session_pr_review_only' WHERE version = 42 AND name = 'session_pr_author'").run();
   } },
   { version: 44, name: "session_supervisor_routed_model", sql: ``, addColumns: [{ table: "sessions", column: "supervisor_routed_model", type: "TEXT" }] },
+  // Mirrors live apart from the local tables, so no local watcher, restart, prune or delete
+  // path can act on another host's rows, and ids only need to be unique per origin_host.
+  { version: 45, name: "remote_mirror", sql: `
+    CREATE TABLE IF NOT EXISTS remote_hosts (
+      name TEXT PRIMARY KEY, status TEXT NOT NULL, last_seen_at TEXT, sync_error TEXT,
+      tack_version TEXT, protocol_version INTEGER, remote_host_name TEXT, remote_tack_home TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mirror_sessions (
+      origin_host TEXT NOT NULL, id TEXT NOT NULL, mirror INTEGER NOT NULL DEFAULT 1 CHECK (mirror = 1),
+      title TEXT, status TEXT NOT NULL, runtime TEXT, supervisor_model TEXT, cost REAL NOT NULL DEFAULT 0,
+      live INTEGER NOT NULL DEFAULT 0, working INTEGER NOT NULL DEFAULT 0, awaiting_reason TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT,
+      last_seen_at TEXT NOT NULL, sync_error TEXT, orphaned_at TEXT, children_version TEXT,
+      PRIMARY KEY (origin_host, id)
+    );
+    CREATE TABLE IF NOT EXISTS mirror_agents (
+      origin_host TEXT NOT NULL, session_id TEXT NOT NULL, id TEXT NOT NULL,
+      mirror INTEGER NOT NULL DEFAULT 1 CHECK (mirror = 1),
+      project_name TEXT NOT NULL, kind TEXT, status TEXT NOT NULL, display_status TEXT NOT NULL,
+      model TEXT, runtime TEXT, branch TEXT, cost REAL NOT NULL DEFAULT 0,
+      activity TEXT, activity_at TEXT, error TEXT, attempt INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT,
+      PRIMARY KEY (origin_host, session_id, id),
+      FOREIGN KEY (origin_host, session_id) REFERENCES mirror_sessions(origin_host, id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS mirror_prs (
+      origin_host TEXT NOT NULL, session_id TEXT NOT NULL, id TEXT NOT NULL,
+      mirror INTEGER NOT NULL DEFAULT 1 CHECK (mirror = 1),
+      project_name TEXT, number INTEGER, url TEXT NOT NULL, title TEXT, state TEXT, head_branch TEXT,
+      ci_status TEXT, review_status TEXT, mergeable TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      PRIMARY KEY (origin_host, session_id, id),
+      FOREIGN KEY (origin_host, session_id) REFERENCES mirror_sessions(origin_host, id) ON DELETE CASCADE
+    );
+  `, addColumns: [{ table: "sessions", column: "supervisor_routed_model", type: "TEXT" }], run: (db) => {
+    db.prepare("UPDATE _migrations SET name = 'session_supervisor_routed_model' WHERE version = 44 AND name = 'remote_mirror'").run();
+  } },
 ];
 
 /** Applies any pending migrations in a single transaction. */

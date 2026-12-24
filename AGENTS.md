@@ -33,6 +33,7 @@ collisions (SPEC §7).
 ```
 bin/tack.ts              CLI entry (citty) + hidden __mcp / __supervisor-mcp / __run-agent
 src/config/              schema, load, starter template
+src/remote/              remote hosts over SSH: protocol (allowlist, version check), mcp-server (`__remote-mcp`, read-only), client (one per host, backoff), mirror (read-only cache), preflight (`tack host add|check`)
 src/boot/                session worktree boot recipes, execution, locks, and `boot.dependsOn` closure (dependencies.ts; dependency checkouts of the default branch under `<worktrees>/<session>/deps/<project>`)
 src/db/                  connection, migrate (schema), repositories, index
 src/runtimes/            types (Runtime/AgentEvent), claude.ts, codex.ts, grok.ts, proc.ts, pricing.ts, pricing-sync.ts (models.dev), resolve.ts, install.ts
@@ -183,6 +184,14 @@ refresh of stale processes without reviving agents. Logic lives in
 Release-gated dependencies use `open_pr` with `awaitsRelease` after opening the upstream PR, or `await_release` when the upstream PR opens after the downstream one (it also restarts a timed-out, failed or abandoned link). PR watch waits for a containing GitHub release or tag. If none appears and the upstream merge commit's GitHub CI (check runs plus commit statuses) is settled green, it queues an unversioned bump to the newest published version: right away for repos without version tags, or after 30 minutes for repos that tag. Failed merge-commit CI fails the link. Dependency fixes are uncapped and block draft promotion while they wait. No package registry or configuration setting determines publication; `probeCommitCi` and `scanReleases` (`src/prwatch/dependency.ts`) take an injectable `GhRunner`.
 
 Session projections (`src/projection/`, SPEC "Projections") publish a session's content through named `connections`; publishers take settings and model from the connection. `mcp` connections without tools mount inline servers in the supervisor; tool-bearing connections run via `use_connection` with read/write approval gating. Jira names a connection with one inline stdio server. Refresh never overwrites hand edits without `--force`; edit and publish do not reauthor the content. Publishing is human-triggered only. Tests inject publishers, authors and runners; never make live publish calls.
+
+## Remote hosts
+
+`hosts` entries are other machines running their own Tack, mirrored read-only over
+`ssh <alias> tack __remote-mcp` (SPEC "Remote hosts"). Mirrors live in `mirror_*` tables keyed by
+`(origin_host, id)`, never in the local session tables. The remote tool list is the
+`REMOTE_TOOLS` allowlist; bump `REMOTE_PROTOCOL_VERSION` when a response shape changes
+incompatibly. Tests inject the transport and ssh runner; never run real ssh.
 
 ## Boot worktree selection
 
