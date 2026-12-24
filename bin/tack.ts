@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG_PATH, collapseHome, expandHome } from "../src/paths";
 import { ensureConfigExists } from "../src/config/ensure";
 import { STARTER_CONFIG } from "../src/config/starter";
-import { loadConfig, modelForRole, resolveModel, roleModelKeys } from "../src/config/load";
+import { ConfigError, loadConfig, modelForRole, resolveModel, roleModelKeys } from "../src/config/load";
 import { formatConfigFile } from "../src/config/format";
 import { currentConfigVersion } from "../src/process/version";
 import {
@@ -2233,6 +2233,7 @@ const configEdit = defineCommand({
       await loadConfig();
       console.log(pc.green("Config OK"));
     } catch (err) {
+      if (err instanceof ConfigError) throw err;
       console.error(pc.red(`Config has errors: ${(err as Error).message}`));
       console.error(pc.dim(`Fix them with \`tack config edit\`.`));
       process.exit(1);
@@ -2414,6 +2415,7 @@ const main = defineCommand({
 // Hidden subcommands (bypass citty). The MCP servers speak their protocol over
 // stdout, so they must run with no banners or stray prints.
 const hidden = process.argv[2];
+try {
 if (hidden === "__mcp") {
   const [, , , sessionId, agentId] = process.argv;
   await runCoordinationServer(sessionId!, agentId!);
@@ -2428,7 +2430,7 @@ if (hidden === "__mcp") {
   await runSupervisorServer(sessionId!);
 } else if (hidden === "__restore-screenshot-servers") {
   const [, , , sessionId, agentId] = process.argv;
-  try { restoreDisplaced(await loadConfig(), sessionId!, agentId!); } catch {}
+  try { restoreDisplaced(await loadConfig(), sessionId!, agentId!); } catch (error) { if (error instanceof ConfigError) throw error; }
 } else if (hidden === "__screenshot-session") {
   const [, , , , agentId] = process.argv;
   try { process.exitCode = (await runScreenshotSession(await loadConfig(), agentId!)).code; }
@@ -2464,7 +2466,7 @@ if (hidden === "__mcp") {
     const { warning } = await executeProjectionRun(await loadConfig(), args);
     if (warning) console.error(`projection-run ${args.join(" ")}: ${warning}`);
   }
-  catch (err) { console.error(`projection-run ${args.join(" ")}: ${(err as Error).message}`); }
+  catch (err) { if (err instanceof ConfigError) throw err; console.error(`projection-run ${args.join(" ")}: ${(err as Error).message}`); }
 } else if (hidden === "__title-session") {
   // Detached auto-titler (spawnSessionTitler). Best-effort: stdio is title.runner.log,
   // so a failure is logged there and never surfaces to the session.
@@ -2473,12 +2475,13 @@ if (hidden === "__mcp") {
     const config = await loadConfig();
     await generateSessionTitle(config, sessionId!);
   } catch (err) {
+    if (err instanceof ConfigError) throw err;
     console.error(`title-session ${sessionId}: ${(err as Error).message}`);
   }
 } else if (hidden === "__summarize-inbox") {
   const sessionId = process.argv[3];
   try { await generateInboxSummary(await loadConfig(), sessionId!); }
-  catch (err) { console.error(`summarize-inbox ${sessionId}: ${(err as Error).message}`); }
+  catch (err) { if (err instanceof ConfigError) throw err; console.error(`summarize-inbox ${sessionId}: ${(err as Error).message}`); }
 } else if (hidden === "__approve-prompt") {
   // Only the harness runs this on submitted prompts. Fail open so malformed input
   // or a missing session never interrupts ordinary chat or leaks junk to stdout.
@@ -2517,7 +2520,7 @@ if (hidden === "__mcp") {
           if (command.value) await setPrFix(sessionId, command.value === "on", await loadConfig());
           outcome = `PR auto-fix is ${getSession(sessionId)!.pr_fix_enabled ? "on" : "off"}.`;
         }
-      } catch (err) { outcome = `Command failed: ${(err as Error).message}`; }
+      } catch (err) { if (err instanceof ConfigError) throw err; outcome = `Command failed: ${(err as Error).message}`; }
       context.push(`${outcome} Already done by Tack; report it, don't redo it.`);
     }
     // Title before the (slower) auto-link step.
@@ -2534,16 +2537,17 @@ if (hidden === "__mcp") {
           }));
           if (note) context.push(note);
         }
-      } catch { /* best-effort; the supervisor can still call link_pr */ }
+      } catch (error) { if (error instanceof ConfigError) throw error; /* best-effort; the supervisor can still call link_pr */ }
     }
     if (sessionId && prompt !== null && getSession(sessionId)) {
       const scan = autoLinkablePrompt(prompt) && /https?:\/\//i.test(prompt);
       let config: Awaited<ReturnType<typeof loadConfig>> | null = null;
-      if (scan) try { config = await loadConfig(); } catch { /* auto-linking needs config; announcing doesn't */ }
+      if (scan) try { config = await loadConfig(); } catch (error) { if (error instanceof ConfigError) throw error; /* auto-linking needs config; announcing doesn't */ }
       const note = promptDocumentsNote({ sessionId, config: config ?? { autoLinkDocuments: false }, prompt: config ? prompt : null });
       if (note) context.push(note);
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ConfigError) throw error;
     // Approval and titling are best-effort; never block the human's prompt.
   }
   if (context.length) {
@@ -2643,5 +2647,15 @@ if (hidden === "__mcp") {
     console.error(`You're in a tack workspace shell${detail}. exit (or C-b d) to return to the dashboard.`);
     process.exit(1);
   }
-  await runMain(main);
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    if (args[0] instanceof ConfigError) originalError(args[0].message);
+    else originalError(...args);
+  };
+  try { await runMain(main); } finally { console.error = originalError; }
+}
+} catch (error) {
+  if (!(error instanceof ConfigError)) throw error;
+  console.error(error.message);
+  process.exitCode = 1;
 }
