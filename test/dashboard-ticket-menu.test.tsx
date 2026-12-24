@@ -22,7 +22,7 @@ const URL_BASE = "https://github.com/acme/app/pull";
 async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[]; empty?: boolean; jira?: boolean; ticket?: boolean; tickets?: { key: string; status: string; statusCategory: string; title?: string }[] }) {
   const config = {
     projects: [], personas: (opts.personas ?? []).map(name => ({ name, description: name })),
-    readme: { publisher: "local" }, prWatch: { intervalSeconds: 3600, enabled: true },
+    prWatch: { intervalSeconds: 3600, enabled: true },
     ...(opts.jira ? { jira: { siteUrl: "https://example.atlassian.net", watch: { mode: "evaluate" } } } : {}),
   } as unknown as TackConfig;
   const session = createSession({});

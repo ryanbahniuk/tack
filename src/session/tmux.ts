@@ -99,6 +99,11 @@ export function tmuxWorkspaceSessionName(agentId: string): string {
   return `tack-ws-${agentId}`;
 }
 
+/** Attaches to (or starts) a session running one command, so the human can detach and come back. */
+export function tmuxRunCommandArgs(name: string, env: Record<string, string>, argv: string[]): string[] {
+  return tmuxArgs("new-session", "-A", "-s", name, "env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv);
+}
+
 export function tmuxEnsureWorkspaceSession(agentId: string, cwd: string, env: Record<string, string>, shell: string, spawn: typeof spawnSync = spawnSync): boolean {
   const name = tmuxWorkspaceSessionName(agentId);
   try {

@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentArtifactPath } from "../artifacts/store";
 import type { AgentRow, SessionRow, SessionPrRow, SharedContextRow } from "../db";
 import { LOGS_DIR, TACK_HOME } from "../paths";
-import { buildTackBugReport, claudeReportTranscriptPath, extractReportTranscript, readReportFile, reportExcerpt, tackBugSeed } from "./bug-report";
+import { buildTackBugReport, claudeProjectSlug, claudeReportTranscriptPath, claudeTranscriptPath, extractReportTranscript, readReportFile, reportExcerpt, tackBugSeed } from "./bug-report";
 
 const session = {
   id: "ses_source", title: "Frozen dashboard", runtime: "claude", supervisor_model: "opus",
@@ -35,8 +35,32 @@ describe("Tack bug report", () => {
   });
 
   test("uses the runtime's slug and resume_ref convention", () => {
-    expect(claudeReportTranscriptPath(session, "/home/test", "/tmp/tack.home")).toBe("/home/test/.claude/projects/-tmp-tack-home-supervisor-ses_source/resume-id.jsonl");
+    expect(claudeReportTranscriptPath(session, "/home/test", "/tmp/tack.home")).toBe("/home/test/.claude/projects/-tmp-tack-home-supervisor-ses-source/resume-id.jsonl");
     expect(claudeReportTranscriptPath({ ...session, runtime: "codex" })).toBeUndefined();
+  });
+
+  test("slugs every non-alphanumeric cwd character, including underscores and dots", () => {
+    expect(claudeProjectSlug("/Users/x/.tack/supervisor/ses_e1d1ba85")).toBe("-Users-x--tack-supervisor-ses-e1d1ba85");
+  });
+
+  test("falls back to the legacy slug only when the current path is missing", () => {
+    const home = mkdtempSync(join(tmpdir(), "tack-slug-test-"));
+    try {
+      const write = (slug: string) => {
+        const dir = join(home, ".claude", "projects", slug);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "ref.jsonl"), "");
+        return join(dir, "ref.jsonl");
+      };
+      const current = join(home, ".claude", "projects", "-a-b-c-d", "ref.jsonl");
+      expect(claudeTranscriptPath("/a_b/c.d", "ref", home)).toBe(current);
+      const legacy = write("-a_b-c-d");
+      expect(claudeTranscriptPath("/a_b/c.d", "ref", home)).toBe(legacy);
+      write("-a-b-c-d");
+      expect(claudeTranscriptPath("/a_b/c.d", "ref", home)).toBe(current);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test("extracts JSONL text and tool summaries, skipping malformed records and thinking", () => {
@@ -91,6 +115,6 @@ describe("Tack bug report", () => {
     expect(seed).toContain("no configured project is named tack");
     expect(tackBugSeed("ses_source", "", true)).toContain("infer the bug");
     expect(tackBugSeed("ses_source", "x".repeat(100000), true).length).toBeLessThan(3000);
-    expect(claudeReportTranscriptPath(session)).toContain(join(TACK_HOME, "supervisor", session.id).replace(/[/.]/g, "-"));
+    expect(claudeReportTranscriptPath(session)).toContain(claudeProjectSlug(join(TACK_HOME, "supervisor", session.id)));
   });
 });

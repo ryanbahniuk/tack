@@ -1,15 +1,13 @@
-import type { TackConfig } from "../config/schema";
+import type { Connection, TackConfig } from "../config/schema";
 import { connectorResult, PUBLISH_REPORT_INSTRUCTIONS, runPublishTurn, type PublishRunner } from "./connector";
 import type { PagePublisher } from "./types";
+import { ownsConfluenceUrl } from "./urls";
+
+export { ownsConfluenceUrl } from "./urls";
 
 export const CONFLUENCE_TOOLS = ["atlassianUserInfo", "getAccessibleAtlassianResources", "getConfluenceSpaces", "getConfluencePage", "createConfluencePage", "updateConfluencePage"] as const;
 
-export function ownsConfluenceUrl(url: string): boolean {
-  return /^https:\/\/[a-z0-9-]+\.atlassian\.net\/wiki\/\S+$/i.test(url);
-}
-
-export function confluencePrompt(config: TackConfig, input: { file: string; title: string; existingUrl?: string | null }): string {
-  const c = config.readme?.confluence ?? {};
+export function confluencePrompt(c: Connection, input: { file: string; title: string; existingUrl?: string | null }): string {
   const site = c.site ? `Use the Atlassian site ${c.site}: call getAccessibleAtlassianResources and take the cloudId of that site.` : "Call getAccessibleAtlassianResources and take the cloudId of the only (or first) Confluence site.";
   const lines = [
     `Read the Markdown file ${input.file}. Publish its full contents to Confluence as a private page. Never share the page or change its restrictions to widen access.`,
@@ -27,11 +25,11 @@ export function confluencePrompt(config: TackConfig, input: { file: string; titl
   return lines.join("\n");
 }
 
-export function confluencePublisher(config: TackConfig, runner?: PublishRunner): PagePublisher {
-  const server = config.readme?.confluence?.mcpServer ?? "Atlassian";
+export function confluencePublisher(config: TackConfig, connection: Connection, runner?: PublishRunner): PagePublisher {
+  const server = connection.mcpServer ?? "Atlassian";
   return { kind: "confluence", label: "Confluence", format: "markdown", owns: ownsConfluenceUrl, async publish(input) {
     const allowTools = ["Read", ...CONFLUENCE_TOOLS.map(t => `mcp__${server}__${t}`)];
-    const text = await runPublishTurn(config, input.file, confluencePrompt(config, input), { allowTools, inheritUserMcp: true, runner, sessionId: input.sessionId });
-    return connectorResult(text, { label: "Confluence", owns: ownsConfluenceUrl, file: input.file, hint: `Check that the Atlassian MCP is connected in claude (claude mcp list) and that readme.confluence.mcpServer matches its name (currently "${server}").` });
+    const text = await runPublishTurn(config, input.file, confluencePrompt(connection, input), { allowTools, inheritUserMcp: true, runner, sessionId: input.sessionId });
+    return connectorResult(text, { label: "Confluence", owns: ownsConfluenceUrl, file: input.file, hint: `Check that the Atlassian MCP is connected in claude (claude mcp list) and that mcpServer on connection "${connection.name}" matches its name (currently "${server}").` });
   } };
 }

@@ -2,7 +2,7 @@
 import "../src/runtimes/restore-gateway-env";
 import { gatewayAuth, preGatewayEnv } from "../src/runtimes/gateway";
 import { openUrl } from "../src/cli/open-url";
-import { readmePublishedDecision } from "../src/supervisor/readme-link-hook";
+import { projectionPublishedDecision } from "../src/supervisor/projection-hook";
 import { parseAwaitingDetail, turnErrorMessage } from "../src/session/inbox";
 import { launchOps, recoverOpsCost } from "../src/ops/launch";
 import { runOpsServer } from "../src/mcp/ops-server";
@@ -106,8 +106,11 @@ import {
   stopSession,
   unarchiveSession,
 } from "../src/session/lifecycle";
-import { generateSessionReadme, linkSessionReadme, readmeArgsConflict, unlinkSessionReadme } from "../src/session/readme";
-import { isPublisherKind, PUBLISHER_KINDS, type PublisherKind } from "../src/publish/types";
+import { createProjection, editProjection, linkProjection, listProjections, publishProjection, refreshProjection, requireProjection, unlinkProjection, type ProjectionResult } from "../src/projection";
+import { planSessionReadme, readmeArgsConflict, SESSION_README_DEPRECATION } from "../src/projection/legacy";
+import { executeProjectionRun } from "../src/projection/runner";
+import { hasHandEdits } from "../src/projection/content";
+import { connectionsOf, defaultConnection, PUBLISHER_KINDS } from "../src/publish";
 import { generateInboxSummary, spawnInboxSummarizer } from "../src/session/inbox-summary";
 import { generateSessionTitle, spawnSessionTitler, titleFromFirstPrompt } from "../src/session/title";
 import { RolesSchema } from "../src/config/schema";
@@ -673,7 +676,7 @@ const projects = defineCommand({
 });
 
 /** The functional roles, in schema order — the set `tack roles set` accepts. */
-const ROLE_KEYS = Object.keys(RolesSchema.shape) as (keyof Roles)[];
+const ROLE_KEYS = Object.keys(RolesSchema.shape).filter((key) => key !== "readme") as Exclude<keyof Roles, "readme">[];
 
 /** Prints the `Roles` section: each role → its candidate model keys. Shared by
  * `tack models list` and `tack roles list` so the two stay in lockstep. */
@@ -712,10 +715,10 @@ const rolesSet = defineCommand({
     model: { type: "positional", required: true, description: "Model key(s) from config, space- or comma-separated" },
   },
   async run({ args }) {
-    const role = String(args.role);
+    const role = args.role === "readme" ? "projection" : String(args.role);
     // Citty keeps ALL positional values in `_`, including the named role/model.
     const models = [...new Set(args._.slice(1).flatMap((value) => String(value).split(",")))];
-    if (!ROLE_KEYS.includes(role as keyof Roles)) {
+    if (!(ROLE_KEYS as string[]).includes(role)) {
       console.error(pc.red(`Unknown role "${role}".`) + pc.dim(` Known roles: ${ROLE_KEYS.join(", ")}.`));
       process.exit(1);
     }
@@ -1489,7 +1492,7 @@ const sessionShow = defineCommand({
     const needs = sessionNeedsInput(s) ? `  ${pc.yellow("◆ needs input")}` : sessionUnread(s, agents) ? `  ${pc.blue("✦ unread")}` : "";
     console.log(`${pc.bold(s.id)}  ${live}  ${pc.dim(s.status)}${needs}`);
     if (s.title) console.log(`  ${s.title}`);
-    if (s.readme_url) console.log(`  README: ${s.readme_url}`);
+    for (const row of listProjections(id)) console.log(`  Projection ${projectionLine(row)}`);
     console.log(
       pc.dim(`  ${s.supervisor_model ?? "?"} (${s.runtime ?? "?"})  ·  ${s.created_at}`),
     );
@@ -1611,37 +1614,174 @@ const sessionContext = defineCommand({
   },
 });
 
+function projectionLine(row: ReturnType<typeof listProjections>[number]): string {
+  return `${pc.cyan(row.id)}  ${row.connection}  ${row.title ?? ""}  ${row.url ?? pc.dim("(not published)")}${hasHandEdits(row) ? " ✎" : ""}${row.error ? pc.red(`  ${firstLine(row.error)}`) : ""}`;
+}
+
+function openTarget(target: string): void {
+  execFileSync(process.platform === "darwin" ? "open" : "xdg-open", [target]);
+}
+
+function printProjection({ projection, warning }: ProjectionResult, open?: boolean): void {
+  console.log(`  ${projection.id} (${projection.connection})`);
+  if (projection.source_ref) console.log(`  ${projection.source_ref}`);
+  if (projection.url) console.log(`  ${projection.url}`);
+  if (warning) console.log(pc.yellow(`  ! ${warning}`));
+  if (open) openTarget(projection.url ?? projection.source_ref!);
+}
+
+async function attempt<T>(action: () => T | Promise<T>): Promise<T> {
+  try { return await action(); }
+  catch (err) { console.error(pc.red((err as Error).message)); process.exit(1); }
+}
+
+async function generating(label: string, action: () => Promise<ProjectionResult>, open?: boolean): Promise<void> {
+  const spin = startSpinner(label);
+  try {
+    const result = await action();
+    spin.succeed("done");
+    printProjection(result, open);
+  } catch (err) { spin.fail("failed"); console.error(pc.red((err as Error).message)); process.exit(1); }
+}
+
 const sessionReadme = defineCommand({
-  meta: { name: "readme", description: "Generate, link or unlink a session README page" },
-  args: { session: { type: "positional", required: true, description: "Session id" }, link: { type: "string", description: "Link an existing page URL (e.g. a claude.ai artifact) as the README instead of generating one" }, unlink: { type: "boolean", description: "Remove the session's README link" }, publish: { type: "boolean", default: true, description: "Publish the page (use --no-publish to keep it local)" }, open: { type: "boolean", description: "Open the page" }, to: { type: "string", description: `Publish to this destination for this run (${PUBLISHER_KINDS.join(" | ")}); defaults to the current README's destination, else readme.publisher` } },
+  meta: { name: "readme", description: "Deprecated: use `tack projection`" },
+  args: { session: { type: "positional", required: true, description: "Session id" }, link: { type: "string", description: "Link an existing page URL as a projection" }, unlink: { type: "boolean", description: "Remove the session's most recent projection" }, publish: { type: "boolean", default: true, description: "Publish the page (use --no-publish to keep it local)" }, open: { type: "boolean", description: "Open the page" }, to: { type: "string", description: `Publish to this connection kind (${PUBLISHER_KINDS.join(" | ")})` } },
   async run({ args }) {
     const id = String(args.session);
+    console.error(pc.yellow(`! ${SESSION_README_DEPRECATION}`));
     const conflict = readmeArgsConflict(args);
     if (conflict) { console.error(pc.red(conflict)); process.exit(1); }
-    const to = args.to as PublisherKind | undefined;
-    if (args.link !== undefined || args.unlink) {
-      try {
-        if (args.link !== undefined) {
-          const result = linkSessionReadme(id, args.link);
-          console.log(`  ${result.url}`);
-          if (result.previousUrl && result.previousUrl !== result.url) console.log(`  replaced ${result.previousUrl}`);
-          if (args.open) execFileSync(process.platform === "darwin" ? "open" : "xdg-open", [result.url]);
-        } else {
-          const result = unlinkSessionReadme(id);
-          console.log(result.removedUrl ? `  removed ${result.removedUrl}` : "No README linked");
-        }
-      } catch (err) { console.error(pc.red((err as Error).message)); process.exit(1); }
-      return;
-    }
     requireSession(id);
-    const config = await loadConfig(); const spin = startSpinner(`Generating README for ${id}`);
-    try {
-      const result = await generateSessionReadme(config, id, { publish: args.publish, publisherKind: to });
-      spin.succeed("done"); console.log(`  ${result.file}`); if (result.url) console.log(`  ${result.url} (${result.publisher})`);
-      if (result.warning) console.log(pc.yellow(`  ! ${result.warning}`));
-      if (args.open) execFileSync(process.platform === "darwin" ? "open" : "xdg-open", [result.url ?? result.file]);
-    } catch (err) { spin.fail("failed"); console.error(pc.red((err as Error).message)); process.exit(1); }
+    const config = await loadConfig();
+    const plan = await attempt(() => planSessionReadme(config, id, args));
+    if (plan.action === "link") {
+      const { projection } = await attempt(() => linkProjection(config, id, plan.url, { connection: plan.connection }));
+      console.log(`  ${projection.url}`);
+      if (args.open) openTarget(projection.url!);
+    } else if (plan.action === "unlink") {
+      const removed = plan.projectionId ? await attempt(() => unlinkProjection(plan.projectionId!)) : null;
+      console.log(removed ? `  removed ${removed.url ?? removed.id}` : "No projection to unlink");
+    } else {
+      await generating(`Generating projection for ${id}`, () => plan.action === "create"
+        ? createProjection(config, id, { connection: plan.connection, publish: args.publish })
+        : refreshProjection(config, plan.projectionId, { publish: args.publish }), args.open);
+    }
   },
+});
+
+const projectionArg = { type: "positional", required: true, description: "Projection id" } as const;
+const sessionArg = { type: "positional", required: true, description: "Session id" } as const;
+const publishArg = { type: "boolean", default: true, description: "Publish (use --no-publish to keep it local)" } as const;
+const openArg = { type: "boolean", description: "Open the page" } as const;
+
+const projectionList = defineCommand({
+  meta: { name: "list", description: "List a session's projections" },
+  args: { session: sessionArg },
+  run({ args }) {
+    const id = String(args.session);
+    requireSession(id);
+    const rows = listProjections(id);
+    if (!rows.length) return console.log(pc.dim(`No projections. Create one with tack projection create ${id}.`));
+    for (const row of rows) console.log(projectionLine(row));
+  },
+});
+
+const projectionCreate = defineCommand({
+  meta: { name: "create", description: "Author a session summary and publish it through a connection" },
+  args: { session: sessionArg, connection: { type: "string", description: "Connection name (default: projections.defaultConnection)" }, publish: publishArg, open: openArg },
+  async run({ args }) {
+    const id = String(args.session);
+    requireSession(id);
+    const config = await loadConfig();
+    await generating(`Creating a projection of ${id}`, () => createProjection(config, id, { connection: args.connection, publish: args.publish }), args.open);
+  },
+});
+
+const projectionRefresh = defineCommand({
+  meta: { name: "refresh", description: "Regenerate a projection and republish it in place" },
+  args: { projection: projectionArg, force: { type: "boolean", description: "Overwrite hand edits" }, publish: publishArg, open: openArg },
+  async run({ args }) {
+    const config = await loadConfig();
+    const id = String(args.projection);
+    await generating(`Refreshing ${id}`, () => refreshProjection(config, id, { force: args.force, publish: args.publish }), args.open);
+  },
+});
+
+const projectionEdit = defineCommand({
+  meta: { name: "edit", description: "Edit a projection's content in your editor and republish it without a model call" },
+  args: { projection: projectionArg, publish: publishArg },
+  async run({ args }) {
+    const fromDashboard = process.env.TACK_RETURN_TO === "dashboard";
+    const pause = () => { if (fromDashboard) prompt("Press enter to return to the dashboard"); };
+    try {
+      const config = await loadConfig();
+      const result = await editProjection(config, String(args.projection), { publish: args.publish });
+      if (!result.changed) return console.log("No changes.");
+      printProjection(result);
+      if (!result.published) console.log(pc.dim(`  saved locally; publish with tack projection publish ${result.projection.id}`));
+      if (result.warning) pause();
+    } catch (err) {
+      console.error(pc.red((err as Error).message));
+      pause();
+      process.exit(1);
+    }
+  },
+});
+
+const projectionPublish = defineCommand({
+  meta: { name: "publish", description: "Republish a projection's current file without a model call" },
+  args: { projection: projectionArg },
+  async run({ args }) {
+    const config = await loadConfig();
+    const id = String(args.projection);
+    await generating(`Publishing ${id}`, () => publishProjection(config, id));
+  },
+});
+
+const projectionOpen = defineCommand({
+  meta: { name: "open", description: "Open a projection's page, or its local file when unpublished" },
+  args: { projection: projectionArg },
+  async run({ args }) {
+    const row = await attempt(() => requireProjection(String(args.projection)));
+    openTarget(row.url ?? row.source_ref!);
+    console.log(`  ${row.url ?? row.source_ref}`);
+  },
+});
+
+const projectionLink = defineCommand({
+  meta: { name: "link", description: "Record an existing page URL as a projection" },
+  args: { session: sessionArg, url: { type: "positional", required: true, description: "Page URL" }, connection: { type: "string", description: "Connection name (default: the first one that owns the URL)" } },
+  async run({ args }) {
+    const id = String(args.session);
+    requireSession(id);
+    const config = await loadConfig();
+    const { projection, existing } = await attempt(() => linkProjection(config, id, String(args.url), { connection: args.connection }));
+    console.log(`  ${projectionLine(projection)}${existing ? pc.dim("  (already linked)") : ""}`);
+  },
+});
+
+const projectionUnlink = defineCommand({
+  meta: { name: "unlink", description: "Forget a projection (keeps the page and local file)" },
+  args: { projection: projectionArg },
+  async run({ args }) {
+    const removed = await attempt(() => unlinkProjection(String(args.projection)));
+    console.log(`  removed ${removed.id}${removed.url ? ` (${removed.url} is unchanged)` : ""}`);
+  },
+});
+
+const projectionConnections = defineCommand({
+  meta: { name: "connections", description: "List publishing connections" },
+  async run() {
+    const config = await loadConfig();
+    const fallback = defaultConnection(config).name;
+    for (const c of connectionsOf(config)) console.log(`  ${pc.cyan(c.name)}  ${pc.dim(c.kind)}${c.name === fallback ? "  (default)" : ""}`);
+  },
+});
+
+const projection = defineCommand({
+  meta: { name: "projection", alias: "projections", description: "Publish session content to third-party locations" },
+  subCommands: { list: projectionList, create: projectionCreate, refresh: projectionRefresh, edit: projectionEdit, publish: projectionPublish, open: projectionOpen, link: projectionLink, unlink: projectionUnlink, connections: projectionConnections },
 });
 
 const sessionDocs = defineCommand({
@@ -2031,7 +2171,7 @@ const session = defineCommand({
   meta: {
     name: "session",
     alias: "sessions",
-    description: "Create sessions and manage them (resume, restart, show, servers, edit, context, retitle, readme (generate/link/unlink), poll-prs, review, screenshot, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
+    description: "Create sessions and manage them (resume, restart, show, servers, edit, context, retitle, poll-prs, review, screenshot, pr-fix, list, approve, archive, unarchive, hold, unhold, stop, delete)",
   },
   subCommands: { servers: sessionServers, server: sessionServers, boot: sessionBoot, unboot: sessionUnboot, "boot-status": sessionBootStatus, "open-app": sessionOpenApp, follow: sessionFollow, create: sessionCreate, resume: sessionResume, restart: sessionRestart, refresh: deprecatedSessionAction("refresh"), reconnect: deprecatedSessionAction("reconnect"), show: sessionShow, edit: sessionEdit, shell: sessionShell, discard: sessionDiscard, context: sessionContext, retitle: sessionRetitle, readme: sessionReadme, docs: sessionDocs, "poll-prs": sessionPollPrs, "jira-check": sessionJiraCheck, review: sessionReview, verify: sessionScreenshot, screenshot: sessionScreenshotAlias, "pr-fix": sessionPrFix, list: sessionsList, approve: sessionApprove, archive, unarchive, hold, unhold, stop, delete: del },
   default: "list",
@@ -2181,6 +2321,7 @@ const main = defineCommand({
     roles,
     config,
     session,
+    projection,
     create: sessionCreateDefault,
     agent,
     cost,
@@ -2237,14 +2378,13 @@ if (hidden === "__mcp") {
   const config = await loadConfig();
   await runPrWatcher(sessionId!, config);
   process.exit(0);
-} else if (hidden === "__readme-session") {
-  const [, , , sessionId, kind] = process.argv;
+} else if (hidden === "__projection-run") {
+  const args = process.argv.slice(3);
   try {
-    if (kind !== undefined && !isPublisherKind(kind)) throw new Error(`unknown publisher ${kind}`);
-    const result = await generateSessionReadme(await loadConfig(), sessionId!, { publisherKind: kind });
-    if (result.warning) console.error(`readme-session ${sessionId}: ${result.warning}`);
+    const { warning } = await executeProjectionRun(await loadConfig(), args);
+    if (warning) console.error(`projection-run ${args.join(" ")}: ${warning}`);
   }
-  catch (err) { console.error(`readme-session ${sessionId}: ${(err as Error).message}`); }
+  catch (err) { console.error(`projection-run ${args.join(" ")}: ${(err as Error).message}`); }
 } else if (hidden === "__title-session") {
   // Detached auto-titler (spawnSessionTitler). Best-effort: stdio is title.runner.log,
   // so a failure is logged there and never surfaces to the session.
@@ -2386,9 +2526,9 @@ if (hidden === "__mcp") {
     }
   } catch { /* best-effort hook; never block the question */ }
   process.exit(0);
-} else if (hidden === "__readme-published") {
+} else if (hidden === "__projection-published" || hidden === "__readme-published") {
   try {
-    const result = readmePublishedDecision(await Bun.stdin.text(), process.argv[3]!, process.argv[4]!);
+    const result = projectionPublishedDecision(await Bun.stdin.text(), process.argv[3]!, process.argv[4]!);
     if (result.additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: result.additionalContext } }));
   } catch {}
   process.exit(0);

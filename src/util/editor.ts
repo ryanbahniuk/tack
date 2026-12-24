@@ -24,10 +24,10 @@ function vimOnPath(): boolean {
 /**
  * Opens the user's editor directly on an existing file (not a temp copy), waiting
  * for them to save and close. Unlike `captureViaEditor`, this edits the file in
- * place — used for `tack config edit`. Throws if no editor could be launched.
+ * place — used for `tack config edit` and `tack projection edit`. Throws if no editor could be launched.
  */
 export function openInEditor(path: string): void {
-  const { command, args } = configEditorInvocation(path);
+  const { command, args } = path.endsWith(".ts") ? configEditorInvocation(path) : editorInvocation(path);
   execFileSync(command, args, { env: withoutQuietRuntimeDrift(), stdio: "inherit" });
 }
 

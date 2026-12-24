@@ -1,13 +1,12 @@
-import type { TackConfig } from "../config/schema";
+import type { Connection, TackConfig } from "../config/schema";
 import { connectorResult, PUBLISH_REPORT_INSTRUCTIONS, runPublishTurn, type PublishRunner } from "./connector";
 import type { PagePublisher } from "./types";
+import { ownsGoogleDocUrl } from "./urls";
 
-export function ownsGoogleDocUrl(url: string): boolean {
-  return /^https:\/\/docs\.google\.com\/document\/d\/[A-Za-z0-9_-]+\S*$/.test(url);
-}
+export { ownsGoogleDocUrl } from "./urls";
 
-export function googleDocPrompt(config: TackConfig, input: { file: string; title: string; existingUrl?: string | null }): string {
-  const folderId = config.readme?.googleDoc?.folderId;
+export function googleDocPrompt(connection: Connection, input: { file: string; title: string; existingUrl?: string | null }): string {
+  const folderId = connection.folderId;
   const lines = [
     `Read the Markdown file ${input.file}. Publish its full contents as a native Google Doc (a Google Docs document converted from the Markdown, not an uploaded .md file) titled ${JSON.stringify(input.title)}.`,
     folderId ? `Create it in the Drive folder with id ${folderId}.` : "Create it in the user's My Drive.",
@@ -21,12 +20,11 @@ export function googleDocPrompt(config: TackConfig, input: { file: string; title
   return lines.join("\n");
 }
 
-export function googleDocPublisher(config: TackConfig, runner?: PublishRunner): PagePublisher {
-  const g = config.readme?.googleDoc ?? {};
-  const server = g.mcpServer ?? "claude_ai_Google_Drive";
+export function googleDocPublisher(config: TackConfig, connection: Connection, runner?: PublishRunner): PagePublisher {
+  const server = connection.mcpServer ?? "claude_ai_Google_Drive";
   return { kind: "google-doc", label: "Google Doc", format: "markdown", owns: ownsGoogleDocUrl, async publish(input) {
-    const allowTools = ["Read", ...(g.tools?.length ? g.tools : [`mcp__${server}`])];
-    const text = await runPublishTurn(config, input.file, googleDocPrompt(config, input), { allowTools, inheritUserMcp: true, runner, sessionId: input.sessionId });
-    return connectorResult(text, { label: "Google Doc", owns: ownsGoogleDocUrl, file: input.file, hint: `Check that the Google Drive connector is connected in claude (claude mcp list) and that readme.googleDoc.mcpServer matches its name (currently "${server}").` });
+    const allowTools = ["Read", ...(connection.tools?.length ? connection.tools : [`mcp__${server}`])];
+    const text = await runPublishTurn(config, input.file, googleDocPrompt(connection, input), { allowTools, inheritUserMcp: true, runner, sessionId: input.sessionId });
+    return connectorResult(text, { label: "Google Doc", owns: ownsGoogleDocUrl, file: input.file, hint: `Check that the Google Drive connector is connected in claude (claude mcp list) and that mcpServer on connection "${connection.name}" matches its name (currently "${server}").` });
   } };
 }

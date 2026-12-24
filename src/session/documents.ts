@@ -36,7 +36,7 @@ const MIME_BY_EXT: Record<string, string> = {
 
 export const DOCUMENT_EXTENSIONS = Object.keys(MIME_BY_EXT);
 
-export type DocumentConfig = Partial<Pick<TackConfig, "readme">>;
+export type DocumentConfig = Partial<Pick<TackConfig, "connections">>;
 
 export type ClassifiedDocument =
   | { kind: Exclude<SessionDocumentKind, "file">; url: string }
@@ -49,22 +49,24 @@ export function normalizeDocumentUrl(url: string): string {
   return url.trim().replace(TRAILING_PUNCT_RE, "");
 }
 
-function configuredConfluenceHost(config?: DocumentConfig): string | null {
-  const site = config?.readme?.confluence?.site?.trim();
-  if (!site) return null;
-  try {
-    return new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
+function configuredConfluenceHosts(config?: DocumentConfig): string[] {
+  return (config?.connections ?? []).flatMap((connection) => {
+    const site = connection.kind === "confluence" ? connection.site?.trim() : undefined;
+    if (!site) return [];
+    try {
+      return [new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`).hostname.toLowerCase()];
+    } catch {
+      return [];
+    }
+  });
 }
 
 function remoteKind(url: string, config?: DocumentConfig): Exclude<SessionDocumentKind, "file"> {
   let parsed: URL;
   try { parsed = new URL(url); } catch { return "url"; }
   const host = parsed.hostname.toLowerCase();
-  const site = configuredConfluenceHost(config);
-  if (ownsConfluenceUrl(url) || (site && host === site && parsed.pathname.startsWith("/wiki/"))) return "confluence";
+  const sites = configuredConfluenceHosts(config);
+  if (ownsConfluenceUrl(url) || (sites.includes(host) && parsed.pathname.startsWith("/wiki/"))) return "confluence";
   if (host === "docs.google.com" && /^\/(document|spreadsheets|presentation)\//.test(parsed.pathname)) return "google";
   if (host === "drive.google.com" && (/^\/file\/d\//.test(parsed.pathname) || (parsed.pathname === "/open" && parsed.searchParams.has("id")))) return "google";
   return "url";

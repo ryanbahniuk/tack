@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PUBLISHER_KINDS, type PublisherKind } from "../publish/types";
 
 /**
  * A runtime is the coding CLI Tack drives as a subprocess. Every model belongs to
@@ -10,7 +11,7 @@ export type RuntimeKind = z.infer<typeof RuntimeKind>;
 
 /** Roles whose attended hooks (plan approval, prompt and permission notifications)
  * only claude implements, so headless-only runtimes can't back them. */
-export const ATTENDED_ROLES = ["supervisor", "readme"] as const;
+export const ATTENDED_ROLES = ["supervisor", "projection"] as const;
 const HEADLESS_ONLY_RUNTIMES: readonly RuntimeKind[] = ["grok"];
 
 export function runtimeServesRole(model: Pick<Model, "runtime"> | RuntimeKind, role: string): boolean {
@@ -146,11 +147,13 @@ export const RolesSchema = z.object({
   supervisor: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   agent: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   summary: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
+  projection: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+  /** Deprecated alias for `projection`. */
   readme: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
   connector: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
 });
 export type Roles = z.infer<typeof RolesSchema>;
-export type ResolvedRoles = Record<Exclude<keyof Roles, "connector">, string[]> & { connector?: string[] };
+export type ResolvedRoles = Record<Exclude<keyof Roles, "connector" | "readme">, string[]> & { connector?: string[] };
 
 /**
  * How Tack reacts when a runtime's installed `--version` doesn't satisfy its
@@ -313,6 +316,28 @@ export const SupervisorConnectorSchema = z.object({
 });
 export type SupervisorConnector = { name: string; description?: string; tools: { name: string; readOnly: boolean }[] };
 
+const connectionName = z.string().regex(/^[A-Za-z0-9_.-]+$/);
+const confluenceSettings = { site: z.string().min(1).optional(), spaceKey: z.string().min(1).optional(), parentId: z.string().min(1).optional(), mcpServer: z.string().min(1).optional() };
+const googleDocSettings = { folderId: z.string().min(1).optional(), mcpServer: z.string().min(1).optional(), tools: z.array(z.string().min(1)).min(1).optional() };
+
+export const ConnectionSchema = z.discriminatedUnion("kind", [
+  z.object({ name: connectionName, kind: z.literal("claude-artifact") }),
+  z.object({ name: connectionName, kind: z.literal("confluence"), ...confluenceSettings }),
+  z.object({ name: connectionName, kind: z.literal("google-doc"), ...googleDocSettings }),
+  z.object({ name: connectionName, kind: z.literal("local") }),
+]);
+
+export interface Connection {
+  name: string;
+  kind: PublisherKind;
+  site?: string;
+  spaceKey?: string;
+  parentId?: string;
+  folderId?: string;
+  mcpServer?: string;
+  tools?: string[];
+}
+
 export const ConfigSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
   /** Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `REPOS_DIR/<owner>/<repo>`. */
@@ -320,11 +345,14 @@ export const ConfigSchema = z.object({
   bootRecipes: z.record(z.string(), BootRecipeSchema).default({}),
   models: z.array(ModelSchema).default([]),
   roles: RolesSchema,
-  /** Session README destination defaults; connector publishers reuse the user's claude MCP servers. */
+  /** Named publishing destinations for session projections; connector kinds reuse the user's claude MCP servers. */
+  connections: z.array(ConnectionSchema).default([]),
+  projections: z.object({ defaultConnection: z.string().min(1).optional() }).optional(),
+  /** Deprecated: mapped onto `connections` and `projections.defaultConnection`. */
   readme: z.object({
-    publisher: z.enum(["claude-artifact", "confluence", "google-doc", "local"]).optional(),
-    confluence: z.object({ site: z.string().min(1).optional(), spaceKey: z.string().min(1).optional(), parentId: z.string().min(1).optional(), mcpServer: z.string().min(1).optional() }).optional(),
-    googleDoc: z.object({ folderId: z.string().min(1).optional(), mcpServer: z.string().min(1).optional(), tools: z.array(z.string().min(1)).min(1).optional() }).optional(),
+    publisher: z.enum(PUBLISHER_KINDS).optional(),
+    confluence: z.object(confluenceSettings).optional(),
+    googleDoc: z.object(googleDocSettings).optional(),
   }).optional(),
   personas: z.array(PersonaSchema).default([]),
   /** Per-runtime binary path + pinned version. */
@@ -383,11 +411,8 @@ export interface TackConfig {
   bootRecipes: Record<string, BootRecipe>;
   models: Model[];
   roles: ResolvedRoles;
-  readme?: {
-    publisher: "claude-artifact" | "confluence" | "google-doc" | "local";
-    confluence?: { site?: string; spaceKey?: string; parentId?: string; mcpServer?: string };
-    googleDoc?: { folderId?: string; mcpServer?: string; tools?: string[] };
-  };
+  connections?: Connection[];
+  projections?: { defaultConnection: string };
   personas: ResolvedPersona[];
   runtimes: Runtimes;
   gateways?: z.infer<typeof GatewaysSchema>;
