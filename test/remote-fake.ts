@@ -15,6 +15,10 @@ export interface FakeBox {
   broken?: string[];
   connects: number;
   calls: string[];
+  requestIds?: string[];
+  delayCreate?: boolean;
+  projects?: string[];
+  writesEnabled?: boolean;
 }
 
 export function box(sessions: FakeBox["sessions"] = [], extra: Partial<FakeBox> = {}): FakeBox {
@@ -38,6 +42,8 @@ function server(state: FakeBox): McpServer {
     protocolVersion: state.protocolVersion ?? REMOTE_PROTOCOL_VERSION,
     hostName: "box",
     tackHome: "/home/dev/.tack",
+    projects: state.projects ?? [],
+    writesEnabled: state.writesEnabled ?? false,
   }));
   reply("list_sessions", () => ({
     sessions: state.sessions.map((s) => ({ id: s.id, title: s.title, status: s.status ?? "active", created_at: at, updated_at: at })),
@@ -51,6 +57,19 @@ function server(state: FakeBox): McpServer {
     };
   });
   reply("list_prs", () => ({ prs: [] }));
+  fake.registerTool("create_session", { inputSchema: { problem: z.string(), client_request_id: z.string() } }, async ({ problem, client_request_id }) => {
+    state.calls.push("create_session");
+    state.requestIds ??= [];
+    state.requestIds.push(client_request_id);
+    let row = state.sessions.find((s) => s.id === client_request_id);
+    if (!row) { row = { id: client_request_id, title: problem }; state.sessions.push(row); }
+    if (state.delayCreate && state.requestIds.length === 1) await new Promise((resolve) => setTimeout(resolve, 80));
+    return { content: [{ type: "text" as const, text: JSON.stringify({ ...row, status: "active", created_at: at, updated_at: at }) }] };
+  });
+  for (const name of ["stop_session", "stop_agent", "continue_agent"]) fake.registerTool(name, { inputSchema: { session_id: z.string(), agent_id: z.string().optional() } }, async () => {
+    state.calls.push(name);
+    return { content: [{ type: "text" as const, text: "{}" }] };
+  });
   return fake;
 }
 

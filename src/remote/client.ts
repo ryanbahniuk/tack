@@ -1,3 +1,4 @@
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -102,7 +103,12 @@ export class HostClient {
 
   async call(tool: RemoteTool | RemoteWriteTool, args: Record<string, unknown> = {}): Promise<unknown> {
     if (!this.client) throw new Error(`${this.host.name} is not connected`);
-    return this.request(this.client, tool, args);
+    try {
+      return await this.request(this.client, tool, args);
+    } catch (error) {
+      if (tool !== "create_session" || !(error instanceof McpError) || error.code !== ErrorCode.RequestTimeout) throw error;
+      return this.request(this.client, tool, args);
+    }
   }
 
   async readResource(uri: string): Promise<unknown> {

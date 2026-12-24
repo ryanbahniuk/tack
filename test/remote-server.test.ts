@@ -1,22 +1,25 @@
 import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { STARTER_CONFIG } from "../src/config/starter";
 import { spawn } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { writeSharedContext } from "../src/artifacts/store";
 import { addSharedContext, createAgent, createSession, deleteSession, listMirrorAgents, listMirrorPrs, listMirrorSessions, listRemoteHosts, setAgentPid, setAgentWorktree, upsertSessionPr } from "../src/db";
 import { createRemoteServer } from "../src/remote/mcp-server";
-import { REMOTE_TOOLS } from "../src/remote/protocol";
+import { REMOTE_TOOLS, REMOTE_WRITE_TOOLS } from "../src/remote/protocol";
 import { TACK_HOME } from "../src/paths";
 import { RemoteMirror } from "../src/remote/mirror";
+import type { TackConfig } from "../src/config/schema";
 import { clearMirror } from "./remote-fake";
 
 const created: string[] = [];
 afterAll(() => created.forEach(deleteSession));
 
-async function connect() {
+async function connect(options: Parameters<typeof createRemoteServer>[0] = {}) {
   const [a, b] = InMemoryTransport.createLinkedPair();
-  await createRemoteServer().connect(b);
+  await createRemoteServer(options).connect(b);
   const client = new Client({ name: "test", version: "1" });
   await client.connect(a);
   const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -45,7 +48,7 @@ test("reads return session data without host-local paths or pids, scoped to the 
   addSharedContext({ sessionId: session.id, bodyRef: writeSharedContext(session.id, 1, "the contract"), authoredBy: "supervisor" });
   const { client, call } = await connect();
 
-  expect(await call("get_server_info")).toMatchObject({ protocolVersion: 1, tackHome: TACK_HOME });
+  expect(await call("get_server_info")).toMatchObject({ protocolVersion: 2, tackHome: TACK_HOME });
   expect((await call("list_sessions")).sessions.map((s: { id: string }) => s.id)).toContain(session.id);
   expect(await call("get_session", { session_id: session.id })).toMatchObject({ title: "remote me", live: false });
   const listed = await call("list_agents", { session_id: session.id });
@@ -83,8 +86,11 @@ test("the mirror accepts what the real server returns", async () => {
 });
 
 test("`tack __remote-mcp` writes only MCP frames to stdout", async () => {
+  const home = join(TACK_HOME, "remote-stdio");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "config.ts"), STARTER_CONFIG.replace("// remoteWrites: true,", "remoteWrites: true,"));
   const child = spawn(process.execPath, [join(import.meta.dir, "..", "bin", "tack.ts"), "__remote-mcp"], {
-    env: { ...process.env, TACK_HOME: join(TACK_HOME, "remote-stdio") },
+    env: { ...process.env, TACK_HOME: home },
   });
   let stdout = "";
   child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -93,10 +99,14 @@ test("`tack __remote-mcp` writes only MCP frames to stdout", async () => {
   send({ method: "notifications/initialized" });
   send({ id: 2, method: "tools/call", params: { name: "list_sessions", arguments: {} } });
   send({ id: 3, method: "tools/call", params: { name: "get_server_info", arguments: {} } });
+  send({ id: 4, method: "tools/list", params: {} });
   child.stdin.end();
   await new Promise((resolve) => child.on("close", resolve));
   const lines = stdout.split("\n").filter(Boolean);
-  expect(lines.map((line) => JSON.parse(line)).map((m) => [m.jsonrpc, m.id])).toEqual([["2.0", 1], ["2.0", 2], ["2.0", 3]]);
+  const frames = lines.map((line) => JSON.parse(line));
+  expect(frames.map((m) => [m.jsonrpc, m.id]).sort((a, b) => a[1] - b[1])).toEqual([["2.0", 1], ["2.0", 2], ["2.0", 3], ["2.0", 4]]);
+  const tools = frames.find((frame) => frame.id === 4).result.tools.map((tool: { name: string }) => tool.name);
+  expect(REMOTE_WRITE_TOOLS.every((name) => tools.includes(name))).toBe(true);
 }, 30_000);
 
 test("artifact resources are scoped and capped without exposing local paths", async () => {
@@ -115,4 +125,33 @@ test("artifact resources are scoped and capped without exposing local paths", as
   expect(JSON.stringify(result)).not.toContain(TACK_HOME);
   await expect(client.readResource({ uri: `tack://box/sessions/${other.id}/agents/${agent.id}/prompt` })).rejects.toThrow();
   await client.close();
+});
+
+
+test("write tools require the box opt-in and expose exactly the allowlist", async () => {
+  const disabled = await connect();
+  const denied = await disabled.call("stop_session", { session_id: "x" });
+  expect(denied.error).toContain("disabled");
+  await disabled.client.close();
+  const config = { remoteWrites: true, projects: [{ name: "app", path: "/tmp/app" }], models: [{ key: "m", runtime: "claude" }], roles: { supervisor: ["m"] } } as unknown as TackConfig;
+  let starts = 0;
+  const enabled = await connect({ config, startTitler: () => {}, startSession: async () => { starts++; return { code: 0, detached: true }; } });
+  const tools = (await enabled.client.listTools()).tools.map((tool) => tool.name);
+  expect(tools.filter((name) => !REMOTE_TOOLS.includes(name as typeof REMOTE_TOOLS[number])).sort()).toEqual([...REMOTE_WRITE_TOOLS].sort());
+  expect([...REMOTE_WRITE_TOOLS]).toEqual(["create_session", "continue_agent", "stop_agent", "stop_session"]);
+  const invalid = await enabled.call("create_session", { problem: "hello", client_request_id: "invalid", projects: ["missing"] });
+  expect(invalid.error).toContain("Unknown project missing");
+  const args = { problem: "hello", client_request_id: crypto.randomUUID(), projects: ["app"] };
+  const first = await enabled.call("create_session", args);
+  created.push(first.id);
+  const second = await enabled.call("create_session", args);
+  expect(second.id).toBe(first.id);
+  expect(starts).toBe(1);
+  const other = createSession({}); created.push(other.id);
+  const agent = createAgent({ sessionId: first.id, projectName: "app" });
+  expect((await enabled.call("stop_agent", { session_id: other.id, agent_id: agent.id })).error).toContain("Unknown agent");
+  expect((await enabled.call("continue_agent", { session_id: other.id, agent_id: agent.id })).error).toContain("Unknown agent");
+  expect((await enabled.call("stop_agent", { session_id: first.id, agent_id: agent.id })).status).toBe("stopped");
+  expect((await enabled.call("stop_agent", { session_id: first.id, agent_id: agent.id })).status).toBe("stopped");
+  await enabled.client.close();
 });

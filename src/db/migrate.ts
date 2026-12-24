@@ -622,6 +622,8 @@ const migrations: Migration[] = [
   `, addColumns: [{ table: "sessions", column: "supervisor_routed_model", type: "TEXT" }], run: (db) => {
     db.prepare("UPDATE _migrations SET name = 'session_supervisor_routed_model' WHERE version = 44 AND name = 'remote_mirror'").run();
   } },
+  { version: 46, name: "remote_request_ids", sql: "", addColumns: [{ table: "sessions", column: "client_request_id", type: "TEXT" }],
+    postSql: "CREATE UNIQUE INDEX IF NOT EXISTS sessions_client_request_id ON sessions(client_request_id) WHERE client_request_id IS NOT NULL" },
 ];
 
 /** Applies any pending migrations in a single transaction. */

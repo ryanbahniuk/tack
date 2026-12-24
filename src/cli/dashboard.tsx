@@ -321,7 +321,7 @@ type Launch =
   | { kind: "manual"; sessionId: string; project: string; prId?: string; primary?: boolean; open: "shell" | "edit" }
   | { kind: "projectionEdit"; projectionId: string }
   | { kind: "ops" }
-  | { kind: "create" }
+  | { kind: "create"; host?: string }
   | { kind: "config" }
   | { kind: "output"; ref: string; title: string }
   | { kind: "follow"; agentId: string }
@@ -337,7 +337,7 @@ export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "
   if (launch.kind === "projectionEdit") return selfCommand(["projection", "edit", launch.projectionId]);
   if (launch.kind === "ops") return selfCommand(["ops"]);
   if (launch.kind === "screenshot") return selfCommand(["session", "screenshot", launch.sessionId, "--attach", launch.agentId]);
-  if (launch.kind === "create") return selfCommand(["session", "create"]);
+  if (launch.kind === "create") return selfCommand(["session", "create", ...(launch.host ? ["--host", launch.host] : [])]);
   return selfCommand(["session", "resume", launch.id, ...(launch.message ? ["--message", launch.message] : [])]);
 }
 
@@ -676,6 +676,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "", remoteOptions 
   const [allTickets, setAllTickets] = useState<JiraTicketWithSessionRow[]>([]);
   const ticketsSigRef = useRef("");
   /** Persona chooser for the selected session. */
+  const [createHostPick, setCreateHostPick] = useState<number | null>(null);
   const [personaPick, setPersonaPick] = useState<{ options: string[]; cursor: number; sessionId: string; prId?: string } | null>(null);
   /** The `p` PR actions menu; null when closed. */
   const [prPick, setPrPick] = useState<PrPick | null>(null);
@@ -982,7 +983,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "", remoteOptions 
   };
 
   const runSessionAction = (view: View | undefined, action: SessionAction) => {
-    if (action === "c") { onLaunch({ kind: "create" }); exit(); return; }
+    if (action === "c") { if (config?.hosts?.length) setCreateHostPick(0); else { onLaunch({ kind: "create" }); exit(); } return; }
     if (!view) return;
     switch (action) {
     case "D": setProjPick({ sessionId: view.session.id, cursor: 0, step: "list" }); break;
@@ -1125,6 +1126,14 @@ export function Dashboard({ config, onLaunch, initialNotice = "", remoteOptions 
     if (key.ctrl && input === "c" && !(layout === "inbox" && inboxTyping) && !(inboxSplit && prefixToInk(navKeys.prefix)?.input === "c")) return exit();
     if (mode === "todos" || mode === "remote") return;
 
+    if (createHostPick !== null) {
+      const hosts = ["local", ...(config?.hosts ?? []).map((h) => h.name)];
+      if (key.escape || input === "q") { setCreateHostPick(null); return; }
+      if (key.downArrow || input === "j") { setCreateHostPick(Math.min(createHostPick + 1, hosts.length - 1)); return; }
+      if (key.upArrow || input === "k") { setCreateHostPick(Math.max(createHostPick - 1, 0)); return; }
+      if (key.return) { onLaunch({ kind: "create", ...(createHostPick ? { host: hosts[createHostPick] } : {}) }); exit(); }
+      return;
+    }
     if (sessionRefreshing) return;
     if (frontendPick) {
       if (input === "q" || key.escape) { setFrontendPick(null); setGlobal("info", "cancelled"); return; }
@@ -1772,6 +1781,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "", remoteOptions 
       ? `Unarchive ${confirm.id}${confirm.count ? ` and resume ${confirm.count} interrupted agent(s)` : ""}? (y/N)`
       : `Stop ${confirm.id} and its agents? (y/N)`) : null;
 
+  if (createHostPick !== null) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Create session · choose host</Text>{["local", ...(config?.hosts ?? []).map(h => h.name)].map((host, i) => <Text key={host} color={i === createHostPick ? "cyan" : undefined}>{i === createHostPick ? "❯ " : "  "}{host}</Text>)}</Picker>;
   if (frontendPick) return <Picker hint="j/k move · enter open · a open all · esc/q cancel"><Text bold>Open app · {frontendPick.sessionId}</Text>{frontendPick.apps.map((app, i) => <Text key={app.project} color={i === frontendPick.cursor ? "cyan" : undefined}>{i === frontendPick.cursor ? "❯ " : "  "}{app.project} · {app.url}</Text>)}</Picker>;
 
   if (bootPick) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => { const prs = rows.find(r => r.session.id === bootPick.session)?.prs ?? []; const number = (prs.find(p => p.id === a.session_pr_id) ?? prs.find(p => p.agent_id === a.id))?.number; return <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {a.kind ?? "worker"} · {a.branch ?? "unknown branch"}{number != null ? ` · #${number}` : ""} · {a.worktree_path}</Text>; })}</Picker>;
@@ -1894,7 +1904,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "", remoteOptions 
 
   if (mode === "todos") return <TodosPanel config={config} width={size.columns} height={size.rows} tmuxSessions={new Set(rows.filter(v => v.live).map(v => tmuxSessionName(v.session.id)))} onBack={() => setMode("list")} onOpen={id => { onLaunch({ kind: "resume", id }); exit(); }} />;
 
-  if (mode === "remote") return <RemotePanel state={remote} width={size.columns} height={size.rows} onBack={() => setMode("list")} />;
+  if (mode === "remote") return <RemotePanel state={remote} configured={config?.hosts ?? []} options={remoteOptions} width={size.columns} height={size.rows} onBack={() => setMode("list")} />;
 
   if (mode === "tickets") {
     return (

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import pkg from "../../package.json";
 
-export const REMOTE_PROTOCOL_VERSION = 1;
+export const REMOTE_PROTOCOL_VERSION = 2;
 export const TACK_VERSION: string = pkg.version;
 
 export const REMOTE_TOOLS = [
@@ -34,6 +34,8 @@ export const ServerInfoSchema = z.object({
   protocolVersion: z.number().int(),
   hostName: line,
   tackHome: line,
+  projects: z.array(line).default([]),
+  writesEnabled: z.boolean().default(false),
 });
 export type ServerInfo = z.infer<typeof ServerInfoSchema>;
 

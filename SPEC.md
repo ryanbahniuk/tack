@@ -1578,25 +1578,24 @@ Review-only PR links use `link_pr` with `review: true`, including for fork PRs. 
 
 ## Remote hosts
 
-A local Tack mirrors sessions from Tack instances on other SSH-reachable machines. Each host
-runs its own state, tmux server, worktrees and auth, and stays authoritative; the local copy is a
-read-only cache. `hosts` entries hold a unique `name`, an `ssh` alias and optional
-`remoteTackHome` / `remoteTackBin`. Connectivity and credentials stay in `~/.ssh/config`.
+Each host owns its sessions, worktrees, credentials, and processes. The local Tack mirrors
+state over MCP on SSH stdio; it never shares the local database or worktrees. Hosts are
+configured by name and SSH alias, with optional remote Tack binary and home. No daemon or
+listening port is required.
 
-**Transport.** MCP over `ssh <alias> tack __remote-mcp` stdio: no daemon or listening port, and no
-cloud APIs. The server exposes only get_server_info, list_sessions, get_session, list_agents,
-get_agent, read_agent_status, read_shared_context, list_prs and read_pr_feedback. It never returns
-pids, worktree paths or artifact refs.
+Protocol version 2 retains the read allowlist: `get_server_info`, `list_sessions`,
+`get_session`, `list_agents`, `get_agent`, `read_agent_status`, `read_shared_context`,
+`list_prs`, and `read_pr_feedback`. A protocol 1 host is refused with an upgrade message;
+other hosts continue to reconcile independently. Artifact resources expose agent diff, output,
+prompt and shared-context versions through path-free `tack://` URIs, capped at 1 MiB.
 
-**Compatibility.** A host is refused, alone, when its protocol version differs or its tack release
-does (major, and minor below 1.0). Unreachable and refused hosts retry with exponential backoff
-(5s doubling to 5m).
-
-**Mirror.** `remote_hosts` and `mirror_sessions` / `mirror_agents` / `mirror_prs`, keyed by
-`(origin_host, id)` and separate from the local tables, so no local lifecycle, watcher or prune
-path can act on them. The dashboard reconciles by polling while it is open. A down host keeps its
-last-known rows; sessions a host no longer lists, or whose host left the config, show as orphaned
-and are never deleted automatically.
-
-**UI.** `tack host add|check <name>` preflights over SSH and installs nothing. The dashboard shows a
-status line per host; `H` opens the remote sessions view (`f` filters by host).
+Remote writes start paid runs and execute code on the host. They are disabled by default and
+must be enabled by the box owner with `remoteWrites: true` in that box's config. The client
+cannot enable them. When enabled the exact write allowlist is `create_session`,
+`continue_agent`, `stop_agent`, and `stop_session`; when disabled those tools are absent from
+listing and calls are refused. Stops preserve worktrees and history. Creates carry a unique
+client request ID so a timeout retry returns the same session. Agent and session actions are
+scoped to the owning host. `tack session create --host <name> "<problem>"` creates remotely;
+the dashboard offers host selection and confirms remote stop and continue actions. Preflight
+reports configured projects and whether writes are enabled. The mirror reconciles immediately
+after a write, retains last-known rows for unreachable hosts, and never deletes orphaned rows.

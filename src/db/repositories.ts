@@ -77,6 +77,7 @@ export type AwaitingDetail =
 
 export interface SessionRow {
   id: string;
+  client_request_id: string | null;
   title: string | null;
   supervisor_model: string | null;
   supervisor_routed_model: string | null;
@@ -336,15 +337,16 @@ export interface SessionDocumentRow {
 export function createSession(input: {
   title?: string | null;
   supervisorModel?: string | null;
+  clientRequestId?: string | null;
   runtime?: RuntimeKind | null;
 }): SessionRow {
   const db = getDb();
   const now = nowIso();
   const id = shortId("ses");
   db.prepare(
-    `INSERT INTO sessions (id, title, supervisor_model, runtime, status, cost, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'active', 0, ?, ?)`,
-  ).run(id, input.title ?? null, input.supervisorModel ?? null, input.runtime ?? null, now, now);
+    `INSERT INTO sessions (id, title, supervisor_model, runtime, client_request_id, status, cost, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'active', 0, ?, ?)`,
+  ).run(id, input.title ?? null, input.supervisorModel ?? null, input.runtime ?? null, input.clientRequestId ?? null, now, now);
   return getSession(id)!;
 }
 

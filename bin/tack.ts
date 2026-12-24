@@ -122,6 +122,8 @@ import { startSpinner } from "../src/cli/spinner";
 import { renderStreamEvent, type Pending } from "../src/cli/render";
 import { captureViaEditor, openInEditor, openWorktreeInEditor } from "../src/util/editor";
 import { runCoordinationServer } from "../src/mcp/coordination-server";
+import { RemoteMirror } from "../src/remote/mirror";
+import { randomUUID } from "node:crypto";
 import { runRemoteServer } from "../src/remote/mcp-server";
 import { preflightHost } from "../src/remote/preflight";
 import { TACK_VERSION } from "../src/remote/protocol";
@@ -1159,6 +1161,8 @@ async function recoverAttachedSourceCost(): Promise<void> {
 const sessionCreate = defineCommand({
   meta: { name: "create", description: "Create a session: plan and coordinate agents for a problem" },
   args: {
+    host: { type: "string", description: "Create on a configured remote host" },
+    problem: { type: "positional", required: false, description: "Problem to solve" },
     "tack-bug-from": { type: "string", description: "Report a Tack bug from this session in a new interactive session (interactive even with -b)" },
     "tack-bug-from-ops": { type: "boolean", description: "Report a Tack bug from the ops conversation (interactive even with -b)" },
     "tack-bug-from-env": { type: "boolean", description: "Report a Tack bug from TACK_ATTACHED_SESSION or TACK_ATTACHED_OPS (interactive even with -b)" },
@@ -1167,6 +1171,24 @@ const sessionCreate = defineCommand({
     doc: { type: "string", description: "Link a document (URL or local file path) before the supervisor starts (repeatable)" },
   },
   async run({ args, rawArgs }) {
+    if (args.host) {
+      if (args.doc || args.background || args["tack-bug-from"] || args["tack-bug-from-ops"] || args["tack-bug-from-env"]) throw new Error("Remote creation does not support document, background, or bug-report options");
+      const config = await loadConfig();
+      const host = config.hosts?.find((h) => h.name === args.host);
+      if (!host) throw new Error(`Unknown remote host ${args.host}`);
+      let problem = String(args.problem ?? args.message ?? "").trim();
+      if (!problem && process.stdin.isTTY) {
+        const terminal = createInterface({ input: process.stdin, output: process.stdout });
+        try { problem = (await terminal.question(`Problem for ${host.name}: `)).trim(); } finally { terminal.close(); }
+      }
+      if (!problem) throw new Error("A problem is required for a remote session");
+      const mirror = new RemoteMirror([host]);
+      try {
+        const session = await mirror.write(host.name, "create_session", { problem, client_request_id: randomUUID() });
+        console.log(JSON.stringify(session));
+      } finally { await mirror.close(); }
+      return;
+    }
     await recoverAttachedSourceCost();
     const docs = repeatedStringArg(rawArgs, "doc");
     const source = resolveTackBugSource(args, process.env);
@@ -1177,7 +1199,7 @@ const sessionCreate = defineCommand({
     const bugSource = source?.kind === "session" ? getSession(source.id)! : undefined;
     // Bug reports always use the attended create lifecycle, including with -b.
     const background = Boolean(args.background) && !source;
-    const message = args.message !== undefined ? String(args.message).trim() : undefined;
+    const message = args.message !== undefined ? String(args.message).trim() : args.problem !== undefined ? String(args.problem).trim() : undefined;
 
     // Foreground (default) drops you into the runtime's own interactive TUI as the
     // supervisor — no editor round-trip, real scrollback. `--background` runs the
