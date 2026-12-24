@@ -738,6 +738,37 @@ export async function syncSnapshot(repo: string, sessionId: string, project: str
   return { path, ref, sha, fetched };
 }
 
+export function syncProjectsPrSnapshot(repo: string, sessionId: string, project: string, number: number): Promise<SnapshotSync & { baseRef: string; mergeBase: string }> {
+  const path = join(sessionSnapshotsRoot(sessionId), `${project}@pr-${number}`);
+  return queuePrSnapshot(path, () => refreshProjectsPrSnapshot(repo, sessionId, project, number));
+}
+
+async function refreshProjectsPrSnapshot(repo: string, sessionId: string, project: string, number: number): Promise<SnapshotSync & { baseRef: string; mergeBase: string }> {
+  assertRepoRoot(repo);
+  const ref = `refs/tack/pr/${number}`;
+  const f = await gitAsync(["fetch", "origin", `+refs/pull/${number}/head:${ref}`], repo, { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const fetched = f.code === 0 && !f.timedOut;
+  const sha = tryResolveCommit(repo, ref);
+  if (!sha) throw new Error(`Cannot fetch PR #${number}: ${f.err.split(/\r?\n/)[0] || "no local PR ref exists"}`);
+  const baseRef = remoteDefaultBranch(repo);
+  if (!baseRef) throw new Error(`Cannot determine default branch for PR #${number}`);
+  const baseFetch = defaultBranchFetch(baseRef);
+  await gitAsync(baseFetch.args, repo, { timeoutMs: FETCH_TIMEOUT_MS, env: baseFetch.env });
+  const base = await gitAsync(["merge-base", sha, baseRef], repo);
+  if (base.code !== 0 || !base.out) throw new Error(`Cannot determine merge base for PR #${number}`);
+  const root = sessionSnapshotsRoot(sessionId);
+  const path = join(root, `${project}@pr-${number}`);
+  if (!existsSync(path)) {
+    mkdirSync(root, { recursive: true });
+    const r = await gitAsync(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", path, sha], repo);
+    if (r.code !== 0) throw new Error(`failed to create snapshot worktree at ${path}: ${r.err || r.out}`);
+  } else {
+    const r = await gitAsync(["-c", "core.hooksPath=/dev/null", "checkout", "--detach", "--force", sha], path);
+    if (r.code !== 0) throw new Error(`failed to update snapshot worktree at ${path}: ${r.err || r.out}`);
+  }
+  return { path, ref, sha, fetched, baseRef, mergeBase: base.out };
+}
+
 export interface PrSnapshotSync {
   path: string;
   headSha: string;
@@ -751,13 +782,17 @@ export interface PrSnapshotSync {
 const prSnapshotQueue = new Map<string, Promise<unknown>>();
 
 /** `syncSnapshot` for a PR: the snapshot sits at the PR head and `diff` is taken from its merge base. */
+function queuePrSnapshot<T>(path: string, run: () => Promise<T>): Promise<T> {
+  const next = (prSnapshotQueue.get(path) ?? Promise.resolve()).catch(() => {}).then(run);
+  prSnapshotQueue.set(path, next);
+  return next;
+}
+
 export function syncPrSnapshot(repo: string, sessionId: string, project: string,
   pr: { number: number; headBranch: string | null; baseBranch: string | null }): Promise<PrSnapshotSync> {
   const path = join(sessionSnapshotsRoot(sessionId), `${project}@pr-${pr.number}`);
   // Parallel read-only tool calls would otherwise race on the refs and the worktree's index.
-  const next = (prSnapshotQueue.get(path) ?? Promise.resolve()).catch(() => {}).then(() => refreshPrSnapshot(repo, path, pr));
-  prSnapshotQueue.set(path, next);
-  return next;
+  return queuePrSnapshot(path, () => refreshPrSnapshot(repo, path, pr));
 }
 
 async function refreshPrSnapshot(repo: string, path: string,

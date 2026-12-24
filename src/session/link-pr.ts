@@ -4,9 +4,12 @@ import {
   getSessionPr,
   insertBaselinePrFeedback,
   listSessionPrs,
+  getDb,
   markSessionPrLinked,
   prFeedbackSourceIds,
   setSessionPrStatus,
+  setSessionPrAuthor,
+  setSessionPrFixEnabledForPr,
   upsertSessionPr,
   type SessionPrRow,
 } from "../db";
@@ -26,6 +29,9 @@ export const LINK_PR_NEXT = "Use fix_pr with this PR to add changes; existing co
 
 export interface LinkPrResult {
   ok: true;
+  author: string;
+  autoFix: boolean;
+  autoFixReason?: string;
   pr: number;
   url: string;
   project: string;
@@ -158,17 +164,23 @@ export async function linkSessionPr(input: {
   config: Pick<TackConfig, "projects"> & Partial<Pick<TackConfig, "prWatch">>;
   url: string;
   project?: string;
+  autoFix?: boolean;
+  ghViewerLogin?: typeof prs.ghViewerLogin;
+  review?: boolean;
 }): Promise<LinkPrResult> {
   const ref = prs.parseGithubPrUrl(input.url);
   if (!ref)
     throw new Error(`"${input.url}" isn't a GitHub pull request URL (expected https://github.com/<owner>/<repo>/pull/<n>).`);
   const project = await resolveLinkProject(input.config, ref, input.project);
   const gh = await prs.fetchPrForLink(project.path, ref.number);
+  const author = gh.author?.login ?? "";
+  const viewer = await (input.ghViewerLogin ?? prs.ghViewerLogin)(project.path).catch(() => null);
+  const defaultAutoFix = !!author && !!viewer && author.toLowerCase() === viewer.toLowerCase();
   const tag = `${ref.owner}/${ref.repo}#${ref.number}`;
   const ghState = gh.state.toLowerCase();
   if (ghState === "merged" || gh.mergedAt) throw new Error(`${tag} is already merged; there's nothing to add to it.`);
   if (ghState === "closed") throw new Error(`${tag} is closed; reopen it on GitHub first to link it.`);
-  if (gh.isCrossRepository)
+  if (gh.isCrossRepository && !input.review)
     throw new Error(`${tag} comes from a fork; Tack can only push to branches in ${ref.owner}/${ref.repo} itself.`);
 
   // Draft rows are stored as "draft" (gh reports OPEN + isDraft) — see pollPrStatus.
@@ -179,7 +191,7 @@ export async function linkSessionPr(input: {
   const existing = listSessionPrs(input.sessionId).find((p) => p.url === gh.url);
   if (existing && !existing.linked_at) {
     return {
-      ok: true, pr: gh.number, url: gh.url, project: project.name, title: gh.title, state,
+      ok: true, author, autoFix: !!existing.pr_fix_enabled, pr: gh.number, url: gh.url, project: project.name, title: gh.title, state,
       headBranch: gh.headRefName, baseBranch: gh.baseRefName, baselined: 0,
       alreadySessionPr: true, next: LINK_PR_NEXT,
     };
@@ -198,7 +210,11 @@ export async function linkSessionPr(input: {
   setSessionPrStatus(row.id, {
     state, mergeable, baseBranch: gh.baseRefName, headSha: gh.headRefOid, title: gh.title,
   });
+  setSessionPrAuthor(row.id, author);
+  const autoFix = input.autoFix ?? (existing?.linked_at ? !!row.pr_fix_enabled : defaultAutoFix);
+  if (!existing?.linked_at || input.autoFix !== undefined) setSessionPrFixEnabledForPr(row.id, autoFix);
   markSessionPrLinked(row.id);
+  getDb().prepare(`UPDATE session_prs SET review_only = ? WHERE id = ?`).run(input.review === undefined ? row.review_only : input.review ? 1 : 0, row.id);
 
   let baselined = 0;
   let baselineWarning: string | undefined;
@@ -211,6 +227,9 @@ export async function linkSessionPr(input: {
   }
   return {
     ok: true,
+    author, autoFix,
+    ...(!autoFix && !viewer ? { autoFixReason: `couldn't confirm you authored it${author ? ` (@${author})` : ""}` }
+      : !autoFix && author && viewer && author.toLowerCase() !== viewer.toLowerCase() ? { autoFixReason: `authored by @${author}, not you` } : {}),
     pr: gh.number,
     url: gh.url,
     project: project.name,
@@ -220,7 +239,7 @@ export async function linkSessionPr(input: {
     baseBranch: gh.baseRefName,
     baselined,
     ...(baselineWarning ? { baselineWarning } : {}),
-    next: LINK_PR_NEXT,
+    next: input.review ? "Use post_pr_comments only for comments explicitly requested by the human." : LINK_PR_NEXT,
   };
 }
 

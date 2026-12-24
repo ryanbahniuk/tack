@@ -98,6 +98,7 @@ export interface RunOptions {
    * line. Defaults to a generic message when omitted.
    */
   approvalPrompt?: string;
+  approvalPrompts?: Record<string, string>;
   /** Extra tools denied in an attended read-only run, beyond the edit tools. */
   denyTools?: string[];
   /** Extra PreToolUse hook commands (claude only), e.g. a URL guard. The command

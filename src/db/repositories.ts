@@ -218,6 +218,7 @@ export interface AmendmentRow {
 }
 
 export interface SessionPrRow {
+  author_login: string | null;
   /** First automatic promotion; never cleared when a human returns it to draft. */
   ready_promoted_at: string | null;
   merged_at: string | null;
@@ -242,6 +243,7 @@ export interface SessionPrRow {
   body_ref: string | null;
   /** When `link_pr` adopted this existing PR into the session; null for PRs Tack opened. */
   linked_at: string | null;
+  review_only: number;
   /** This PR's own auto-fix switch (1/0). Effective auto-fix also needs the
    * session's `pr_fix_enabled`; see `prAutoFixEnabled`. */
   pr_fix_enabled: number;
@@ -987,7 +989,10 @@ export function setSessionPrBodyRef(id: string, ref: string): void {
   getDb().prepare(`UPDATE session_prs SET body_ref = ? WHERE id = ?`).run(ref, id);
 }
 
-/** Latches the first successful automatic promotion, preserving it across polls. */
+export function setSessionPrAuthor(id: string, author: string): void {
+  getDb().prepare(`UPDATE session_prs SET author_login = ? WHERE id = ?`).run(author, id);
+}
+
 /** Flip one PR's own auto-fix switch; the session-level flag is untouched. */
 export function setSessionPrFixEnabledForPr(id: string, enabled: boolean): void {
   getDb().prepare(`UPDATE session_prs SET pr_fix_enabled = ?, updated_at = ? WHERE id = ?`).run(enabled ? 1 : 0, nowIso(), id);
@@ -998,6 +1003,7 @@ export function prAutoFixEnabled(session: Pick<SessionRow, "pr_fix_enabled">, pr
   return !!session.pr_fix_enabled && !!pr.pr_fix_enabled;
 }
 
+/** Latches the first successful automatic promotion, preserving it across polls. */
 export function markSessionPrReadyPromoted(id: string): void {
   const now = nowIso();
   getDb().prepare(`UPDATE session_prs SET ready_promoted_at = ?, updated_at = ?
