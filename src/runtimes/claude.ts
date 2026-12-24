@@ -692,5 +692,27 @@ export function claudeTranscriptUsage(text: string): RecoveredUsage | null {
     usage.cacheRead += u.cache_read_input_tokens ?? 0;
     usage.cacheWrite += u.cache_creation_input_tokens ?? 0;
   }
+  const routed = claudeTranscriptRoutedMessages(text);
+  if (routed.length) usage.routed = routed;
   return usage;
+}
+
+/** Only assistant lines name the served model; other line types echo the requested one. */
+export function claudeTranscriptRoutedMessages(text: string): RoutedMessage[] {
+  const messages = new Map<string, RoutedMessage>();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let ev: any;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (ev?.type !== "assistant") continue;
+    const { id, model, usage: u } = ev.message ?? {};
+    // Claude Code stamps its own locally generated error replies "<synthetic>".
+    if (typeof id !== "string" || typeof model !== "string" || !model || model === "<synthetic>" || !u) continue;
+    messages.set(id, { id, model, usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 } });
+  }
+  return [...messages.values()];
 }

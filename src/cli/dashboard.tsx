@@ -246,7 +246,7 @@ function signature(views: View[]): string {
   return views
     .map(
       (v) =>
-        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.projections.map(p => `${p.id}/${p.connection}/${p.title ?? ""}/${p.url ?? ""}/${p.hand_edited}/${p.error ?? ""}`).join(",")}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.supervisorWorking ? 1 : 0}:${v.agentsWorking}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
+        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.session.supervisor_routed_model ?? ""}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.projections.map(p => `${p.id}/${p.connection}/${p.title ?? ""}/${p.url ?? ""}/${p.hand_edited}/${p.error ?? ""}`).join(",")}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.supervisorWorking ? 1 : 0}:${v.agentsWorking}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
           .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}/${a.runtime ?? ""}/${a.model ?? ""}/${a.routed_model ?? ""}`)
           .join(",") +
@@ -453,6 +453,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
         <Text bold>{v.session.id}</Text>
         <Text dimColor> {v.session.status === "on_hold" ? "on hold" : v.session.status}</Text>
         {v.costReported ? <Text color="green"> {usd(v.cost)}</Text> : null}
+        {v.session.supervisor_routed_model ? <Text dimColor> {v.session.supervisor_model} → {v.session.supervisor_routed_model}</Text> : null}
         {v.needsInput ? <Text color="yellow"> ◆ needs input</Text> : v.unread ? <Text color="blue"> ✦ unread</Text> : null}
         {v.working ? <Text color="cyan"> {SPINNER_FRAMES[frame]} {workingLabel(v)}</Text> : null}
         {status ? <Text color={renderStatus(status, frame).color}> {statusLabel(status, frame)}</Text> : null}

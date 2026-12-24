@@ -584,6 +584,7 @@ const migrations: Migration[] = [
   ], run: (db) => {
     db.prepare("UPDATE _migrations SET name = 'session_pr_review_only' WHERE version = 42 AND name = 'session_pr_author'").run();
   } },
+  { version: 44, name: "session_supervisor_routed_model", sql: ``, addColumns: [{ table: "sessions", column: "supervisor_routed_model", type: "TEXT" }] },
 ];
 
 /** Applies any pending migrations in a single transaction. */

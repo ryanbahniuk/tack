@@ -1328,7 +1328,7 @@ const sessionResume = defineCommand({
       return process.exit(1);
     }
     const prompt = refreshedSupervisor ? [RESTART_MESSAGE, message].filter(Boolean).join("\n\n") : message ?? "";
-    console.log(`${pc.dim("supervisor")} ${pc.bold(existing.id)} ${pc.dim(`· ${existing.supervisor_model ?? "?"} (${existing.runtime ?? "?"})`)} ${pc.dim("· resuming")}`);
+    console.log(`${pc.dim("supervisor")} ${pc.bold(existing.id)} ${pc.dim(`· ${existing.supervisor_model ?? "?"}${existing.supervisor_routed_model ? ` → ${existing.supervisor_routed_model}` : ""} (${existing.runtime ?? "?"})`)} ${pc.dim("· resuming")}`);
     const { detached } = await superviseInteractive({ session: existing, prompt, resume: true, config });
     reportInteractiveOutcome(id, detached, config);
   },
@@ -1494,7 +1494,7 @@ const sessionShow = defineCommand({
     if (s.title) console.log(`  ${s.title}`);
     for (const row of listProjections(id)) console.log(`  Projection ${projectionLine(row)}`);
     console.log(
-      pc.dim(`  ${s.supervisor_model ?? "?"} (${s.runtime ?? "?"})  ·  ${s.created_at}`),
+      pc.dim(`  ${s.supervisor_model ?? "?"}${s.supervisor_routed_model ? ` → ${s.supervisor_routed_model}` : ""} (${s.runtime ?? "?"})  ·  ${s.created_at}`),
     );
     console.log(
       `  cost ${usd(cost.total)} ${pc.dim(`(supervisor ${cost.supervisor.toFixed(4)} + agents ${cost.agents.toFixed(4)} + connectors ${cost.connectors.toFixed(4)})`)}`,

@@ -721,15 +721,22 @@ OpenRouter is a per-model gateway; runtime kinds stay `claude | codex | grok`.
 
 ```ts
 models: [
+  // Auto router: fine for the agent role, not for the supervisor.
   {
     key: "router-claude", provider: "openrouter", name: "Auto Code", version: "auto",
     runtime: "claude", gateway: "openrouter", id: "openrouter/auto-code",
+  },
+  // Fixed model ID with explicit effort: use this shape for the supervisor.
+  {
+    key: "router-opus", provider: "openrouter", name: "Opus", version: "5.5",
+    runtime: "claude", gateway: "openrouter", id: "anthropic/claude-opus-5.5", effort: "high",
   },
   {
     key: "router-codex", provider: "openrouter", name: "Routed Codex", version: "custom",
     runtime: "codex", gateway: "openrouter", id: "openai/x", effort: "high",
   },
 ],
+roles: { supervisor: "router-opus", agent: "router-claude" },
 ```
 
 Use an OpenRouter model ID available to your account (`openai/x` is a placeholder).
@@ -740,6 +747,12 @@ at launch for the default `ori` launcher and never invokes a custom wrapper to d
 so. A gateway supervisor has no Artifact tool, so it can't publish pages in-session
 (use `tack projection create`). Connectors, artifact publishing and screenshot
 sessions still use a Claude model without a gateway. Grok cannot use this gateway.
+
+Give the `supervisor` role a fixed OpenRouter model ID with an explicit `effort`.
+Auto routers (`openrouter/auto*`, e.g. `openrouter/auto-code`) choose a model per
+request and can route supervisor turns to a small model such as Haiku. The
+dashboard and `tack session` list show the model a gateway Claude supervisor was
+last routed to (`configured → routed`).
 
 Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
 Tack-launched interactive session and gateway headless run. Summary-role runs start
@@ -775,7 +788,8 @@ any share still has no rates, the cost remains unknown.
 A cost using at least one routed rate has source `routed`. The dashboard shows
 `(routed rates)` next to it, and agent tools expose it as `costSource`. Codex
 JSON events do not identify the routed model, so Codex uses configured pricing.
-Interactive gateway supervisor transcript recovery also uses configured pricing. `tack runtimes doctor` reports the
+Interactive Claude gateway supervisors recover the routed models from the session
+transcript and are priced at routed rates the same way. `tack runtimes doctor` reports the
 gateway as signed in when `OPENROUTER_API_KEY` is nonblank; otherwise auth is
 unknown and it suggests `ori login`. Tack never reads ori token files.
 

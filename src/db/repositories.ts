@@ -78,6 +78,7 @@ export interface SessionRow {
   id: string;
   title: string | null;
   supervisor_model: string | null;
+  supervisor_routed_model: string | null;
   runtime: RuntimeKind | null;
   resume_ref: string | null;
   status: SessionStatus;
@@ -419,6 +420,10 @@ export function addSessionCost(id: string, delta: number): void {
 /** Sets the supervisor-conversation cost outright (for a cumulative cost figure). */
 export function setSessionCost(id: string, usd: number): void {
   getDb().prepare(`UPDATE sessions SET cost = ?, updated_at = ? WHERE id = ?`).run(usd, nowIso(), id);
+}
+
+export function setSessionRoutedModel(id: string, model: string): void {
+  getDb().prepare(`UPDATE sessions SET supervisor_routed_model = ?, updated_at = ? WHERE id = ?`).run(model, nowIso(), id);
 }
 
 /** Overwrite usage, matching setSessionCost's latest-figure semantics. */

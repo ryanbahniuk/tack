@@ -72,7 +72,7 @@ import {
   fetchReviewThreads,
   normalizeFeedback,
   openSessionPr,
-  fetchPrForLink, ghViewerLogin, agentAttribution, PR_WATCH_MARKER, postPrReview, postReviewThreadReply, postIssueComment,
+  fetchPrForLink, agentAttribution, PR_WATCH_MARKER, postPrReview, postReviewThreadReply, postIssueComment,
   parseGithubPrUrl,
 } from "../projects/prs";
 import {

@@ -139,7 +139,7 @@ export function buildTackBugReport(session: SessionRow, sources: Partial<typeof 
     if (body) sections.push(`## ${title}\n\n${reportExcerpt(body, cap, tail)}`);
   };
   const read = (path: string, tail = false) => safely(() => src.read(path, tail), "");
-  add("Source session", `Id: ${session.id}\nTitle: ${session.title ?? ""}\nStatus: ${session.status}\nModel/runtime: ${session.supervisor_model ?? ""} / ${session.runtime ?? ""}\nCreated: ${session.created_at}\nUpdated: ${session.updated_at}\nHeartbeat: ${session.heartbeat_at ?? ""}\nPlan approved: ${session.plan_approved_at ?? "not approved"}`, 2000);
+  add("Source session", `Id: ${session.id}\nTitle: ${session.title ?? ""}\nStatus: ${session.status}\nModel/runtime: ${session.supervisor_model ?? ""}${session.supervisor_routed_model ? ` → ${session.supervisor_routed_model}` : ""} / ${session.runtime ?? ""}\nCreated: ${session.created_at}\nUpdated: ${session.updated_at}\nHeartbeat: ${session.heartbeat_at ?? ""}\nPlan approved: ${session.plan_approved_at ?? "not approved"}`, 2000);
   add("Original supervisor prompt", read(join(LOGS_DIR, session.id, "supervisor.prompt")), 4000);
   const contract = safely(() => src.contract(session.id), null);
   if (contract) add(`Shared contract (v${contract.version})`, read(contract.body_ref), 6000);
