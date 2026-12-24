@@ -843,7 +843,7 @@ Projects marked `frontend: true` must specify `boot.url` or a URL on their refer
   Existing PRs adopted with `link_pr` (`src/session/link-pr.ts`) are ordinary rows with
   `linked_at` set (discovery never clobbers or drops them): `ready_promoted_at` is latched so they
   are never auto-promoted, and pre-link feedback/CI is baselined as handled
-  `not_applicable` from any author (not just `prWatch.allowAuthors`). `fix_pr` includes existing comments from any author automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change; live failing CI is included when enabled. Changes go through `fix_pr`, which also posts replies the human asks for (see §11 "Supervisor-initiated fix runs"); `unlink_pr` removes only linked rows.
+  `not_applicable` from any author (not just `prWatch.allowAuthors`). `fix_pr` includes existing comments from any author automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change; live failing CI is included when enabled. Changes go through `fix_pr`; comments explicitly requested by the human go through `post_pr_comments` with per-call approval; `unlink_pr` removes only linked rows.
   With `autoLinkPrs` (default `true`), PR URLs in the human's messages are linked the
   same way without the supervisor (`src/session/auto-link-prs.ts`): the attended claude
   `UserPromptSubmit` hook (`__approve-prompt`, ~20s budget) does it per prompt and adds a
@@ -1563,3 +1563,6 @@ merged or closed with at least one merged. Promotion requires tmux and starts an
 attended supervisor parked there with the full to-do as its first message. The
 normal dashboard Inbox handles plan approval. `tack todo` and dashboard `l` expose
 the list; no watcher or supervisor MCP tools are involved.
+
+
+Review-only PR links use `link_pr` with `review: true`, including for fork PRs. The watcher skips these links and `fix_pr` refuses them. When the human explicitly requests specific comments or replies, `post_pr_comments` posts them after per-call approval; nothing is posted automatically for review-only links. `post_pr_comments` is available only on Claude supervisors because per-call approval cannot be enforced on Codex.

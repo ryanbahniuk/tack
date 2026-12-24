@@ -4,6 +4,7 @@ import {
   getSessionPr,
   insertBaselinePrFeedback,
   listSessionPrs,
+  getDb,
   markSessionPrLinked,
   prFeedbackSourceIds,
   setSessionPrStatus,
@@ -158,6 +159,7 @@ export async function linkSessionPr(input: {
   config: Pick<TackConfig, "projects"> & Partial<Pick<TackConfig, "prWatch">>;
   url: string;
   project?: string;
+  review?: boolean;
 }): Promise<LinkPrResult> {
   const ref = prs.parseGithubPrUrl(input.url);
   if (!ref)
@@ -168,7 +170,7 @@ export async function linkSessionPr(input: {
   const ghState = gh.state.toLowerCase();
   if (ghState === "merged" || gh.mergedAt) throw new Error(`${tag} is already merged; there's nothing to add to it.`);
   if (ghState === "closed") throw new Error(`${tag} is closed; reopen it on GitHub first to link it.`);
-  if (gh.isCrossRepository)
+  if (gh.isCrossRepository && !input.review)
     throw new Error(`${tag} comes from a fork; Tack can only push to branches in ${ref.owner}/${ref.repo} itself.`);
 
   // Draft rows are stored as "draft" (gh reports OPEN + isDraft) — see pollPrStatus.
@@ -199,6 +201,7 @@ export async function linkSessionPr(input: {
     state, mergeable, baseBranch: gh.baseRefName, headSha: gh.headRefOid, title: gh.title,
   });
   markSessionPrLinked(row.id);
+  getDb().prepare(`UPDATE session_prs SET review_only = ? WHERE id = ?`).run(input.review === undefined ? row.review_only : input.review ? 1 : 0, row.id);
 
   let baselined = 0;
   let baselineWarning: string | undefined;
@@ -220,7 +223,7 @@ export async function linkSessionPr(input: {
     baseBranch: gh.baseRefName,
     baselined,
     ...(baselineWarning ? { baselineWarning } : {}),
-    next: LINK_PR_NEXT,
+    next: input.review ? "Use post_pr_comments only for comments explicitly requested by the human." : LINK_PR_NEXT,
   };
 }
 

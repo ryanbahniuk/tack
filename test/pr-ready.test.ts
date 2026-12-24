@@ -217,6 +217,13 @@ describe("watcher promotion", () => {
     try { await run({ session, pr, config, logs: [], checks, promote }); }
     finally { for (const mock of mocks.reverse()) mock.mockRestore(); }
   }
+  test("skips review-only PRs before polling or posting", async () => {
+    await fixture(async ({ session, pr, config, checks, promote }) => {
+      await watchPr(session, { ...pr, review_only: 1 }, config, () => {});
+      expect(checks).not.toHaveBeenCalled();
+      expect(promote).not.toHaveBeenCalled();
+    });
+  });
   test("settles disallowed pending feedback without spawning or blocking promotion", async () => {
     await fixture(async ({ session, pr, config, promote }) => {
       const db = await import("../src/db");

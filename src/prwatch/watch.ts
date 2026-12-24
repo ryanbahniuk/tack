@@ -263,7 +263,7 @@ export async function triggerPrWatch(
   if (!config.prWatch.enabled) return { kind: "disabled" };
   const session = getSession(sessionId);
   if (!session || !isSessionOpen(session)) return { kind: "inactive" };
-  const targets = () => listSessionPrs(sessionId).filter((pr) => isWatchablePr(pr) && (!prId || pr.id === prId));
+  const targets = () => listSessionPrs(sessionId).filter((pr) => isWatchablePr(pr) && !pr.review_only && (!prId || pr.id === prId));
   await Promise.allSettled(targets().map(async (pr) => {
     const project = config.projects.find((p) => p.name === pr.project_name);
     if (pr.number !== null && project) {
@@ -349,7 +349,7 @@ export async function runPrWatcher(sessionId: string, config: TackConfig): Promi
         log(`superseded by watcher pid ${session.pr_watch_pid}; exiting`);
         break;
       }
-      if (!listSessionPrs(sessionId).some(isWatchablePr) && !hasUnresolvedDependencies(sessionId)) {
+      if (!listSessionPrs(sessionId).some((pr) => isWatchablePr(pr) && !pr.review_only) && !hasUnresolvedDependencies(sessionId)) {
         try { triggerJiraWatch(sessionId, config); } catch {}
         log("no open PRs remain; exiting");
         break;
@@ -370,7 +370,7 @@ export async function runPrWatcher(sessionId: string, config: TackConfig): Promi
 /** One tick over every watchable PR in the session. Per-PR failures are isolated. */
 async function watchPass(session: SessionRow, config: TackConfig, log: Log): Promise<void> {
   await watchDependencies(session, config, log);
-  for (const pr of listSessionPrs(session.id).filter(isWatchablePr)) {
+  for (const pr of listSessionPrs(session.id).filter((pr) => isWatchablePr(pr) && !pr.review_only)) {
     try {
       await watchPr(session, pr, config, log);
     } catch (err) {
@@ -390,7 +390,7 @@ export async function watchDependencies(session: SessionRow, config: TackConfig,
       if (!["waiting_merge", "waiting_release"].includes(dep.status)) continue;
       const upstream = getSessionPr(dep.upstream_pr_id);
       const downstream = getSessionPr(dep.downstream_pr_id);
-      if (!upstream || !downstream || !isWatchablePr(downstream)) continue;
+      if (!upstream || !downstream || upstream.review_only || downstream.review_only || !isWatchablePr(downstream)) continue;
       const project = config.projects.find(p => p.name === upstream.project_name);
       if (!project || upstream.number === null) continue;
       let sha = dep.merge_sha, mergedAt = dep.merged_at;
@@ -435,6 +435,7 @@ function queueDependencyFeedback(sessionId: string, downstreamId: string, url: s
 
 /** One PR tick; exported so readiness and fix scheduling can be verified together. */
 export async function watchPr(session: SessionRow, pr: SessionPrRow, config: TackConfig, log: Log): Promise<void> {
+  if (pr.review_only) return;
   const tag = `PR #${pr.number ?? "?"}`;
   const project = config.projects.find((p) => p.name === pr.project_name);
   if (!project) return log(`${tag}: project "${pr.project_name ?? "?"}" not in config; skipping`);
@@ -969,6 +970,7 @@ export async function postFix(
   config: TackConfig,
   log: Log,
 ): Promise<void> {
+  if (pr.review_only) return;
   const tag = `PR #${pr.number ?? "?"} fix ${agent.id}`;
   // A requeued fix record keeps its earlier runs' items, already handled (and replied
   // to); only the unhandled ones belong to the run being post-fixed.
