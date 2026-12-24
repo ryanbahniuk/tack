@@ -106,7 +106,14 @@ function stateOf(s: MirrorSessionRow, host: HostView | undefined): { label: stri
   return s.live ? { label: "live", color: "green" } : { label: "idle", color: "gray" };
 }
 
-export function RemotePanel({ state, configured, options, width, height, onBack }: { state: RemoteState; configured: HostConfig[]; options?: HostClientOptions; width: number; height: number; onBack: () => void }) {
+export function remoteAttachNotice(session: Pick<MirrorSessionRow, "status" | "orphaned_at" | "origin_host">, configured: readonly HostConfig[]): string | null {
+  if (session.status === "archived") return "Archived sessions cannot be attached";
+  if (session.orphaned_at) return "Orphaned sessions cannot be attached";
+  if (!configured.some((host) => host.name === session.origin_host)) return `Host ${session.origin_host} is not configured`;
+  return null;
+}
+
+export function RemotePanel({ state, configured, options, width, height, onBack, onOpen }: { state: RemoteState; configured: HostConfig[]; options?: HostClientOptions; width: number; height: number; onBack: () => void; onOpen: (id: string, host: string) => void }) {
   const [filter, setFilter] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [cursor, setCursor] = useState(0);
@@ -133,6 +140,11 @@ export function RemotePanel({ state, configured, options, width, height, onBack 
           .finally(() => { void mirror.close(); setBusy(false); });
       } else setPending(null);
       return;
+    }
+    if (selected && (input === "o" || key.return)) {
+      const reason = remoteAttachNotice(selected, configured);
+      if (reason) return setNotice(reason);
+      return onOpen(selected.id, selected.origin_host);
     }
     if (selected && input === "x") { setPending({ host: selected.origin_host, session: selected.id, action: "stop_session" }); return; }
     if (selected && selectedAgent && (input === "s" || input === "c")) { setPending({ host: selected.origin_host, session: selected.id, agent: selectedAgent.id, action: input === "s" ? "stop_agent" : "continue_agent" }); return; }
@@ -181,7 +193,7 @@ export function RemotePanel({ state, configured, options, width, height, onBack 
         })}
       </Box>
       <Text color="yellow" wrap="truncate">{pending ? `${pending.action.replaceAll("_", " ")} ${pending.agent ?? pending.session} on host ${pending.host}? (y/N)` : notice}</Text>
-      <Text dimColor wrap="truncate">j/k session · n/p agent · x stop session · s stop agent · c continue · f host · z archived · esc/q back</Text>
+      <Text dimColor wrap="truncate">j/k session · o/enter attach · n/p agent · x stop session · s stop agent · c continue · f host · z archived · esc/q back</Text>
     </Box>
   );
 }

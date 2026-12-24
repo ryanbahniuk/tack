@@ -1599,3 +1599,10 @@ scoped to the owning host. `tack session create --host <name> "<problem>"` creat
 the dashboard offers host selection and confirms remote stop and continue actions. Preflight
 reports configured projects and whether writes are enabled. The mirror reconciles immediately
 after a write, retains last-known rows for unreachable hosts, and never deletes orphaned rows.
+
+Interactive attach uses the user's SSH login and `tack session resume <id> --host <name>`.
+It runs the remote Tack's own `session resume` with a terminal, independent of `remoteWrites`;
+SSH authentication prompts remain available. The dashboard opens selected remote sessions the
+same way, and interactive remote creation attaches after the session is created. When the local
+terminal is inside tmux, an environment marker makes the remote status hint show the doubled
+prefix. Detaching returns to the local terminal or dashboard.

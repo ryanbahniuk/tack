@@ -312,7 +312,7 @@ interface PrPick {
 /** What the human asked for by leaving the dashboard: open the highlighted session,
  *  create a new one, page through output, or edit an agent's worktree. */
 type Launch =
-  | { kind: "resume"; id: string; message?: string }
+  | { kind: "resume"; id: string; message?: string; host?: string }
   | { kind: "edit"; path: string; agentId: string }
   /** Banner, then `$SHELL` in the workspace; back to the dashboard on exit. */
   | { kind: "shell"; path: string; agentId: string }
@@ -338,7 +338,7 @@ export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "
   if (launch.kind === "ops") return selfCommand(["ops"]);
   if (launch.kind === "screenshot") return selfCommand(["session", "screenshot", launch.sessionId, "--attach", launch.agentId]);
   if (launch.kind === "create") return selfCommand(["session", "create", ...(launch.host ? ["--host", launch.host] : [])]);
-  return selfCommand(["session", "resume", launch.id, ...(launch.message ? ["--message", launch.message] : [])]);
+  return selfCommand(["session", "resume", launch.id, ...(launch.host ? ["--host", launch.host] : []), ...(launch.message ? ["--message", launch.message] : [])]);
 }
 
 export function dashboardChildEnv(kind: Exclude<Launch["kind"], "manual" | "shell">): NodeJS.ProcessEnv {
@@ -1904,7 +1904,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "", remoteOptions 
 
   if (mode === "todos") return <TodosPanel config={config} width={size.columns} height={size.rows} tmuxSessions={new Set(rows.filter(v => v.live).map(v => tmuxSessionName(v.session.id)))} onBack={() => setMode("list")} onOpen={id => { onLaunch({ kind: "resume", id }); exit(); }} />;
 
-  if (mode === "remote") return <RemotePanel state={remote} configured={config?.hosts ?? []} options={remoteOptions} width={size.columns} height={size.rows} onBack={() => setMode("list")} />;
+  if (mode === "remote") return <RemotePanel state={remote} configured={config?.hosts ?? []} options={remoteOptions} width={size.columns} height={size.rows} onBack={() => setMode("list")} onOpen={(id, host) => { onLaunch({ kind: "resume", id, host }); exit(); }} />;
 
   if (mode === "tickets") {
     return (

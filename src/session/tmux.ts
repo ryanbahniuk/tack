@@ -253,7 +253,7 @@ export function tmuxSetStatusHint(sessionId: string, reopenCommand?: string): vo
   tmuxBindNewSessionKey();
   const name = tmuxSessionName(sessionId);
   const prefix = tmuxPrefixKey();
-  const hint = statusHintText(sessionId, prefix, insideTmux(), reopenCommand);
+  const hint = statusHintText(sessionId, prefix, insideTmux() || process.env.TACK_OUTER_TMUX === "1", reopenCommand);
   const set = (option: string, value: string) =>
     spawnSync("tmux", tmuxArgs("set-option", "-t", name, option, value), { stdio: "ignore" });
   set("status", "on");
