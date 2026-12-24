@@ -3,13 +3,12 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { createAgent, createSession, deleteSession, getDb, getSession, setAgentCost, setAgentStatus, setSessionCost } from "../src/db";
 import * as repositories from "../src/db/repositories";
 
 const COLUMNS = 200;
 const ROWS = 40;
-const LIST_WIDTH = Math.floor(COLUMNS * 0.55);
 
 async function mount(ids: string[]) {
   const list = spyOn(repositories, "listSessions").mockImplementation(() => ids.map(id => getSession(id)!));
@@ -24,11 +23,11 @@ async function mount(ids: string[]) {
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   await app.waitUntilRenderFlush();
-  const listPane = () => frame.trimEnd().split("\n").map(line => line.slice(1, LIST_WIDTH - 1).trimEnd());
+  const listPane = () => frame.trimEnd().split("\n").map(line => line.trimEnd());
   return {
     frame: () => frame.trimEnd(),
     listPane,
-    header: () => listPane().slice(1, 3).join(""),
+    header: () => listPane().slice(0, 2).join(""),
     press: async (key: string) => {
       input.write(key);
       await Bun.sleep(30);

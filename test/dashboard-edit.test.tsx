@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
 import { openSplit } from "./dashboard-row";
-import { agentLabel, Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
+import { agentLabel } from "../src/cli/dashboard";
 import { collapseHome } from "../src/paths";
 import { createAgent, createSession, deleteSession } from "../src/db";
 import * as repositories from "../src/db/repositories";
@@ -68,17 +69,12 @@ for (const insights of [false, true]) {
     const input = new PassThrough();
     Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
     const launches: Parameters<Parameters<typeof Dashboard>[0]["onLaunch"]>[0][] = [];
-    const app = render(<Dashboard config={null} initialNotice="config unchanged" onLaunch={launch => launches.push(launch)} />, {
+    const app = render(<Dashboard view={insights ? "insights" : "sessions"} config={null} initialNotice="config unchanged" onLaunch={launch => launches.push(launch)} />, {
       stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
       debug: true, patchConsole: false, exitOnCtrlC: false,
     });
     try {
       await app.waitUntilRenderFlush();
-      if (insights) {
-        input.write("s");
-        await Bun.sleep(25);
-        await app.waitUntilRenderFlush();
-      }
       expect(frame).toContain(insights ? "Insights · 30d · all sessions" : "list-only");
       input.write("C");
       await Bun.sleep(25);

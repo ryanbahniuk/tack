@@ -42,8 +42,8 @@ function readRemote(configured: readonly HostConfig[]): RemoteState {
   };
 }
 
-/** Polls the configured hosts for as long as the dashboard is mounted. */
-export function useRemoteMirror(configured: HostConfig[] | undefined, options?: HostClientOptions): RemoteState {
+/** Reads the mirror while mounted, syncing the hosts too unless another process already does. */
+export function useRemoteMirror(configured: HostConfig[] | undefined, options?: HostClientOptions, shouldPoll: () => boolean = () => true): RemoteState {
   const hosts = configured ?? [];
   const [state, setState] = useState(() => readRemote(hosts));
   const signature = JSON.stringify(hosts);
@@ -58,6 +58,10 @@ export function useRemoteMirror(configured: HostConfig[] | undefined, options?: 
     };
     read();
     if (!hosts.length) return;
+    if (!shouldPoll()) {
+      const reader = setInterval(read, 2000);
+      return () => { mounted = false; clearInterval(reader); };
+    }
     const mirror = new RemoteMirror(hosts, options);
     const poll = () => void mirror.poll(read).catch(() => {});
     poll();

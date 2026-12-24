@@ -7,7 +7,7 @@ import { todoSessionStatus } from "../todo/status";
 import { readArtifact } from "../artifacts/store";
 import { inboxBorderColor, inboxWindowStart, truncateText, wrapText, wrapTextCapped } from "./inbox";
 
-export function TodosPanel({ config, onBack, onOpen, width, height = 24, tmuxSessions }: { config: TackConfig | null; onBack: () => void; onOpen: (id: string) => void; width: number; height?: number; tmuxSessions?: ReadonlySet<string> }) {
+export function TodosPanel({ config, onBack, onOpen, width, height = 24, tmuxSessions, paused = false }: { config: TackConfig | null; onBack: () => void; onOpen: (id: string) => void; width: number; height?: number; tmuxSessions?: ReadonlySet<string>; paused?: boolean }) {
   const [todos, setTodos] = useState<TodoRow[]>([]);
   const [cursor, setCursor] = useState(0);
   const [typing, setTyping] = useState<string | null>(null);
@@ -27,7 +27,7 @@ export function TodosPanel({ config, onBack, onOpen, width, height = 24, tmuxSes
     }
     setTodos(rows);
   };
-  useEffect(() => { refresh(); const timer = setInterval(refresh, 1000); return () => clearInterval(timer); }, []);
+  useEffect(() => { if (paused) return; refresh(); const timer = setInterval(refresh, 1000); return () => clearInterval(timer); }, [paused]);
   const index = Math.min(cursor, Math.max(0, todos.length - 1)), selected = todos[index];
   useInput((input, key) => {
     if (typing !== null) {

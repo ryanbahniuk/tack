@@ -6,7 +6,8 @@ import { Box, Text, render } from "ink";
 import { migrate, getDb, readInsightEvents, createSession, upsertSessionPr, listSessionPrs, setSessionPrStatus, setSessionUsage, getSession } from "../src/db";
 import { aggregateInsights, localDay } from "../src/cli/stats";
 import { compress, stackedBars, heatmap, horizontalBars, pairedBars, sparkline, timeAxis } from "../src/cli/charts";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
+import { updateState } from "../src/dashboard/state";
 import { Insights } from "../src/cli/insights";
 
 const now = new Date(2026, 10, 14, 12);
@@ -421,7 +422,7 @@ describe("Insights Ink smoke render", () => {
   });
 });
 
-test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and resizes", async () => {
+test("insights view on scratch TACK_HOME renders, changes range, resizes and stays idle", async () => {
   // test/setup.ts assigns a fresh mkdtemp TACK_HOME before any Tack import.
   const db = getDb();
   const seed = fixture();
@@ -439,24 +440,20 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
   output.on("data", chunk => { frame += chunk.toString(); });
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-  const app = render(<Dashboard config={null} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
+  const app = render(<Dashboard view="insights" config={null} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
   try {
     await app.waitUntilRenderFlush();
-    expect(frame.split("\n")[0]).toContain("╭");
-    expect(frame).toContain("Tack · board");
+    expect(frame).toContain("Insights · 30d · all sessions");
     const press = async (key: string) => {
       frame = "";
       input.write(key);
       await new Promise(resolve => setTimeout(resolve, 25));
       await app.waitUntilRenderFlush();
     };
-    await press("s");
-    expect(frame).toContain("Insights");
-    await press("s");
-    expect(frame).toContain("list-only");
-    expect(frame).not.toContain("Insights ·");
-    await press("s");
-    expect(frame).toContain("Insights");
+    frame = "";
+    updateState({ layout: "insights" });
+    await Bun.sleep(50);
+    await app.waitUntilRenderFlush();
     expect(frame).toContain("Repos · agent cost");
     await press("]");
     expect(frame).toContain("90d");
@@ -466,12 +463,7 @@ test("real dashboard on scratch TACK_HOME renders split, cycles full-screen, and
     await new Promise(resolve => setTimeout(resolve, 25));
     await app.waitUntilRenderFlush();
     expect(frame).toContain("Insights");
-    await press("s");
-    expect(frame).toContain("inbox");
-    await press("s");
-    await press("s");
-    expect(frame).toContain("list-only");
-    // Cross both the 1s list poll and 5s Insights poll: unchanged data must
+    // Cross both the 1s session poll and 5s Insights poll: unchanged data must
     // schedule no Ink frame even though both readers continue to run.
     frame = "";
     await new Promise(resolve => setTimeout(resolve, 5200));

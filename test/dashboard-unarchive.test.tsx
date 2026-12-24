@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import React from "react";
 import { PassThrough } from "node:stream";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { footerLines, sessionRow } from "./dashboard-row";
 import { createAgent, createSession, deleteSession, getSession, markAgentInterrupted, setAgentStatus, setSessionStatus } from "../src/db";
 import * as repositories from "../src/db/repositories";

@@ -338,93 +338,45 @@ export function tmuxSendKeys(sessionId: string, keys: string[], options: { liter
   }
 }
 
-export interface PaneNavBinding { key: string; repeat: boolean; line: string; command: string }
-export interface PaneNavKeys { prefix: string; left: string; right: string; up: string; down: string; lines: { left?: PaneNavBinding; right?: PaneNavBinding; up?: PaneNavBinding; down?: PaneNavBinding } }
-
-export function parsePaneNavBindings(output: string): PaneNavKeys["lines"] {
-  const result: PaneNavKeys["lines"] = {};
-  for (const line of output.split("\n")) {
-    if (line.includes("@tack-dashboard")) continue;
-    const match = /^bind-key\s+(-r\s+)?-T\s+prefix\s+(\S+)\s+(select-pane\s+.*)$/.exec(line.trim());
-    if (!match) continue;
-    const args = match[3]!.trim().split(/\s+/);
-    if (args.includes(";") || args.some(a => a.includes(";"))) continue;
-    const direction = args.includes("-L") ? "left" : args.includes("-R") ? "right" : args.includes("-U") ? "up" : args.includes("-D") ? "down" : null;
-    if (direction && !result[direction]) result[direction] = { key: match[2]!, repeat: Boolean(match[1]), line: line.trim(), command: match[3]! };
+export function tmuxCommand(args: string[], spawn: typeof spawnSync = spawnSync, env?: NodeJS.ProcessEnv): { ok: boolean; stdout: string } {
+  try {
+    const out = spawn("tmux", tmuxArgs(...args), { encoding: "utf8", timeout: 3000, ...(env ? { env } : {}) });
+    return { ok: out.status === 0, stdout: typeof out.stdout === "string" ? out.stdout : "" };
+  } catch {
+    return { ok: false, stdout: "" };
   }
-  return result;
 }
 
-export function tmuxPaneNavKeys(spawn: typeof spawnSync = spawnSync): PaneNavKeys {
-  const fallback: PaneNavKeys = { prefix: "C-b", left: "h", right: "l", up: "k", down: "j", lines: {} };
+export const TMUX_TACK_SOCKET = TMUX_SOCKET;
+
+export function tmuxSupportsDashboard(spawn: typeof spawnSync = spawnSync): boolean {
   try {
-    const base = insideTmux() ? [] : tmuxArgs();
-    const prefix = spawn("tmux", [...base, "show-options", "-gv", "prefix"], { encoding: "utf8", timeout: 3000 });
-    const bindings = spawn("tmux", [...base, "list-keys", "-T", "prefix"], { encoding: "utf8", timeout: 3000 });
-    if (prefix.status !== 0 || bindings.status !== 0) return fallback;
-    let lines = parsePaneNavBindings(bindings.stdout);
-    if (insideTmux() && (!lines.left || !lines.right || !lines.up || !lines.down)) {
-      const saved = spawn("tmux", ["show-options", "-gv", "@tack-dashboard-saved"], { encoding: "utf8", timeout: 3000 });
-      if (saved.status === 0 && saved.stdout.trim()) lines = { ...parsePaneNavBindings(JSON.parse(saved.stdout.trim()).join("\n")), ...lines };
-    }
-    return { prefix: prefix.stdout.trim() || fallback.prefix, left: lines.left?.key ?? fallback.left, right: lines.right?.key ?? fallback.right, up: lines.up?.key ?? fallback.up, down: lines.down?.key ?? fallback.down, lines };
-  } catch { return fallback; }
+    const out = spawn("tmux", ["-V"], { encoding: "utf8", timeout: 3000 });
+    if (out.status !== 0) return false;
+    const version = /(\d+)\.\d+/.exec(String(out.stdout));
+    return !version || Number(version[1]) >= 3;
+  } catch {
+    return false;
+  }
 }
 
-
-function tmuxQuote(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
-function tmuxSource(lines: string[], spawn: typeof spawnSync): boolean {
-  const dir = mkdtempSync(join(tmpdir(), "tack-tmux-"));
+export function restoreLegacyPaneNav(spawn: typeof spawnSync = spawnSync): void {
+  if (!insideTmux()) return;
+  const run = (args: string[]) => spawn("tmux", args, { encoding: "utf8", timeout: 3000 });
   try {
-    const file = join(dir, "bindings.conf");
-    writeFileSync(file, lines.join("\n") + "\n");
-    return spawn("tmux", ["source-file", file], { encoding: "utf8", timeout: 3000 }).status === 0;
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-}
-
-export function installDashboardPaneNav(nav: PaneNavKeys, spawn: typeof spawnSync = spawnSync): boolean {
-  if (!insideTmux() || !process.env.TMUX_PANE) return false;
-  try {
-    const version = spawn("tmux", ["-V"], { encoding: "utf8", timeout: 3000 });
-    const match = /tmux\s+(\d+)\.(\d+)/.exec(version.stdout || "");
-    if (version.status !== 0 || !match || Number(match[1]) < 3) return false;
-    const current = spawn("tmux", ["list-keys", "-T", "prefix"], { encoding: "utf8", timeout: 3000 });
-    const saved = spawn("tmux", ["show-options", "-gv", "@tack-dashboard-saved"], { encoding: "utf8", timeout: 3000 });
-    if (current.status !== 0) return false;
-    const existing = saved.status === 0 && saved.stdout.trim();
-    const bindings = parsePaneNavBindings(current.stdout);
-    const originals = [bindings.left, bindings.right, bindings.up, bindings.down].filter((v): v is PaneNavBinding => Boolean(v));
-    if (!originals.length) return Boolean(existing);
-    const savedLines: unknown = existing ? JSON.parse(existing) : [];
-    if (!Array.isArray(savedLines) || !savedLines.every(v => typeof v === "string")) return false;
-    const merged = [...new Set([...savedLines, ...originals.map(v => v.line)])];
-    if (spawn("tmux", ["set-option", "-g", "@tack-dashboard-saved", JSON.stringify(merged)], { encoding: "utf8", timeout: 3000 }).status !== 0) return false;
-    const wrapped = originals.map(v => `bind-key ${v.repeat ? "-r " : ""}-T prefix ${tmuxQuote(v.key)} if-shell -F '#{${v === bindings.up || v === bindings.down ? "@tack-dashboard-vertical" : "@tack-dashboard"}}' ${tmuxQuote(`send-keys ${tmuxQuote(nav.prefix)} ${tmuxQuote(v.key)}`)} ${tmuxQuote(v.command)}`);
-    if (!tmuxSource(wrapped, spawn)) { uninstallDashboardPaneNav(spawn); return false; }
-    return true;
-  } catch { return false; }
-}
-
-export function setDashboardPaneMarker(markers: { horizontal: boolean; vertical: boolean }, spawn: typeof spawnSync = spawnSync): void {
-  if (!insideTmux() || !process.env.TMUX_PANE) return;
-  try {
-    for (const [name, enabled] of [["@tack-dashboard", markers.horizontal], ["@tack-dashboard-vertical", markers.vertical]] as const)
-      spawn("tmux", ["set-option", "-p", "-t", process.env.TMUX_PANE, ...(enabled ? [name, "1"] : ["-u", name])], { encoding: "utf8", timeout: 3000 });
-  } catch {}
-}
-
-export function uninstallDashboardPaneNav(spawn: typeof spawnSync = spawnSync): void {
-  if (!insideTmux() || !process.env.TMUX_PANE) return;
-  try {
-    const unset = spawn("tmux", ["set-option", "-p", "-u", "-t", process.env.TMUX_PANE, "@tack-dashboard"], { encoding: "utf8", timeout: 3000 });
-    const unsetVertical = spawn("tmux", ["set-option", "-p", "-u", "-t", process.env.TMUX_PANE, "@tack-dashboard-vertical"], { encoding: "utf8", timeout: 3000 });
-    if (unset.status !== 0 || unsetVertical.status !== 0) return;
-    const panes = spawn("tmux", ["list-panes", "-a", "-F", "#{@tack-dashboard}#{@tack-dashboard-vertical}"], { encoding: "utf8", timeout: 3000 });
-    if (panes.status !== 0 || panes.stdout.split("\n").some(v => v.trim())) return;
-    const saved = spawn("tmux", ["show-options", "-gv", "@tack-dashboard-saved"], { encoding: "utf8", timeout: 3000 });
+    const saved = run(["show-options", "-gv", "@tack-dashboard-saved"]);
     if (saved.status !== 0 || !saved.stdout.trim()) return;
+    if (process.env.TMUX_PANE)
+      for (const option of ["@tack-dashboard", "@tack-dashboard-vertical"]) run(["set-option", "-p", "-u", "-t", process.env.TMUX_PANE, option]);
+    const panes = run(["list-panes", "-a", "-F", "#{@tack-dashboard}#{@tack-dashboard-vertical}"]);
+    if (panes.status !== 0 || panes.stdout.split("\n").some((line) => line.trim())) return;
     const lines: unknown = JSON.parse(saved.stdout.trim());
-    if (!Array.isArray(lines) || !lines.every(v => typeof v === "string")) return;
-    if (tmuxSource(lines, spawn)) spawn("tmux", ["set-option", "-g", "-u", "@tack-dashboard-saved"], { encoding: "utf8", timeout: 3000 });
+    if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string")) return;
+    const dir = mkdtempSync(join(tmpdir(), "tack-tmux-"));
+    try {
+      const file = join(dir, "bindings.conf");
+      writeFileSync(file, lines.join("\n") + "\n");
+      if (run(["source-file", file]).status === 0) run(["set-option", "-g", "-u", "@tack-dashboard-saved"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   } catch {}
 }

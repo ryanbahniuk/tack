@@ -3,7 +3,7 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import {

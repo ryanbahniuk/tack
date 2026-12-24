@@ -3,13 +3,14 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import {
   createSession, deleteSession, getSession, getSessionPr, listSessionPrs, setSessionPrFixEnabled,
   setSessionPrFixEnabledForPr, upsertSessionPr,
 } from "../src/db";
+import { holdSession } from "../src/session/lifecycle";
 import * as repositories from "../src/db/repositories";
 import * as opener from "../src/cli/open-url";
 import * as clipboard from "../src/cli/clipboard";
@@ -18,7 +19,7 @@ import * as review from "../src/session/review";
 
 const URL_BASE = "https://github.com/acme/app/pull";
 
-async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[]; empty?: boolean }) {
+async function mount(opts: { view?: "hold"; hold?: boolean; prs: number; copyOk?: boolean; personas?: string[]; sessionFixOff?: boolean; prFixOff?: number[]; empty?: boolean }) {
   const config = {
     projects: [], personas: (opts.personas ?? []).map(name => ({ name, description: name })),
     prWatch: { intervalSeconds: 3600, enabled: true },
@@ -30,6 +31,7 @@ async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[];
   // Flags are set before the first render; the dashboard only re-snapshots every second.
   if (opts.sessionFixOff) setSessionPrFixEnabled(session.id, false);
   for (const n of opts.prFixOff ?? []) setSessionPrFixEnabledForPr(prRows[n - 1]!.id, false);
+  if (opts.hold) holdSession(session.id);
   const prs = await import("../src/projects/prs");
   const jira = await import("../src/projects/jira");
   const spies = {
@@ -48,7 +50,7 @@ async function mount(opts: { prs: number; copyOk?: boolean; personas?: string[];
   let frame = "";
   output.on("data", chunk => { frame += stripVTControlCharacters(chunk.toString()); });
   const launches: unknown[] = [];
-  const app = render(<Dashboard config={config} onLaunch={launch => launches.push(launch)} />, {
+  const app = render(<Dashboard view={opts.view} config={config} onLaunch={launch => launches.push(launch)} />, {
     stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
@@ -107,12 +109,10 @@ test("session PR auto-fix toggles without changing active status", async () => {
   } finally { ui.cleanup(); }
 });
 
-test("session PR auto-fix can be enabled while on hold", async () => {
-  const ui = await mount({ prs: 0 });
+test("session PR auto-fix can be enabled from the hold view while on hold", async () => {
+  const ui = await mount({ prs: 0, view: "hold", hold: true });
   try {
-    await ui.press("h");
     expect(getSession(ui.id)?.pr_fix_enabled).toBe(0);
-    await ui.press("\t"); await ui.press("\t");
     await ui.press("S"); await ui.press("f");
     expect(getSession(ui.id)?.pr_fix_enabled).toBe(1);
     expect(getSession(ui.id)?.status).toBe("on_hold");

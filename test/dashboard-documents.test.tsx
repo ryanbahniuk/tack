@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import { createSession, deleteSession, getSession, listSessionDocuments } from "../src/db";

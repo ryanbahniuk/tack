@@ -3,15 +3,8 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import {
-  DEFAULT_TICKET_FILTER,
-  Dashboard,
-  describeJiraPoll,
-  describeTicketFilters,
-  filterTicketEntries,
-  nextTicketStatusFilter,
-  ticketEntries,
-} from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
+import { DEFAULT_TICKET_FILTER, describeJiraPoll, describeTicketFilters, filterTicketEntries, nextTicketStatusFilter, ticketEntries } from "../src/cli/dashboard";
 import { footerLines, sessionRow } from "./dashboard-row";
 import type { TackConfig } from "../src/config/schema";
 import type { JiraRefreshResult } from "../src/projects/jira";
@@ -178,11 +171,8 @@ test("dashboard P polls Jira now and never overlaps an in-flight poll", async ()
   let calls = 0;
   const spies = [
     spyOn(prs, "refreshSessionPrs").mockResolvedValue({ ghMissing: true } as never),
-    // The mount-time background poll settles at once; the on-demand one hangs
-    // until released, so a second P lands while it is still in flight.
     spyOn(jira, "refreshSessionJiraTickets").mockImplementation(() => {
       calls++;
-      if (calls === 1) return Promise.resolve({ tickets: [], skipped: [], unavailable: false });
       return new Promise(resolve => { finish = resolve; });
     }),
   ];
@@ -190,12 +180,12 @@ test("dashboard P polls Jira now and never overlaps an in-flight poll", async ()
   const { press, cleanup } = await mount([s.id], config);
   try {
     (await press("t"), await press("t"));
-    expect(calls).toBe(1);
+    expect(calls).toBe(0);
     expect(await press("P")).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] polling Jira/);
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
     expect(spies[1]).toHaveBeenLastCalledWith(config, [s.id]);
     expect(await press("P")).toContain("Jira poll already in progress");
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
     finish({
       tickets: [{ key: "MISSION-7" }, { key: "MISSION-8" }] as never,
       skipped: [{ key: "MISSION-8", reason: "not found" }],
@@ -416,8 +406,6 @@ test("tickets view P polls the filtered entries' sessions, archived ones include
   const config = { projects: [], prWatch: { intervalSeconds: 3600, enabled: false }, jira: { siteUrl: "https://example.atlassian.net" } } as unknown as TackConfig;
   const { press, cleanup } = await mount([a.id, b.id], config);
   try {
-    // The background poll keeps its on-screen scope.
-    expect(poll).toHaveBeenLastCalledWith(config, [a.id]);
     (await press("t"), await press("t"));
     await press("P");
     expect(new Set(poll.mock.lastCall![1] as string[])).toEqual(new Set([a.id, b.id]));
