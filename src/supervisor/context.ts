@@ -24,9 +24,8 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
           "(or accepts your offer of one), write its source with Write/Edit under",
           `\`${opts.artifactsDir}\` instead of the scratchpad directory,`,
           "and publish it with your page/Artifact tool. A page you publish about this session’s",
-          "plan or work is its README; Tack links it automatically when no README is linked.",
-          "If Tack reports another README is linked, call `link_readme` only when this page",
-          "should replace it; ask the human if unclear. If a write is refused, rewrite",
+          "plan or work becomes one of its projections; Tack records it automatically.",
+          "If a write is refused, rewrite",
           "the page there and publish again. That directory is for publishable pages only — never",
           "plans, notes, contracts or code. Keep the shared",
           "contract in `set_shared_context`, and plans, status and summaries in the chat.",
@@ -42,7 +41,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
           "conversation. That is simply how you work — it is not a limitation to explain.",
         ]),
     ...(opts?.pagesUnavailable
-      ? [`This session has no page/Artifact tool, so you can't publish pages yourself; offer the human \`tack session readme ${sessionId}\` to generate and publish the session README.`]
+      ? [`This session has no page/Artifact tool, so you can't publish pages yourself; offer the human \`tack projection create ${sessionId}\` to generate and publish a session summary page.`]
       : []),
     "Never tell the human you \"can't write a file\", \"don't have permission\", or are",
     "\"posting to the chat instead\"; just use your tools and state your plan directly.",
@@ -138,9 +137,9 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "- `link_pr` / `unlink_pr` — adopt an existing GitHub PR (by URL) in one of your projects",
     "  into this session, or drop one linked by mistake. Read-only on GitHub; feedback that",
     "  predates the link counts as handled. Existing comments are included automatically; name a sourceId or URL in `prompt` to focus on or revisit one, or use `skipExisting: true` for an unrelated change.",
-    "- `link_readme` / `unlink_readme` — set (or clear) this session's README link to an",
-    "  existing page URL when the human asks, or to make a page you published for this",
-    "  session its README; publishing usually links it already. Local",
+    "- `list_projections` / `link_projection` / `unlink_projection` — the session's",
+    "  projections (its content published to third-party pages). Link an existing page URL",
+    "  when the human asks; pages you publish are recorded automatically. Local",
     "  bookkeeping; no model call.",
     "- `link_document` / `unlink_document` / `list_documents` — documents linked to this",
     "  session as context: Confluence pages, Google Docs/Sheets/Slides, other URLs",

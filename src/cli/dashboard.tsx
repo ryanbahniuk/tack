@@ -7,8 +7,10 @@ import { tmuxCapturePane, tmuxPaneNavKeys, installDashboardPaneNav, setDashboard
 import { dashboardFooterHint, boardFooterHint, PR_ACTIONS, paneNavInput, prefixToInk } from "./dashboard-focus";
 import { describeJiraCheckOutcome, jiraWatchFinished, jiraWatchPass, spawnJiraWatcher } from "../jirawatch/watch";
 import { isSessionOpen } from "../db";
-import { spawnSessionReadmer } from "../session/readme";
-import { PUBLISHER_KINDS, selectReadmePublisher, type PublisherKind } from "../publish";
+import { spawnProjectionRun, type ProjectionRun } from "../projection/runner";
+import { hasHandEdits, hasLocalContent } from "../projection/content";
+import { unlinkProjection } from "../projection";
+import { connectionFor, connectionsOf, defaultConnection, publisherFor } from "../publish";
 import { hasUnresolvedDependencies, listPrDependencies } from "../db";
 import { worktreeEditSummary } from "../session/edit";
 import { startBaseCacheRefresher } from "../worktree/base-cache";
@@ -35,16 +37,16 @@ import {
   listPendingAmendmentsBySession,
   listSessionJiraTickets,
   listSessionJiraTicketsBySession,
-  listSessionDocumentsBySession,
+  listSessionDocumentsBySession, listProjectionsBySession,
   listSessionPrs,
-  getAgent,
+  getAgent, getProjection,
   listSessionPrsBySession,
   listSessions,
   type AgentRow,
   type AmendmentRow,
   type JiraTicketWithSessionRow,
   type SessionJiraTicketRow,
-  type SessionDocumentRow,
+  type SessionDocumentRow, type ProjectionRow,
   type PrCiStatus,
   type PrReviewStatus,
   type SessionPrRow,
@@ -52,7 +54,7 @@ import {
 } from "../db";
 import { agentDisplayStatus, sessionActive, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking, workingAgentCount } from "./liveness";
 import { refreshAllStaleSessions, staleSessionIds } from "../session/refresh";
-import { tmuxListSessions, tmuxSessionName } from "../session/tmux";
+import { tmuxAvailable, tmuxClientEnv, tmuxListSessions, tmuxRunCommandArgs, tmuxSessionName } from "../session/tmux";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../session/restart";
 import { stopScreenshot } from "../session/screenshot";
 import { archiveSession, closableSessionPrs, closeSessionPrs, deleteSession, holdSession, stopSession, unarchiveSession, unholdSession } from "../session/lifecycle";
@@ -92,6 +94,7 @@ interface View {
   /** Jira tickets the supervisor linked to this session. */
   tickets: SessionJiraTicketRow[];
   documents: SessionDocumentRow[];
+  projections: ProjectionRow[];
   cost: number;
   /** Supervisor cost > 0 or any agent has a cost_source; until then `cost` is just column defaults. */
   costReported: boolean;
@@ -147,6 +150,7 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
   const prsBy = listSessionPrsBySession(ids);
   const ticketsBy = listSessionJiraTicketsBySession(ids);
   const documentsBy = listSessionDocumentsBySession(ids);
+  const projectionsBy = listProjectionsBySession(ids);
   const amendmentsBy = listPendingAmendmentsBySession(ids);
   const agentCost = agentCostBySession(ids);
   const connectorCosts = connectorCostBySession(ids);
@@ -172,6 +176,7 @@ function snapshot(showArchived: boolean, config: TackConfig | null): View[] {
         prs,
         tickets: ticketsBy.get(session.id) ?? [],
         documents: documentsBy.get(session.id) ?? [],
+        projections: projectionsBy.get(session.id) ?? [],
         // Same sum as `sessionTotalCost`: the supervisor's own cost plus its agents'.
         cost: (session.cost ?? 0) + (agentCost.get(session.id) ?? 0) + (connectorCosts.get(session.id) ?? 0),
         costReported: (session.cost ?? 0) > 0 || agents.some((a) => a.cost_source != null) || (connectorRuns.get(session.id) ?? []).some(r => r.cost_source != null),
@@ -238,7 +243,7 @@ function signature(views: View[]): string {
   return views
     .map(
       (v) =>
-        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.session.readme_url ?? ""}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.supervisorWorking ? 1 : 0}:${v.agentsWorking}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
+        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.projections.map(p => `${p.id}/${p.connection}/${p.title ?? ""}/${p.url ?? ""}/${p.hand_edited}/${p.error ?? ""}`).join(",")}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.supervisorWorking ? 1 : 0}:${v.agentsWorking}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
           .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}/${a.runtime ?? ""}/${a.model ?? ""}/${a.routed_model ?? ""}`)
           .join(",") +
@@ -273,7 +278,7 @@ const usd = (n: number) => `$${n.toFixed(4)}`;
 
 const SESSION_ACTIONS = [
   { key: "c", label: "New session" }, { key: "m", label: "View amendments" },
-  { key: "D", label: "README actions…" }, { key: "L", label: "Documents…" }, { key: "r", label: "Restart" },
+  { key: "D", label: "Projections…" }, { key: "L", label: "Documents…" }, { key: "r", label: "Restart" },
   { key: "b", label: "Servers…" },
   { key: "w", label: "Open app in browser" },
   { key: "h", label: "Hold" }, { key: "f", label: "PR auto-fix" }, { key: "x", label: "Stop" },
@@ -286,19 +291,7 @@ const TICKET_ACTIONS = [
 ] as const;
 type TicketAction = (typeof TICKET_ACTIONS)[number]["key"];
 
-const README_ACTIONS = [
-  { key: "r", label: "Refresh (regenerate)", needsUrl: false },
-  { key: "o", label: "Open in browser", needsUrl: true },
-  { key: "c", label: "Copy link to clipboard", needsUrl: true },
-  { key: "p", label: "Publish to…", needsUrl: false },
-] as const;
-type ReadmeAction = (typeof README_ACTIONS)[number]["key"];
-
-/** The `D` → `p` destination picker: hotkey and label per publisher kind. */
-const README_DESTINATIONS: { kind: PublisherKind; key: string; label: string }[] = PUBLISHER_KINDS.map(kind => ({
-  kind,
-  ...({ "claude-artifact": { key: "a", label: "Claude Artifact" }, confluence: { key: "c", label: "Confluence (private page)" }, "google-doc": { key: "g", label: "Google Doc (unshared)" }, local: { key: "l", label: "Local file" } } as const)[kind],
-}));
+const PROJECTION_KEYS = ["n", "r", "e", "p", "o", "c", "x"] as const;
 
 type PrAction = (typeof PR_ACTIONS)[number]["key"];
 
@@ -321,6 +314,7 @@ type Launch =
   /** Create a workspace, then take the `shell` or `edit` path. Created after Ink
    * tears down: the worktree fetch can take seconds and must not freeze the UI. */
   | { kind: "manual"; sessionId: string; project: string; prId?: string; open: "shell" | "edit" }
+  | { kind: "projectionEdit"; projectionId: string }
   | { kind: "ops" }
   | { kind: "create" }
   | { kind: "config" }
@@ -334,7 +328,8 @@ export function screenshotAttachable(a: Pick<AgentRow, "kind" | "status">): bool
   return a.kind === "screenshot" && (a.status === "pending" || a.status === "running");
 }
 
-export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "create" | "resume" | "screenshot" }>) {
+export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "create" | "resume" | "screenshot" | "projectionEdit" }>) {
+  if (launch.kind === "projectionEdit") return selfCommand(["projection", "edit", launch.projectionId]);
   if (launch.kind === "ops") return selfCommand(["ops"]);
   if (launch.kind === "screenshot") return selfCommand(["session", "screenshot", launch.sessionId, "--attach", launch.agentId]);
   if (launch.kind === "create") return selfCommand(["session", "create"]);
@@ -342,7 +337,7 @@ export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "
 }
 
 export function dashboardChildEnv(kind: Exclude<Launch["kind"], "manual" | "shell">): NodeJS.ProcessEnv {
-  return kind === "config" || kind === "edit" || kind === "output" ? withoutQuietRuntimeDrift() : process.env;
+  return kind === "config" || kind === "edit" || kind === "output" || kind === "projectionEdit" ? withoutQuietRuntimeDrift() : process.env;
 }
 
 /** A pending yes/no confirmation for stopping, deleting, or restoring work. */
@@ -355,7 +350,8 @@ type Confirm =
   | { action: "discard"; sessionId: string; agentId: string; label: string; risk: string[] }
   | { action: "unarchive"; id: string; count: number }
   | { action: "restart"; id: string; count: number; planPending: boolean; stale: boolean; midTurn: boolean }
-  | { action: "readme"; id: string; label: string; local: boolean; publisher?: PublisherKind }
+  | { action: "projection"; run: ProjectionRun; prompt: string }
+  | { action: "unlinkProjection"; sessionId: string; projectionId: string }
   | { action: "unboot"; id: string; projects: string[] }
   | { action: "document"; sessionId: string; docId: string; label: string }
   | { action: "steal"; id: string; projects: string[]; agents: Record<string, string>; holders: string[]; operation: "boot" | "restart" };
@@ -474,7 +470,7 @@ function sessionRowLines(v: View, selected: boolean, frame: number, config: Tack
         </Text>
       </Text>
       {titleLines.map((line, i) => <Text key={`title-${i}`} dimColor>{TITLE_INDENT}{line}</Text>)}
-      {selected && v.session.readme_url ? <Text>    README: {v.session.readme_url}</Text> : null}
+      {selected && v.projections.map(p => <Text key={p.id}>    {p.connection}: {p.url ?? "(not published)"}{p.hand_edited ? " ✎" : ""}</Text>)}
       {selected &&
         v.shownAgents.map((a) => {
           const display = agentDisplayStatus(a);
@@ -681,7 +677,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
   const [serverPick, setServerPick] = useState<{ sessionId: string; cursor: number; health: Record<string, boolean | null>; logCursor?: number } | null>(null);
   const healthBusy = useRef(false);
   const [docPick, setDocPick] = useState<{ sessionId: string; cursor: number; adding: string | null } | null>(null);
-  const [readmePick, setReadmePick] = useState<{ sessionId: string; url: string | null; cursor: number; step?: "action" | "destination" } | null>(null);
+  const [projPick, setProjPick] = useState<{ sessionId: string; cursor: number; step: "list" | "connection" } | null>(null);
   /** The `T` shell picker (also `v` → `n`); null when closed. */
   const [shellPick, setShellPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
   const [frontendPick, setFrontendPick] = useState<{ sessionId: string; apps: { project: string; url: string }[]; cursor: number } | null>(null);
@@ -976,7 +972,7 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     if (action === "c") { onLaunch({ kind: "create" }); exit(); return; }
     if (!view) return;
     switch (action) {
-    case "D": setReadmePick({ sessionId: view.session.id, url: view.session.readme_url, cursor: 0 }); break;
+    case "D": setProjPick({ sessionId: view.session.id, cursor: 0, step: "list" }); break;
     case "L": setDocPick({ sessionId: view.session.id, cursor: 0, adding: null }); break;
     case "b":
       setServerPick({ sessionId: view.session.id, cursor: 0, health: {} });
@@ -1170,10 +1166,18 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
           } catch (err) { setRowStatus(sessionId, "error", (err as Error).message); }
           refresh();
           return;
-        } else if (confirm.action === "readme") {
-          if (confirm.publisher) spawnSessionReadmer(confirm.id, confirm.publisher);
-          else spawnSessionReadmer(confirm.id);
-          setRowStatus(confirm.id, "ok", "generating README in the background · S → D for the link");
+        } else if (confirm.action === "projection") {
+          spawnProjectionRun(confirm.run);
+          setRowStatus(confirm.run.sessionId, "ok", `${confirm.run.action === "publish" ? "publishing" : "generating projection"} in the background · S → D to see it`);
+        } else if (confirm.action === "unlinkProjection") {
+          const { sessionId, projectionId } = confirm;
+          setConfirm(null);
+          try {
+            unlinkProjection(projectionId);
+            setRowStatus(sessionId, "ok", `unlinked projection ${projectionId}`);
+          } catch (err) { setRowStatus(sessionId, "error", (err as Error).message); }
+          refresh();
+          return;
         } else if (confirm.action === "unboot" || confirm.action === "steal") {
           const pending = confirm; setConfirm(null);
           if (pending.action === "unboot") runBootWorker(pending.id, "unboot", {}, pending.projects);
@@ -1430,39 +1434,58 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
       return;
     }
 
-    // README menu: swallows every key while open and closes after any action
-    // (including a refused open/copy), so it never lingers behind a notice.
-    if (readmePick?.step === "destination") {
-      if (input === "q" || key.escape) { setReadmePick(null); setGlobal("info", "cancelled"); return; }
-      if (key.downArrow || input === "j") return setReadmePick({ ...readmePick, cursor: Math.min(readmePick.cursor + 1, README_DESTINATIONS.length - 1) });
-      if (key.upArrow || input === "k") return setReadmePick({ ...readmePick, cursor: Math.max(readmePick.cursor - 1, 0) });
-      const dest = key.return ? README_DESTINATIONS[readmePick.cursor] : README_DESTINATIONS.find(d => d.key === input);
-      if (!dest) return;
-      setReadmePick(null);
-      if (!config) return setGlobal("error", "config is unavailable");
-      const publisher = selectReadmePublisher(config, readmePick.url, dest.kind);
-      return setConfirm({ action: "readme", id: readmePick.sessionId, label: publisher.label, local: publisher.kind === "local", publisher: publisher.kind });
-    }
-    if (readmePick) {
-      if (input === "q" || key.escape) { setReadmePick(null); setGlobal("info", "cancelled"); return; }
-      if (key.downArrow || input === "j") return setReadmePick({ ...readmePick, cursor: Math.min(readmePick.cursor + 1, README_ACTIONS.length - 1) });
-      if (key.upArrow || input === "k") return setReadmePick({ ...readmePick, cursor: Math.max(readmePick.cursor - 1, 0) });
-      const action: ReadmeAction | undefined = key.return ? README_ACTIONS[readmePick.cursor]!.key
-        : README_ACTIONS.find(a => a.key === input)?.key;
-      if (!action) return;
-      const { sessionId: id, url } = readmePick;
-      if (action === "p") return setReadmePick({ ...readmePick, step: "destination", cursor: 0 });
-      setReadmePick(null);
-      if (action === "r") {
-        // Regenerating spends tokens and may publish, so keep the y/N confirm.
-        if (!config) return setGlobal("error", "config is unavailable");
-        const publisher = selectReadmePublisher(config, url);
-        return setConfirm({ action: "readme", id, label: publisher.label, local: publisher.kind === "local" });
+    // Projections menu: swallows every key while open and closes after any action
+    // (including a refused one), so it never lingers behind a notice.
+    if (projPick) {
+      if (input === "q" || key.escape) { setProjPick(null); setGlobal("info", "cancelled"); return; }
+      const id = projPick.sessionId;
+      const projections = rows.find(r => r.session.id === id)?.projections ?? [];
+      const connections = config ? connectionsOf(config) : [];
+      const count = projPick.step === "connection" ? connections.length : projections.length;
+      if (key.downArrow || input === "j") return setProjPick({ ...projPick, cursor: Math.max(0, Math.min(projPick.cursor + 1, count - 1)) });
+      if (key.upArrow || input === "k") return setProjPick({ ...projPick, cursor: Math.max(projPick.cursor - 1, 0) });
+      if (projPick.step === "connection") {
+        const connection = key.return ? connections[projPick.cursor] : connections[Number(input) - 1];
+        if (!connection || !config) return;
+        setProjPick(null);
+        const publisher = publisherFor(config, connection);
+        const target = connection.kind === "local" ? "save it locally" : `publish it to ${publisher.label} (private)`;
+        return setConfirm({ action: "projection", run: { action: "create", sessionId: id, connection: connection.name }, prompt: `Generate a projection of ${id} and ${target}? (y/N)` });
       }
-      if (!url) return setRowStatus(id, "info", "no README yet · S → D → r to generate");
-      if (action === "o") { openUrl(url); return setRowStatus(id, "ok", "opened README in browser"); }
-      void copyToClipboard(url).then(ok => ok ? setRowStatus(id, "ok", "copied README link") : setRowStatus(id, "error", `no clipboard tool found · ${url}`));
-      return;
+      const action = PROJECTION_KEYS.find(k => k === input);
+      if (!action) return;
+      if (action === "n") {
+        if (!config) return setGlobal("error", "config is unavailable");
+        return setProjPick({ sessionId: id, cursor: Math.max(0, connections.findIndex(c => c.name === defaultConnection(config).name)), step: "connection" });
+      }
+      const projection = projections[Math.min(projPick.cursor, projections.length - 1)];
+      setProjPick(null);
+      if (!projection) return setRowStatus(id, "info", "no projections yet · S → D → n to create one");
+      if (action === "o" || action === "c") {
+        const url = projection.url;
+        if (!url) return setRowStatus(id, "info", `${projection.id} is not published yet · S → D → p to publish`);
+        if (action === "o") { openUrl(url); return setRowStatus(id, "ok", "opened projection in browser"); }
+        void copyToClipboard(url).then(ok => ok ? setRowStatus(id, "ok", "copied projection link") : setRowStatus(id, "error", `no clipboard tool found · ${url}`));
+        return;
+      }
+      if (action === "x") return setConfirm({ action: "unlinkProjection", sessionId: id, projectionId: projection.id });
+      if (action !== "r" && !hasLocalContent(projection)) return setRowStatus(id, "info", `${projection.id} has no local content · S → D → r to refresh it first`);
+      if (action === "e") { onLaunch({ kind: "projectionEdit", projectionId: projection.id }); exit(); return; }
+      if (!config) return setGlobal("error", "config is unavailable");
+      let label: string, local: boolean;
+      try {
+        const connection = connectionFor(config, projection);
+        label = publisherFor(config, connection).label;
+        local = connection.kind === "local";
+      } catch (err) { return setRowStatus(id, "error", (err as Error).message); }
+      if (action === "p") {
+        const target = local ? "locally" : `to ${label} (private)`;
+        return setConfirm({ action: "projection", run: { action: "publish", sessionId: id, projectionId: projection.id }, prompt: `Republish ${projection.id} ${target}? (y/N)` });
+      }
+      // Regenerating spends tokens and may publish, so keep the y/N confirm.
+      const force = hasHandEdits(projection);
+      const prompt = force ? `Refresh ${projection.id}: overwrite hand edits? (y/N)` : `Regenerate ${projection.id} and ${local ? "save it locally" : `publish it to ${label} (private)`}? (y/N)`;
+      return setConfirm({ action: "projection", run: { action: "refresh", sessionId: id, projectionId: projection.id, ...(force ? { force } : {}) }, prompt });
     }
 
     // A picker whose session vanished (deleted elsewhere) closes without eating the key.
@@ -1707,8 +1730,10 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
 
   const confirmText = confirm ? (confirm.action === "squash"
     ? `Squash ${confirm.label} onto ${confirm.base} and force-push? (y/n)`
-    : confirm.action === "readme"
-    ? `Generate a README for ${confirm.id} ${confirm.local ? "and save it locally" : `and publish it to ${confirm.label} (private)`}? (y/N)`
+    : confirm.action === "projection"
+    ? confirm.prompt
+    : confirm.action === "unlinkProjection"
+    ? `Unlink ${confirm.projectionId}? The published page and local file are kept. (y/N)`
     : confirm.action === "discard"
     ? `Discard ${confirm.label}? ${confirm.risk.length ? `Loses ${confirm.risk.join(", ")}.` : "Nothing uncommitted or unpushed."} Removes its worktree and local branch; remote branches are kept. (y/N)`
     : confirm.action === "stopScreenshot"
@@ -1786,15 +1811,21 @@ export function Dashboard({ config, onLaunch, initialNotice = "" }: { config: Ta
     </Picker>;
   }
 
-  if (readmePick?.step === "destination") return <Picker hint="j/k move · enter select · a/c/g/l · esc/q cancel"><Text bold>README actions · {readmePick.sessionId} · publish to</Text>{README_DESTINATIONS.map((d, i) => {
-    const current = i === readmePick.cursor;
-    return <Text key={d.kind} color={current ? "cyan" : undefined}>{current ? "❯ " : "  "}{d.key}  {d.label}</Text>;
-  })}</Picker>;
+  if (projPick?.step === "connection") {
+    const fallback = config ? defaultConnection(config).name : "";
+    return <Picker hint="j/k move · enter or 1-9 select · esc/q cancel"><Text bold>Projections · {projPick.sessionId} · new · connection</Text>{(config ? connectionsOf(config) : []).map((c, i) => {
+      const current = i === projPick.cursor;
+      return <Text key={c.name} color={current ? "cyan" : undefined}>{current ? "❯ " : "  "}{i + 1}  {c.name} <Text dimColor>{c.kind}{c.name === fallback ? " · default" : ""}</Text></Text>;
+    })}</Picker>;
+  }
 
-  if (readmePick) return <Picker hint="j/k move · enter select · r/o/c/p · esc/q cancel"><Text bold>README actions · {readmePick.sessionId}</Text><Text>{readmePick.url ?? "(not generated yet)"}</Text>{README_ACTIONS.map((a, i) => {
-    const current = i === readmePick.cursor;
-    return <Text key={a.key} color={current ? "cyan" : undefined} dimColor={a.needsUrl && !readmePick.url}>{current ? "❯ " : "  "}{a.key}  {a.label}</Text>;
-  })}</Picker>;
+  if (projPick) {
+    const projections = rows.find(r => r.session.id === projPick.sessionId)?.projections ?? [];
+    return <Picker hint="j/k move · n new · r refresh · e edit · p republish · o open · c copy · x unlink · esc/q cancel"><Text bold>Projections · {projPick.sessionId}</Text>{projections.length ? projections.map((p, i) => {
+      const current = i === Math.min(projPick.cursor, projections.length - 1);
+      return <Text key={p.id} color={current ? "cyan" : undefined}>{current ? "❯ " : "  "}{p.connection}  {p.title ?? p.id}{hasHandEdits(p) ? " ✎" : ""}  <Text dimColor>{p.url ?? "(not published)"}</Text>{p.error ? <Text color="red">  {p.error.split("\n")[0]}</Text> : null}</Text>;
+    }) : <Text dimColor>(none yet · n to create one)</Text>}</Picker>;
+  }
 
   const warnings = [ghMissing ? "gh not found — PR status not updating" : "", jiraUnavailable ? "jira unavailable — ticket status not updating" : ""].filter(Boolean);
   const shownGlobal: RowStatus | null = globalStatus ?? (warnings.length ? { kind: "error", text: warnings.join(" · "), at: 0 } : null);
@@ -2616,6 +2647,19 @@ export async function runDashboard(): Promise<void> {
       const parked = await runWorkspaceShell(agent, listSessionPrs(agent.session_id), launch.path, "dashboard", config?.dashboard.shellInTmux);
       try { pendingNotice = shellExitNotice(agent, listSessionPrs(agent.session_id), undefined, parked); }
       catch (err) { pendingNotice = `could not summarize ${agent.id}: ${(err as Error).message}`; }
+      continue;
+    }
+
+    if (launch.kind === "projectionEdit") {
+      const { command, args } = dashboardLaunchCommand(launch);
+      const env: NodeJS.ProcessEnv = { ...dashboardChildEnv(launch.kind), TACK_RETURN_TO: "dashboard" };
+      const useTmux = config?.dashboard.shellInTmux !== false && tmuxAvailable();
+      const forwarded = Object.fromEntries(["TACK_RETURN_TO", "TACK_HOME", "PATH", "VISUAL", "EDITOR"].flatMap(k => env[k] ? [[k, env[k]!]] : []));
+      await Bun.spawn(useTmux ? ["tmux", ...tmuxRunCommandArgs(`tack-${launch.projectionId}`, forwarded, [command, ...args])] : [command, ...args], {
+        env: useTmux ? tmuxClientEnv(env) : env, stdin: "inherit", stdout: "inherit", stderr: "inherit",
+      }).exited;
+      const error = getProjection(launch.projectionId)?.error;
+      if (error) pendingNotice = `${launch.projectionId}: ${error.split("\n")[0]}`;
       continue;
     }
 

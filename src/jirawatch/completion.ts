@@ -1,4 +1,4 @@
-import { parseDiffStat } from "../session/readme";
+import { parseDiffStat } from "../util/diffstat";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { TackConfig } from "../config/schema";

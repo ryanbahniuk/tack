@@ -136,7 +136,7 @@ export function pickReplacement(stale: Model, pool: Model[]): Model | undefined 
  * any such model is configured, else on another runtime. Provider alone isn't enough
  * now that grok hosts anthropic/openai/google models: a stale claude pin must not
  * drift onto grok's `claude-opus-5-5` while a claude model is available. A runtime
- * that can't serve the role (grok on `supervisor` / `readme`) is never picked.
+ * that can't serve the role (grok on `supervisor` / `projection`) is never picked.
  */
 export function replacementFor(
   stale: Model,

@@ -40,6 +40,6 @@ test("grok on the supervisor role is rejected because its attended hooks are cla
 });
 
 test("grok on the readme role is rejected, including when readme inherits the supervisor pin", async () => {
-  await expect(load(`{ supervisor: "opus", agent: "opus", summary: "opus", readme: "grok" }`)).rejects.toThrow(/roles\.readme = "grok"/);
+  await expect(load(`{ supervisor: "opus", agent: "opus", summary: "opus", readme: "grok" }`)).rejects.toThrow(/roles\.projection = "grok"/);
   await expect(load(`{ supervisor: "grok", agent: "opus", summary: "opus" }`)).rejects.toThrow(/roles\.supervisor = "grok"/);
 });

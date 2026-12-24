@@ -216,8 +216,8 @@ so background agents stay authoritative for their own spend.
 
 Tack's own LLM calls, outside supervisor and agent runs, are **operational cost**:
 session titles (`title`), inbox summaries (`inbox_summary`), `tack projects add`
-summaries (`project_summary`), Jira completion checks (`jira_check`), README
-authoring (`readme`), connector publish runs (`publish`) and the global ops agent
+summaries (`project_summary`), Jira completion checks (`jira_check`), projection
+authoring (`projection`; older `readme` rows report under the same label), connector publish runs (`publish`) and the global ops agent
 (`ops`). PR-fix and review agents stay session work. Operational cost lives only in
 `operational_runs` and is **never** added to `sessions.cost` or `agents.cost`.
 
@@ -347,7 +347,7 @@ session_documents(id, session_id→sessions, kind[confluence|google|url|file], s
                   announced_at, created_at, updated_at, UNIQUE(session_id, source))
 ```
 
-`operational_runs(id, kind[title|inbox_summary|project_summary|jira_check|readme|publish|ops],
+`operational_runs(id, kind[title|inbox_summary|project_summary|jira_check|projection|publish|ops],
 session_id, ref, model, cost, cost_source, tokens_input, tokens_output, cache_read,
 cache_write, ok, created_at, updated_at, UNIQUE(kind, ref) WHERE ref IS NOT NULL)`
 records operational cost (§5); `session_id` is attribution only.
@@ -458,7 +458,7 @@ Adapter specifics, hidden behind the interface:
   is defensive — see the field-extraction helpers.
 - **grok** (`src/runtimes/grok.ts`, Grok Build): **headless only in v1**. It backs
   worker, `pr_fix` and review agents and the read-only `summary` role. `loadConfig`
-  rejects grok on `supervisor` / `readme`, whose attended hooks are claude-only.
+  rejects grok on `supervisor` / `projection`, whose attended hooks are claude-only.
   The command is `grok -p <prompt> --output-format streaming-json --no-auto-update
   --cwd <wt> -m <id> [--effort] -s <uuid>`, or `-r <id> [--fork-session]` to
   resume. Write runs use `--always-approve --sandbox tack-agent`. Read-only runs
@@ -710,12 +710,12 @@ models: [
 ```
 
 Use an OpenRouter model ID available to your account (`openai/x` is a placeholder).
-These models can serve every role, including supervisor and README authoring, as
+These models can serve every role, including supervisor and projection authoring, as
 well as reviews and PR fixes. A Claude supervisor on a gateway needs ori ≥ 0.15.6,
 so that Tack's `--settings` (permissions and hooks) reach Claude; Tack checks this
 at launch for the default `ori` launcher and never invokes a custom wrapper to do
 so. A gateway supervisor has no Artifact tool, so it can't publish pages in-session
-(use `tack session readme`). Connectors, artifact publishing and screenshot
+(use `tack projection create`). Connectors, artifact publishing and screenshot
 sessions still use a Claude model without a gateway. Grok cannot use this gateway.
 
 Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
@@ -1531,9 +1531,35 @@ A downstream PR can declare upstream session PRs with `open_pr`'s `awaitsRelease
 Many packages are published by CI straight to a registry without a tag (for example a gem stamped `6.0.<commit timestamp>`). When no release or tag contains the merge, the watcher probes the merge commit's GitHub CI. It reads check runs plus the combined commit status, which is where CircleCI reports, and a zero-count combined status contributes nothing. Success requires at least one signal, everything complete and passing, and the latest completion at least two minutes old, so late jobs can still post. If the repository has no version-shaped tags for the package, a settled green CI queues an unversioned item (`dep:<id>:ci:<sha7>`) at once. If it does tag, Tack waits 30 minutes after CI for a containing tag before assuming the tags are stale. The fix agent updates to the newest published non-prerelease version with the ecosystem's tooling, and confirms the version changed and postdates the merge. If the registry still serves only the old version, it declines. Failed merge-commit CI fails the link, since nothing was published. The signal is GitHub-only; no registry is queried. Dependency fixes honor the session auto-fix switch and one-fix-at-a-time guard but are exempt from the automatic daily cap. Unresolved dependencies keep the watcher alive and block draft promotion; closed upstream PRs, a 24-hour release timeout, and failed fixes are recorded for inspection.
 
 
-## Session READMEs
+## Projections
 
-A human can request a session README from the CLI or dashboard. Tack builds a bounded digest of the session and asks the configured `readme` role to author a self-contained HTML page in a read-only runtime. A separate `PagePublisher` (`src/publish/`) delivers it to one of four destinations: `local` (a `file://` URL), `claude-artifact` (a private Claude Artifact), `confluence` (a private page in the user's personal space or `readme.confluence.spaceKey`) or `google-doc` (an unshared native Google Doc in My Drive or `readme.googleDoc.folderId`). Each publisher declares the `format` its author step must produce (`html` for artifact/local using `README_PAGE_SPEC`, `markdown` for Confluence/Google Docs using `README_DOC_SPEC`) and `owns(url)`. `readme.publisher` is the default; `tack session readme --to` and the dashboard `S` → `D` → `p` picker override it for one run. A refresh with no override picks the publisher that owns the session's current URL, else the default, and passes `existingUrl` only to a publisher that owns it, so it updates in place; switching destination creates a new page and replaces the session's single README URL without deleting the old one. The Confluence and Google Docs publishers follow the artifact pattern: a headless read-only, shell-less `claude -p` run with `RunOptions.inheritUserMcp` (the claude adapter drops `--strict-mcp-config` so the user's own MCP servers and claude.ai connectors load; Codex ignores it) and an `allowTools` list naming only `Read` plus the specific connector tools. Tack makes no direct REST calls and holds no credentials. The run ends with `PUBLISHED_URL:` / `PRIVATE: yes|no|unverified`; Tack takes the last URL the publisher owns and returns a warning unless privacy was confirmed. Publishing sends the digest-derived page to claude.ai or the internal Atlassian / Google Workspace tenant and only happens when the human triggers it. The digest and HTML live in the artifact store; the database stores their refs and publication URL. Use `tack session readme <id> --link <url>` or `--unlink`, or the supervisor tools `link_readme` / `unlink_readme`, to manage an existing page link without a model or network call. Regeneration republishes into and overwrites the linked URL; `--no-publish` keeps the link. To add another destination (e.g. a Codex equivalent of artifacts), implement `PagePublisher`, add its kind to `PUBLISHER_KINDS` and the config enum, and return it from `publisherFor` in `src/publish/index.ts`; the runtime-neutral authoring stage stays unchanged. With the claude runtime, a PostToolUse hook on Artifact automatically links a page the supervisor publishes from its artifacts directory as the session README when none is linked; an existing link is never overwritten.
+A **projection** takes a session's content and publishes it to a third-party location through a **connection**. A session can have many.
+
+### Connections
+
+`connections: [{ name, kind, ...settings }]`, where `kind` is `claude-artifact`, `confluence` (`site`, `spaceKey`, `parentId`, `mcpServer`), `google-doc` (`folderId`, `mcpServer`, `tools`) or `local`. Names match `[A-Za-z0-9_.-]+` and are unique. Each kind nothing declares gets a built-in connection named after it. `projections.defaultConnection` names the default, else `claude-artifact` when claude is available, else `local`. Legacy `readme.publisher` maps to the default, and `readme.confluence` / `readme.googleDoc` to the built-in connections' settings, with a deprecation warning. A projection resolves its connection by name, then by kind, and otherwise fails.
+
+`publisherFor(config, connection)` (`src/publish/`) returns a `PagePublisher` with a `format` (`html` for artifact/local, `markdown` for Confluence/Google Docs), `owns(url)` and `publish`. The Confluence and Google Docs publishers run headless read-only, shell-less `claude -p` with `RunOptions.inheritUserMcp` (drops `--strict-mcp-config`; Codex ignores it) and an `allowTools` list naming only `Read` plus the connector tools. Tack makes no direct REST calls and holds no credentials. The run ends with `PUBLISHED_URL:` / `PRIVATE: yes|no|unverified`; Tack warns unless privacy was confirmed. To add a destination, implement `PagePublisher`, add its kind to `PUBLISHER_KINDS`, `kindOwnsUrl` and `ConnectionSchema`, and return it from `publisherFor`.
+
+### Data
+
+`session_projections(id `prj_…`, session_id, connection, kind, format, title, source_ref, url, hand_edited, content_hash, error, generated_at, edited_at, published_at, created_at, updated_at)`. Content lives at `artifacts/<session>/projections/<id>/content.{html,md}` beside `digest.md`; `content_hash` is the sha256 of what Tack last wrote or published. Migration 40 copies each session's old `readme_ref` / `readme_url` into one row without moving files; the old columns remain, unused.
+
+### Operations (`src/projection/`)
+
+- **create** builds the digest, authors it with the `projection` role, writes it and publishes a new page. A failed publish keeps the row and records `error`.
+- **refresh** regenerates and republishes, passing `existingUrl` only to a publisher that owns it.
+- **edit** opens the content in the editor; if it changed, sets `hand_edited` and republishes it as-is to the existing URL with no model call.
+- **publish** republishes the current file with no model call.
+- **link** adopts an HTTP(S) page URL with no local content; linking a URL the session already has returns that projection. **unlink** removes only the row.
+
+**Hand edits:** when `hand_edited` is set, or the file no longer matches `content_hash`, refresh refuses unless forced. Publishing an out-of-band edit marks it hand edited so the protection persists; a forced or ordinary successful refresh clears the flag.
+
+Publishing only happens when a human triggers it: the CLI, the dashboard, or the supervisor's own Artifact publish.
+
+### Surfaces
+
+CLI `tack projection list|create|refresh|edit|publish|open|link|unlink|connections`; dashboard `S` → `D`; supervisor tools `list_projections`, `link_projection`, `unlink_projection` (local, neither plan- nor approval-gated). `tack session readme` remains as a deprecated alias acting on the most recent projection. With the claude runtime, a PostToolUse hook on Artifact records a `claude-artifact` projection for each page the supervisor publishes from its artifacts directory, once per URL.
 
 
 ## Supervisor connectors

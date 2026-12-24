@@ -20,8 +20,8 @@ describe("replacementFor (models sync re-pin)", () => {
     expect(replacementFor(staleLuna, "agent", [grokLuna, claudeSonnet])?.key).toBe("grok-gpt-5.6-luna");
   });
 
-  test("never re-pins supervisor or readme onto grok, which can't serve them", () => {
-    for (const role of ["supervisor", "readme"]) {
+  test("never re-pins supervisor or projection onto grok, which can't serve them", () => {
+    for (const role of ["supervisor", "projection"]) {
       expect(replacementFor(staleOpus, role, [grokOpus])).toBeUndefined();
       expect(replacementFor(staleLuna, role, [grokLuna])).toBeUndefined();
     }
