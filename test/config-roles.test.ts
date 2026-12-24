@@ -6,6 +6,7 @@ import { setRoleInConfig } from "../src/config/edit";
 import { formatConfigSource } from "../src/config/format";
 import { loadConfig, modelForRole, roleModelKeys } from "../src/config/load";
 import type { Roles } from "../src/config/schema";
+import { STARTER_CONFIG } from "../src/config/starter";
 
 const models = ["a", "b", "c"].map((key) => ({
   key, provider: "test", name: key, version: "1", runtime: "codex", id: key,
@@ -52,26 +53,58 @@ describe("role config", () => {
     return path;
   };
 
-  test("legacy readme settings map onto the default and built-in connections with a warning", async () => {
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const config = await loadConfig(withExtra('readme: { publisher: "confluence", confluence: { spaceKey: "ENG" }, googleDoc: { folderId: "F" } },', { supervisor: "a", agent: "b", summary: "c", readme: "b" }));
-      expect(config.projections?.defaultConnection).toBe("confluence");
-      expect(config.connections?.find(c => c.name === "confluence")?.spaceKey).toBe("ENG");
-      expect(config.connections?.find(c => c.name === "google-doc")?.folderId).toBe("F");
-      expect(config.roles.projection).toEqual(["b"]);
-      const messages = warn.mock.calls.map(c => String(c[0])).join("\n");
-      for (const key of ["readme.publisher", "readme.confluence", "readme.googleDoc", "roles.readme"]) expect(messages).toContain(`${key} is deprecated`);
-    } finally { warn.mockRestore(); }
+  test("the starter connection examples load with the original Atlassian launcher and Glean URL", async () => {
+    const path = configFile({ supervisor: "a", agent: "b", summary: "c" });
+    const starter = STARTER_CONFIG.replace(/  \/\/ connections: \[\n[\s\S]*?  \/\/ \],/, block => block.split("\n").map(line => line.replace(/^  \/\/ ?/, "  ")).join("\n"));
+    writeFileSync(path, starter);
+    const config = await loadConfig(path);
+    expect(config.connections?.find(c => c.name === "jira")?.mcpServers).toEqual([{
+      name: "Atlassian", command: "uvx",
+      args: ["--refresh", "--from", "git+ssh://git@github.com/1debit/chime-atlassian-mcp@main", "chime-atlassian-mcp"],
+      env: { CONFLUENCE_CLOUD_ID: "a40b7113-0103-4597-b693-76b66e0a4614", CONFLUENCE_SITE_URL: "https://chime.atlassian.net" },
+    }]);
+    expect(config.connections?.find(c => c.name === "glean")?.mcpServers).toEqual([{ name: "glean", url: "https://chime-prod-be.glean.com/mcp/default" }]);
   });
 
-  test("a declared connection replaces the legacy settings and takes the legacy default", async () => {
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
+  test("rejects removed config keys with their replacements", async () => {
+    for (const [extra, key, roles] of [
+      ['supervisorConnectors: [],', 'supervisorConnectors', undefined],
+      ['supervisorMcpServers: [],', 'supervisorMcpServers', undefined],
+      ['readme: {},', 'readme', undefined],
+      ['', 'roles.readme', { supervisor: "a", agent: "b", summary: "c", readme: "a" }],
+      ['', 'roles.connector', { supervisor: "a", agent: "b", summary: "c", connector: "a" }],
+      ['jira: { mcpServer: "x" },', 'jira.mcpServer', undefined],
+      ['connections: [{ name: "x", kind: "confluence", mcpServer: "x" }],', 'connections[].mcpServer', undefined],
+    ] as const) await expect(loadConfig(withExtra(extra, roles))).rejects.toThrow(key);
+  });
+
+  test("resolves connection runtimes and rejects incompatible models", async () => {
+    const local = await loadConfig(withExtra('connections: [{ name: "local-custom", kind: "local", runtime: "codex" }],'));
+    expect(local.connections?.find(c => c.name === "local-custom")?.model).toBe("a");
+    await expect(loadConfig(withExtra('connections: [{ name: "wiki", kind: "confluence", model: "a" }],'))).rejects.toThrow("claude model without a gateway");
+    await expect(loadConfig(withExtra('connections: [{ name: "local-custom", kind: "local", model: "a", runtime: "claude" }],'))).rejects.toThrow("runtime and model disagree");
+  });
+
+  test("falls back to a publish connection when a declared name suppresses the default kind", async () => {
+    const which = spyOn(Bun, "which").mockReturnValue(null);
     try {
-      const config = await loadConfig(withExtra('connections: [{ name: "wiki", kind: "confluence" }], readme: { publisher: "confluence", confluence: { spaceKey: "OLD" } },'));
-      expect(config.projections?.defaultConnection).toBe("wiki");
-      expect(config.connections?.filter(c => c.kind === "confluence")).toEqual([{ name: "wiki", kind: "confluence" }]);
-    } finally { warn.mockRestore(); }
+      const config = await loadConfig(withExtra('connections: [{ name: "local", kind: "confluence" }],'));
+      expect(config.projections?.defaultConnection).toBe("local");
+      expect(config.connections?.filter(c => c.name === "local")).toHaveLength(1);
+      expect(config.connections?.find(c => c.name === "local")?.kind).toBe("confluence");
+    } finally { which.mockRestore(); }
+  });
+
+  test("an MCP name can suppress a built-in without becoming the default", async () => {
+    const config = await loadConfig(withExtra('runtimes: { claude: {} }, connections: [{ name: "claude-artifact", kind: "mcp" }, { name: "confluence", kind: "mcp" }],'));
+    expect(config.connections?.filter(c => c.name === "confluence")).toHaveLength(1);
+    expect(config.projections?.defaultConnection).toBe("google-doc");
+    expect(config.connections?.find(c => c.name === config.projections?.defaultConnection)?.kind).not.toBe("mcp");
+  });
+
+  test("rejects a config whose names suppress every publish destination", async () => {
+    await expect(loadConfig(withExtra('connections: ["claude-artifact", "confluence", "google-doc", "local"].map(name => ({ name, kind: "mcp" })),')))
+      .rejects.toThrow("No publish connection is configured");
   });
 
   test("rejects duplicate connection names and an unknown default", async () => {

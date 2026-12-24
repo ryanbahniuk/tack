@@ -8,10 +8,11 @@ import type { PagePublisher } from "./types";
 
 export function publisherFor(config: TackConfig, connection: Connection, runner?: PublishRunner): PagePublisher {
   switch (connection.kind) {
+    case "mcp": throw new Error(`Connection "${connection.name}" is not a publish destination.`);
     case "local": return localPublisher;
     case "confluence": return confluencePublisher(config, connection, runner);
     case "google-doc": return googleDocPublisher(config, connection, runner);
-    case "claude-artifact": return claudeArtifactPublisher(config, runner);
+    case "claude-artifact": return claudeArtifactPublisher(config, runner, connection);
   }
 }
 

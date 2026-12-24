@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { CONFIG_PATH, expandHome } from "../paths";
-import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, isHttpMcpServer, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection } from "./schema";
+import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection } from "./schema";
 import { connectionOfKind, withBuiltInConnections } from "../publish/connections";
 import { validateBootDependencies } from "../boot/dependencies";
 
@@ -20,14 +20,14 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     throw new Error(`Config at ${path} must \`export default\` a config object.`);
   }
 
+  rejectRemovedKeys(raw);
   const parsed = ConfigSchema.parse(raw);
   if (parsed.browser?.chromePath) warnChromePathOnce();
 
   // Normalize once so all consumers see ordered, distinct candidate keys.
-  const { readme: readmeRole, projection: projectionRole, connector, ...requiredRoles } = parsed.roles;
-  if (readmeRole) warnDeprecatedOnce(projectionRole ? "roles.readme is deprecated and ignored because roles.projection is set" : "roles.readme is deprecated; rename it to roles.projection");
+  const { projection: projectionRole, ...requiredRoles } = parsed.roles;
   const roles = Object.fromEntries(
-    Object.entries({ ...requiredRoles, projection: projectionRole ?? readmeRole ?? parsed.roles.supervisor, ...(connector ? { connector } : {}) }).map(([role, value]) => [role, [...new Set(Array.isArray(value) ? value : [value])]]),
+    Object.entries({ ...requiredRoles, projection: projectionRole ?? parsed.roles.supervisor }).map(([role, value]) => [role, [...new Set(Array.isArray(value) ? value : [value])]]),
   ) as ResolvedRoles;
   const models: Model[] = parsed.models.map((model) => {
     if (!model.gateway) return model;
@@ -50,7 +50,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
       throw new Error(
         `roles.${role} = "${incompatible}" uses the grok runtime, which Tack supports for headless runs only (agent, summary, reviews, PR fixes). ` +
           `The ${role} role needs the attended hooks (plan approval, prompt and permission notifications) that only claude implements — pin it to a claude or codex model.` +
-          (role === "projection" && !projectionRole && !readmeRole ? " (roles.projection defaults to roles.supervisor when unset.)" : ""),
+          (role === "projection" && !projectionRole ? " (roles.projection defaults to roles.supervisor when unset.)" : ""),
       );
     }
   }
@@ -72,22 +72,6 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     throw new Error(`jira.watch.model = "${parsed.jira.watch.model}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
   }
 
-  // `jira.mcpServer` must name a mounted server — a typo would otherwise surface only
-  // as a silent "jira unavailable" on the dashboard, so fail loudly here instead.
-  if (parsed.jira) {
-    const server = parsed.supervisorMcpServers.find((s) => s.name === parsed.jira!.mcpServer);
-    if (!server) {
-      const known = parsed.supervisorMcpServers.map((s) => s.name).join(", ") || "(none)";
-      throw new Error(
-        `jira.mcpServer = "${parsed.jira.mcpServer}" is not a supervisorMcpServers entry. Known: ${known}`,
-      );
-    }
-    if (isHttpMcpServer(server))
-      throw new Error(
-        `jira.mcpServer = "${server.name}" is an HTTP server; Tack's Jira watcher needs a command-based (stdio) server`,
-      );
-  }
-
   for (const project of parsed.projects) {
     if (project.boot?.recipe && !parsed.bootRecipes[project.boot.recipe])
       throw new Error(`projects.${project.name}.boot.recipe = "${project.boot.recipe}" is not a bootRecipes entry. Known: ${Object.keys(parsed.bootRecipes).join(", ") || "(none)"}`);
@@ -97,29 +81,53 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   validateBootDependencies(parsed.projects);
 
   const claudeAvailable = () => Boolean(parsed.runtimes.claude || models.some(m => m.runtime === "claude" && !m.gateway) || Bun.which("claude"));
-  const { connections, projections } = resolveProjectionConfig(parsed, claudeAvailable);
-
-  const connectorNames = new Set<string>();
-  const supervisorConnectors = parsed.supervisorConnectors.map((connector) => {
-    if (connectorNames.has(connector.name)) throw new Error(`Duplicate supervisor connector "${connector.name}".`);
-    connectorNames.add(connector.name);
-    if (!connector.tools.length) throw new Error(`Connector "${connector.name}" has empty tools.`);
-    const names = new Set<string>();
-    const prefix = `mcp__${connector.name}__`;
-    const tools = connector.tools.map((entry) => {
+  const resolved = resolveProjectionConfig(parsed, claudeAvailable);
+  const connectionNames = new Set<string>(), mounted = new Set<string>();
+  const connections: Connection[] = resolved.connections.map((connection) => {
+    if (connectionNames.has(connection.name)) throw new Error(`Duplicate connection name "${connection.name}".`);
+    connectionNames.add(connection.name);
+    const servers = connection.mcpServers ?? (connection.kind === "confluence" ? [{ name: "Atlassian" }] : connection.kind === "google-doc" ? [{ name: "claude_ai_Google_Drive" }] : []);
+    const serverNames = new Set<string>();
+    for (const server of servers) {
+      if (serverNames.has(server.name)) throw new Error(`Connection "${connection.name}" has duplicate server "${server.name}".`);
+      serverNames.add(server.name);
+    }
+    const tools = connection.tools?.map((entry) => {
       const value = typeof entry === "string" ? entry : entry.name;
-      if (!value || value.includes("*") || (value.startsWith("mcp__") && (!value.startsWith(prefix) || value.length === prefix.length)))
-        throw new Error(`Connector "${connector.name}" has invalid tool "${value}".`);
-      const name = value.startsWith("mcp__") ? value : prefix + value;
-      if (names.has(name)) throw new Error(`Connector "${connector.name}" has duplicate tool "${value}".`);
-      names.add(name);
+      if (!value || value.includes("*")) throw new Error(`Connection "${connection.name}" has invalid tool "${value}".`);
+      let name = value;
+      if (!value.startsWith("mcp__")) {
+        if (servers.length !== 1) throw new Error(`Connection "${connection.name}" requires fully qualified tool names when it does not have exactly one server.`);
+        name = `mcp__${servers[0]!.name}__${value}`;
+      }
+      if (![...serverNames].some(server => name.startsWith(`mcp__${server}__`) && name.length > `mcp__${server}__`.length)) throw new Error(`Connection "${connection.name}" has invalid tool "${value}".`);
       return { name, readOnly: typeof entry !== "string" && entry.readOnly === true };
     });
-    return { name: connector.name, ...(connector.description === undefined ? {} : { description: connector.description }), tools };
+    if (tools && !tools.length) throw new Error(`Connection "${connection.name}" has empty tools.`);
+    if (tools && new Set(tools.map(t => t.name)).size !== tools.length) throw new Error(`Connection "${connection.name}" has duplicate tools.`);
+    if (connection.kind === "mcp" && !tools) {
+      if (connection.runtime || connection.model) throw new Error(`Connection "${connection.name}" without tools cannot set runtime or model.`);
+      for (const server of servers) {
+        if (!("command" in server) && !("url" in server)) throw new Error(`Connection "${connection.name}" without tools requires inline servers.`);
+        if (mounted.has(server.name)) throw new Error(`Duplicate mounted MCP server "${server.name}".`);
+        mounted.add(server.name);
+      }
+    }
+    if (connection.kind === "mcp" && tools && !connection.model && !connection.runtime && !models.some(m => m.runtime === "claude" && !m.gateway)) throw new Error(`Connection "${connection.name}" requires a configured claude model without a gateway.`);
+    const model = connection.model ? byKey.get(connection.model) : connection.runtime ? models.find(m => m.runtime === connection.runtime && !m.gateway) : undefined;
+    if ((connection.model || connection.runtime) && !model) throw new Error(`Connection "${connection.name}" has no matching configured model.`);
+    if (connection.runtime && model && model.runtime !== connection.runtime) throw new Error(`Connection "${connection.name}" runtime and model disagree.`);
+    if (model && (connection.kind === "local" ? !runtimeServesRole(model, "projection") : model.runtime !== "claude" || !!model.gateway)) throw new Error(`Connection "${connection.name}" requires ${connection.kind === "local" ? "a projection-capable model" : "a claude model without a gateway"}.`);
+    return { ...connection, ...(connection.mcpServers || servers.length ? { mcpServers: servers.map(s => "command" in s ? { ...s, command: expandHome(s.command) } : s) } : {}), ...(tools ? { tools } : {}), ...(model ? { runtime: model.runtime, model: model.key } : {}) };
   });
+  if (parsed.jira) {
+    const connection = connections.find(c => c.name === parsed.jira!.connection);
+    const servers = connection?.mcpServers ?? [];
+    if (servers.length !== 1 || !("command" in servers[0]!)) throw new Error(`jira.connection = "${parsed.jira.connection}" must name a connection with exactly one inline stdio server.`);
+  }
+  const projections = resolved.projections;
 
   return {
-    supervisorConnectors,
     bootRecipes: parsed.bootRecipes,
     projects: parsed.projects.map((p) => ({
       ...p,
@@ -140,11 +148,6 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     },
     readAllowlist: parsed.readAllowlist.map(expandHome),
     ...(parsed.agentSandbox ? { agentSandbox: expandSandbox(parsed.agentSandbox) } : {}),
-    // Home-expand each server's command so a `~/bin/...` launcher resolves; args
-    // are left verbatim (they're the server's own flags, not Tack-owned paths).
-    supervisorMcpServers: parsed.supervisorMcpServers.map((s) =>
-      isHttpMcpServer(s) ? s : { ...s, command: expandHome(s.command) },
-    ),
     prWatch: parsed.prWatch,
     baseCache: parsed.baseCache,
     dashboard: parsed.dashboard,
@@ -157,34 +160,30 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   };
 }
 
-function resolveProjectionConfig(parsed: ReturnType<typeof ConfigSchema.parse>, claudeAvailable: () => boolean): { connections: Connection[]; projections: { defaultConnection: string } } {
-  const declared: Connection[] = parsed.connections;
-  const names = new Set<string>();
-  for (const { name } of declared) {
-    if (names.has(name)) throw new Error(`Duplicate connection name "${name}".`);
-    names.add(name);
-  }
-  const legacy = parsed.readme;
-  for (const [key, kind] of [["confluence", "confluence"], ["googleDoc", "google-doc"]] as const) {
-    if (!legacy?.[key]) continue;
-    warnDeprecatedOnce(declared.some(c => c.kind === kind || c.name === kind)
-      ? `readme.${key} is deprecated and ignored because connections defines ${kind}`
-      : `readme.${key} is deprecated; move it to a ${kind} entry in connections`);
-  }
-  const connections = withBuiltInConnections(declared, { confluence: legacy?.confluence, "google-doc": legacy?.googleDoc });
-  if (legacy?.publisher) warnDeprecatedOnce("readme.publisher is deprecated; use projections.defaultConnection");
+function resolveProjectionConfig(parsed: ReturnType<typeof ConfigSchema.parse>, claudeAvailable: () => boolean) {
+  const connections = withBuiltInConnections(parsed.connections as unknown as Connection[]);
   const explicit = parsed.projections?.defaultConnection;
-  if (explicit && !connections.some(c => c.name === explicit))
-    throw new Error(`projections.defaultConnection = "${explicit}" is not a connection. Known: ${connections.map(c => c.name).join(", ")}`);
-  const kind = legacy?.publisher ?? (claudeAvailable() ? "claude-artifact" : "local");
-  return { connections, projections: { defaultConnection: explicit ?? (connectionOfKind({ connections }, kind) ?? connections[0]!).name } };
+  if (explicit && !connections.some(c => c.name === explicit && c.kind !== "mcp")) throw new Error(`projections.defaultConnection = "${explicit}" is not a publish connection.`);
+  if (explicit) return { connections, projections: { defaultConnection: explicit } };
+  const kind = claudeAvailable() ? "claude-artifact" : "local";
+  const fallback = connectionOfKind({ connections }, kind) ?? connections.find(c => c.kind !== "mcp");
+  if (!fallback) throw new Error("No publish connection is configured. Add a publish destination to connections.");
+  return { connections, projections: { defaultConnection: fallback.name } };
 }
 
-const warned = new Set<string>();
-function warnDeprecatedOnce(message: string): void {
-  if (warned.has(message)) return;
-  warned.add(message);
-  console.warn(`! ${message}`);
+function rejectRemovedKeys(raw: unknown): void {
+  if (!raw || typeof raw !== "object") return;
+  const obj = raw as Record<string, any>;
+  const reject = (o: any, key: string, path: string, replacement: string) => {
+    if (o && typeof o === "object" && Object.hasOwn(o, key)) throw new Error(`${path} was removed; use ${replacement}.`);
+  };
+  reject(obj, "supervisorConnectors", "supervisorConnectors", "connections");
+  reject(obj, "supervisorMcpServers", "supervisorMcpServers", "connections[].mcpServers");
+  reject(obj, "readme", "readme", "connections and projections");
+  reject(obj.roles, "readme", "roles.readme", "roles.projection");
+  reject(obj.roles, "connector", "roles.connector", "connections[].model");
+  reject(obj.jira, "mcpServer", "jira.mcpServer", "jira.connection");
+  if (Array.isArray(obj.connections)) for (const c of obj.connections) reject(c, "mcpServer", "connections[].mcpServer", "connections[].mcpServers");
 }
 
 function expandSandbox(s: AgentSandbox): AgentSandbox {
@@ -258,4 +257,11 @@ function warnChromePathOnce(): void {
   if (warnedChromePath) return;
   warnedChromePath = true;
   console.warn(`! ${CHROME_PATH_DEPRECATION}`);
+}
+
+export function inlineConnectionServers(connection: Connection): import("./schema").McpServer[] {
+  return (connection.mcpServers ?? []).filter((s): s is import("./schema").McpServer => "command" in s || "url" in s);
+}
+export function mountedConnectionServers(config: TackConfig): import("./schema").McpServer[] {
+  return (config.connections ?? []).filter(c => c.kind === "mcp" && !c.tools).flatMap(inlineConnectionServers);
 }

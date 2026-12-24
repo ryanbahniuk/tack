@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { ConfigSchema, type TackConfig } from "../src/config/schema";
-import { connectionOfKind, connectionOwning, defaultConnection, publisherFor, withBuiltInConnections } from "../src/publish";
+import { connectionOfKind, connectionOwning, connectionsOf, defaultConnection, publisherFor, withBuiltInConnections } from "../src/publish";
 import { createSession } from "../src/db";
 import { createProjection } from "../src/projection";
 import { claudeArtifactPublisher } from "../src/publish/claude-artifact";
@@ -11,7 +11,7 @@ import { googleDocPrompt, googleDocPublisher } from "../src/publish/google-doc";
 import { localPublisher } from "../src/publish/local";
 import type { PagePublisher } from "../src/publish/types";
 import type { AgentEvent, RunOptions } from "../src/runtimes/types";
-import { ClaudeRuntime } from "../src/runtimes/claude";
+import { ClaudeRuntime, supervisorAllowRules } from "../src/runtimes/claude";
 import { extractProjectionMarkdown, PROJECTION_DOC_SPEC, PROJECTION_PAGE_SPEC } from "../src/projection/spec";
 import type { Connection } from "../src/config/schema";
 
@@ -54,6 +54,17 @@ describe("connection resolution", () => {
     expect(withBuiltInConnections([]).map(c => c.name)).toEqual(["claude-artifact", "confluence", "google-doc", "local"]);
     expect(withBuiltInConnections([{ name: "wiki", kind: "confluence" }]).map(c => c.name)).toEqual(["wiki", "claude-artifact", "google-doc", "local"]);
     expect(connectionOfKind(withConnections([{ name: "wiki", kind: "confluence" }]), "confluence")?.name).toBe("wiki");
+  });
+  test("projection choices exclude MCP-only connections", () => {
+    const cfg = withConnections([{ name: "jira", kind: "mcp" }]);
+    expect(connectionsOf(cfg).some(c => c.name === "jira")).toBe(false);
+  });
+  test("built-ins respect declared names across kinds", () => {
+    const all = withBuiltInConnections([{ name: "local", kind: "confluence" }, { name: "confluence", kind: "mcp" }]);
+    expect(all.filter(c => c.name === "local")).toHaveLength(1);
+    expect(all.filter(c => c.name === "confluence")).toHaveLength(1);
+    expect(defaultConnection({ connections: [{ name: "claude-artifact", kind: "mcp" }, { name: "wiki", kind: "confluence" }] }).name).toBe("wiki");
+    expect(() => defaultConnection({ connections: [{ name: "only", kind: "mcp" }] })).toThrow("No publish connection");
   });
   test("the default is the configured name, else claude-artifact", () => {
     expect(defaultConnection(withConnections([], "google-doc")).name).toBe("google-doc");
@@ -113,9 +124,19 @@ describe("publish report parsing", () => {
 });
 
 describe("Confluence publisher", () => {
+  test("passes inline and inherited servers and bounds inline tools", async () => {
+    const { calls, runner } = recordingRunner(`PUBLISHED_URL: ${CONFLUENCE}\nPRIVATE: yes`);
+    const connection: Connection = { ...confluence, mcpServers: [{ name: "inline", command: "echo", args: [] }, { name: "inherited" }], tools: [{ name: "mcp__inline__create", readOnly: false }] };
+    await confluencePublisher(base, connection, runner).publish({ file: "/tmp/r/content.md", title: "Widget" });
+    expect(calls[0]!.mcpServers).toEqual([{ name: "inline", command: "echo", args: [] }]);
+    expect(calls[0]!.inheritUserMcp).toBe(true);
+    expect(calls[0]!.allowTools).toEqual(["Read", "mcp__inline__create"]);
+    expect(supervisorAllowRules(calls[0]!)).toEqual([]);
+  });
+
   test("runs with the named Atlassian tools only and inherits the user's MCP servers", async () => {
     const { calls, runner } = recordingRunner(`PUBLISHED_URL: ${CONFLUENCE}\nPRIVATE: yes`);
-    expect(await confluencePublisher(base, {...confluence, mcpServer: "atl" }, runner).publish({ file: "/tmp/r/content.md", title: "Widget" })).toEqual({ url: CONFLUENCE });
+    expect(await confluencePublisher(base, {...confluence, mcpServers: [{ name: "atl" }] }, runner).publish({ file: "/tmp/r/content.md", title: "Widget" })).toEqual({ url: CONFLUENCE });
     const opts = calls[0]!;
     expect(opts.allowTools).toEqual(["Read", ...CONFLUENCE_TOOLS.map(t => `mcp__atl__${t}`)]);
     expect(opts.allowTools).not.toContain("mcp__atl");
@@ -143,12 +164,12 @@ describe("Confluence publisher", () => {
     expect(result.url).toBe(CONFLUENCE);
     expect(result.warning).toContain("unverified");
   });
-  test("no Confluence URL is an error naming the local file and the mcpServer setting", async () => {
+  test("no Confluence URL is an error naming the local file and the mcpServers setting", async () => {
     const { runner } = recordingRunner("I could not find the Atlassian tools.");
     const err = await confluencePublisher(base, confluence, runner).publish({ file: "/tmp/r/content.md", title: "Widget" }).catch(e => e as Error);
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toContain("/tmp/r/content.md");
-    expect((err as Error).message).toContain('mcpServer on connection "confluence"');
+    expect((err as Error).message).toContain('mcpServers on connection "confluence"');
   });
 });
 
@@ -161,7 +182,7 @@ describe("Google Doc publisher", () => {
   });
   test("an explicit tools list replaces the server-wide allow", async () => {
     const { calls, runner } = recordingRunner(`PUBLISHED_URL: ${GDOC}\nPRIVATE: yes`);
-    await googleDocPublisher(base, { ...gdoc, mcpServer: "gd", tools: ["mcp__gd__create_doc"] }, runner).publish({ file: "/tmp/r/content.md", title: "Widget" });
+    await googleDocPublisher(base, { ...gdoc, mcpServers: [{ name: "gd" }], tools: [{ name: "mcp__gd__create_doc", readOnly: false }] }, runner).publish({ file: "/tmp/r/content.md", title: "Widget" });
     expect(calls[0]!.allowTools).toEqual(["Read", "mcp__gd__create_doc"]);
   });
   test("prompt asks for an unshared native doc, verifies permissions and reports both lines", () => {
@@ -169,11 +190,11 @@ describe("Google Doc publisher", () => {
     for (const s of ["native Google Doc", "not an uploaded .md file", "folder with id F1", "Never add", "owner is the only permission", GDOC, "PUBLISHED_URL:", "PRIVATE:"]) expect(prompt).toContain(s);
     expect(googleDocPrompt(gdoc, { file: "/tmp/r/content.md", title: "W" })).toContain("My Drive");
   });
-  test("PRIVATE: no keeps the URL with a warning; no doc URL is an error naming the mcpServer setting", async () => {
+  test("PRIVATE: no keeps the URL with a warning; no doc URL is an error naming the mcpServers setting", async () => {
     const shared = await googleDocPublisher(base, gdoc, recordingRunner(`PUBLISHED_URL: ${GDOC}\nPRIVATE: no`).runner).publish({ file: "/tmp/r/content.md", title: "W" });
     expect(shared.warning).toContain("not private");
     const err = await googleDocPublisher(base, gdoc, recordingRunner("PUBLISHED_URL: https://drive.google.com/file/d/x").runner).publish({ file: "/tmp/r/content.md", title: "W" }).catch(e => e as Error);
-    expect((err as Error).message).toContain('mcpServer on connection "google-doc"');
+    expect((err as Error).message).toContain('mcpServers on connection "google-doc"');
     expect((err as Error).message).toContain("/tmp/r/content.md");
   });
 });
@@ -196,13 +217,11 @@ describe("Claude runtime MCP isolation", () => {
 describe("connection config", () => {
   const roles = { supervisor: "a", agent: "a", summary: "a" };
   test("schema accepts every kind with its settings, and the legacy readme block", () => {
-    const parsed = ConfigSchema.parse({ roles, connections: [{ name: "a.b-c_d", kind: "google-doc", folderId: "F", mcpServer: "gd", tools: ["mcp__gd__x"] }, { name: "w", kind: "confluence", spaceKey: "ENG" }], projections: { defaultConnection: "w" }, readme: { publisher: "local" } });
+    const parsed = ConfigSchema.parse({ roles, connections: [{ name: "a.b-c_d", kind: "google-doc", folderId: "F", mcpServers: [{ name: "gd" }], tools: ["mcp__gd__x"] }, { name: "w", kind: "confluence", spaceKey: "ENG" }], projections: { defaultConnection: "w" } });
     expect(parsed.connections.map(c => c.name)).toEqual(["a.b-c_d", "w"]);
-    expect(parsed.readme?.publisher).toBe("local");
   });
   test("schema rejects bad names and unknown kinds", () => {
     for (const connection of [{ name: "a b", kind: "local" }, { name: "n", kind: "notion" }])
       expect(ConfigSchema.safeParse({ roles, connections: [connection] }).success).toBe(false);
-    expect(ConfigSchema.safeParse({ roles, readme: { publisher: "notion" } }).success).toBe(false);
   });
 });

@@ -63,7 +63,7 @@ function config(boot = true, over: { models?: object[]; agent?: string[] } = {})
     projects: [{ name: "web", path: "/repo/web", description: "", frontend: true, ...(boot ? { boot: { run: "bun dev", url: "http://localhost:3000" } } : {}) }],
     models: over.models ?? [CLAUDE],
     roles: { supervisor: ["m"], agent: over.agent ?? ["m"], summary: ["m"], readme: ["m"] },
-    personas: [], bootRecipes: {}, readAllowlist: [], supervisorMcpServers: [], supervisorConnectors: [], runtimes: {},
+    personas: [], bootRecipes: {}, readAllowlist: [], connections: [], runtimes: {},
   } as unknown as TackConfig;
 }
 
