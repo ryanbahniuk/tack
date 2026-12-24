@@ -183,7 +183,9 @@ supervisor reads), `set_shared_context`,
 server-side so the planner doesn't burn tokens polling, and returns early with any
 `pendingAmendments` so the system routes an agent's proposal back to the supervisor
 to adjudicate), `check_conflicts`, `read_agent_output`, `list_amendments`,
-`resolve_amendment`, plus the PR tools `open_pr`, `check_prs`, `await_release` (declare
+`resolve_amendment`, plus the PR tools `open_pr`, `check_prs`, `read_pr` (read-only: a
+session PR's diff, merged and closed included, 200 lines per page, from a detached snapshot
+at its head under the session's snapshots; not plan-gated), `await_release` (declare
 release dependencies on an already-open PR), and `fix_pr` (a
 `pr_fix` agent on an existing session PR's own branch — §11 PR watch). Amendment resolution is therefore orchestrated by the system,
 not by the human — `tack dashboard` only surfaces pending amendments read-only.

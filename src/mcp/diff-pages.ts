@@ -61,21 +61,21 @@ export function filterDiffByPath(diff: string, path: string): string {
   return splitDiffByFile(diff).filter((s) => pathMatches(s.path, path)).map((s) => s.text).join("\n");
 }
 
-export function pageDiff(diff: string, offset = 0, path?: string, pageSize = DIFF_PAGE_LINES): DiffPage {
+export function pageDiff(diff: string, offset = 0, path?: string, pageSize = DIFF_PAGE_LINES, tool = "read_agent_output"): DiffPage {
   const lines = diffToLines(diff);
   const end = offset + pageSize;
   const shown = lines.slice(offset, end);
   if (end >= lines.length) return { diffPreview: shown.join("\n"), diffLines: lines.length, truncated: false };
   const more = lines.length - end;
-  const marker = `… ${more} more lines; call read_agent_output again with offset=${end}${path !== undefined ? ` and path=${path}` : ""}`;
+  const marker = `… ${more} more lines; call ${tool} again with offset=${end}${path !== undefined ? ` and path=${path}` : ""}`;
   return { diffPreview: [...shown, marker].join("\n"), diffLines: lines.length, truncated: true, nextOffset: end };
 }
 
-export function readDiffPage(diff: string, opts: { path?: string; offset?: number } = {}): DiffPage & { diffFiles: Omit<DiffFileSection, "text">[] } {
+export function readDiffPage(diff: string, opts: { path?: string; offset?: number; tool?: string } = {}): DiffPage & { diffFiles: Omit<DiffFileSection, "text">[] } {
   const diffFiles = splitDiffByFile(diff).map(({ path, added, removed }) => ({ path, added, removed }));
   if (!diff) return { diffPreview: "(no diff)", diffFiles, diffLines: 0, truncated: false };
-  if (opts.path === undefined) return { ...pageDiff(diff, opts.offset), diffFiles };
+  if (opts.path === undefined) return { ...pageDiff(diff, opts.offset, undefined, DIFF_PAGE_LINES, opts.tool), diffFiles };
   const selected = filterDiffByPath(diff, opts.path);
   if (!selected) return { diffPreview: `(no changes under ${opts.path})`, diffFiles, diffLines: 0, truncated: false };
-  return { ...pageDiff(selected, opts.offset, opts.path), diffFiles };
+  return { ...pageDiff(selected, opts.offset, opts.path, DIFF_PAGE_LINES, opts.tool), diffFiles };
 }

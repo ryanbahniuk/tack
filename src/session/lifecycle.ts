@@ -3,7 +3,7 @@ import { unbootSession } from "../boot";
 import { unbootForAgent } from "../screenshot/boot";
 import { recordNotPublished } from "../screenshot/publish";
 import { killScreenshotTmux, returnClientsToSupervisor } from "../screenshot/session";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR, sessionDocumentsDir } from "../paths";
 import {
@@ -205,8 +205,11 @@ function removeSessionGitState(sessionId: string, config: TackConfig): void {
     try { removeWorktree({ repo, path: a.worktree_path ?? "", branch: a.branch, base: a.diff_base ?? "" }); repos.add(repo); }
     catch (error) { console.error(error); }
   }
+  const snapshots = sessionSnapshotsRoot(sessionId);
+  const snapshotNames = existsSync(snapshots) ? readdirSync(snapshots) : [];
   for (const project of config.projects) {
-    for (const detached of [join(sessionSnapshotsRoot(sessionId), project.name), dependencyCheckoutPath(sessionId, project.name)]) {
+    const prSnapshots = snapshotNames.filter(name => name.startsWith(`${project.name}@pr-`)).map(name => join(snapshots, name));
+    for (const detached of [join(snapshots, project.name), ...prSnapshots, dependencyCheckoutPath(sessionId, project.name)]) {
       if (!existsSync(detached)) continue;
       try { removeDetachedWorktree(project.path, detached); repos.add(project.path); }
       catch (error) { console.error(error); }

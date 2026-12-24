@@ -19,6 +19,7 @@ const READ_ONLY_TOOLS = [
   "check_agents",
   "wait_for_agents",
   "read_agent_output",
+  "read_pr",
   "check_conflicts",
   "list_amendments",
   "list_documents",
