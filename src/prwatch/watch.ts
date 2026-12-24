@@ -21,10 +21,12 @@ import {
   getSession,
   getSessionPr,
   getAgent,
+  getPrimaryLock,
+  releasePrimaryLock,
+  updatePrimaryLockPid,
   getDb,
   insertPrFeedback,
   insertPrFixRun,
-  latestPrFixRun,
   setPrFixRunLineage,
   listAgentPrFeedback,
   listPrFeedback,
@@ -86,7 +88,7 @@ import {
   type PrFeedbackItem,
   type PrStatus,
 } from "../projects/prs";
-import { ensureSignedCommits, commitWorktreeAsync, fastForwardPrWorktree, resetPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, fastForwardPrWorktree, primaryWorktreePath, resetPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
 import { buildPrFixPrompt } from "./prompt";
 import { probeCommitCi, scanReleases } from "./dependency";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
@@ -464,6 +466,7 @@ export async function watchPr(session: SessionRow, pr: SessionPrRow, config: Tac
   // 4. Finish any completed fix run that hasn't been pushed/replied yet.
   const unfinished = listPrFixAgents(pr.id).filter((a) => !ACTIVE.has(a.status) && !a.post_fixed_at);
   if (unfinished.length > 0) {
+    if (unfinished.some(a => a.status === "stopped" && isAlive(a.pid))) return;
     for (const a of unfinished) await postFix(a, pr, project, config, log);
     return;
   }
@@ -848,18 +851,10 @@ export async function spawnPrFixAgent(
 
   if (!first.requeued) {
     try {
-      const decision = await prContinuationDecision(pr, model, config, forceFresh);
-      if (decision.head) {
-        update(`continues_agent_id = ?, worktree_path = ?, branch = ?, resume_ref = ?, diff_base = ?`,
-          decision.head.id, decision.head.worktree_path, decision.head.branch, decision.head.resume_ref, decision.base);
-        const run = latestPrFixRun(agentId);
-        if (run) setPrFixRunLineage(run.id, "continued");
-      }
       launch();
       return {
-        agent: getAgent(agentId)!, ...counts, requeued: false, continued: decision.head?.id ?? null,
-        lineage: decision.head ? "continued" : "fresh",
-        ...(decision.head ? {} : { fallbackReason: decision.reason }),
+        agent: getAgent(agentId)!, ...counts, requeued: false, continued: null,
+        lineage: "fresh", fallbackReason: "primary worktree requires a fresh run",
         reuseFallbackReason: "no previous fix agent",
       };
     } catch (err) {
@@ -875,6 +870,12 @@ export async function spawnPrFixAgent(
 
   const { snapshot, prior, runId } = first.requeued;
   try {
+    if (prior.worktree_path === primaryWorktreePath(session.id, project.name)) {
+      update(`resume_ref = NULL, continues_agent_id = NULL, continuation_started_at = NULL, worktree_path = NULL, branch = NULL, diff_base = NULL`);
+      setPrFixRunLineage(runId, "fresh");
+      launch();
+      return { agent: getAgent(agentId)!, ...counts, requeued: true, continued: null, lineage: "fresh" };
+    }
     let reuseFallbackReason = prFixReuseIneligibility(prior, pr, model, config, forceFresh);
     let known: { agentId: string; reason: string } | undefined;
     if (!reuseFallbackReason) {
@@ -969,6 +970,32 @@ export async function postFix(
   config: TackConfig,
   log: Log,
 ): Promise<void> {
+  const primary = agent.worktree_path === primaryWorktreePath(agent.session_id, agent.project_name);
+  if (primary && agent.status !== "stopped" && getPrimaryLock(agent.session_id, agent.project_name)?.holder_agent_id !== agent.id) {
+    setAgentError(agent.id, "PR fix no longer holds its primary worktree lock");
+    releaseAgentPrFeedback(agent.id);
+    markAgentPostFixed(agent.id, "failed");
+    return;
+  }
+  if (primary && agent.status !== "stopped" && !updatePrimaryLockPid(agent.session_id, agent.project_name, agent.id, process.pid)) {
+    setAgentError(agent.id, "PR fix no longer holds its primary worktree lock");
+    releaseAgentPrFeedback(agent.id);
+    markAgentPostFixed(agent.id, "failed");
+    return;
+  }
+  try { await postFixImpl(agent, pr, project, config, log); }
+  finally {
+    if (primary && getAgent(agent.id)?.post_fixed_at) releasePrimaryLock(agent.session_id, agent.project_name, agent.id);
+  }
+}
+
+async function postFixImpl(
+  agent: AgentRow,
+  pr: SessionPrRow,
+  project: Project,
+  config: TackConfig,
+  log: Log,
+): Promise<void> {
   const tag = `PR #${pr.number ?? "?"} fix ${agent.id}`;
   // A requeued fix record keeps its earlier runs' items, already handled (and replied
   // to); only the unhandled ones belong to the run being post-fixed.
@@ -1036,7 +1063,7 @@ export async function postFix(
         if (signing.status === "error") {
           return signingFailure(signing.error, `re-signing ${signing.unsigned} unsigned commit(s) failed: ${signing.error}`);
         }
-        const push = await pushBranch(project.path, agent.branch, pr.head_branch);
+        const push = await pushBranch(agent.worktree_path, "HEAD", pr.head_branch);
         if (!push.ok) {
           // Someone moved the PR branch since we forked (or the remote refused).
           // Never force: release the items so the next tick re-forks off the new head.

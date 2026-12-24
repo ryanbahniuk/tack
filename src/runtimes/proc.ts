@@ -99,6 +99,7 @@ export async function* streamJson(
     // clean run from a crash (and say why) — a `for await` loop simply ignores it.
     return { code, stderrTail };
   } finally {
+    if (opts.signal?.aborted) await Promise.allSettled([proc.exited, stderrDone]);
     closeSync(logFd);
   }
 }

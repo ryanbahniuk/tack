@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SNAPSHOTS_DIR, WORKTREES_DIR } from "../paths";
+import { acquirePrimaryLock, releasePrimaryLock, type PrimaryWorktreeLock } from "../db";
 
 export interface Worktree {
   repo: string;
@@ -27,6 +28,58 @@ function git(args: string[], cwd: string): string {
  * same project within one session without colliding. */
 export function sessionWorktreesRoot(sessionId: string): string {
   return join(WORKTREES_DIR, sessionId);
+}
+
+export function primaryWorktreePath(sessionId: string, project: string): string {
+  if (!project || project === "." || project === ".." || /[/\\]/.test(project)) throw new Error(`Invalid project name: ${project}`);
+  return join(sessionWorktreesRoot(sessionId), "primary", project);
+}
+
+export class PrimaryWorktreeLocked extends Error {
+  constructor(public holder: PrimaryWorktreeLock) {
+    super(`Primary worktree is held by ${holder.holder_agent_id} (${holder.kind}, pid ${holder.pid})`);
+  }
+}
+
+export function createPrimaryWorktree(repo: string, sessionId: string, project: string): Worktree {
+  assertRepoRoot(repo);
+  const path = primaryWorktreePath(sessionId, project);
+  const branch = `tack/${sessionId}/primary`;
+  const base = resolveStartPoint(repo);
+  mkdirSync(join(sessionWorktreesRoot(sessionId), "primary"), { recursive: true });
+  const previous = tryResolveCommit(repo, `refs/heads/${branch}`);
+  if (previous) git(["update-ref", prFixBackupRef("manual", `${Date.now()}-${process.pid}`), previous], repo);
+  git(["worktree", "add", "--no-track", "-B", branch, path, base], repo);
+  git(["update-ref", baseRef(branch), base], repo);
+  return { repo, path, branch, base };
+}
+
+export function acquirePrimaryWorktree(repo: string, sessionId: string, project: string, prBranch: string, holder: string, pid: number, kind: "run" | "manual" = "run"): Worktree {
+  const path = primaryWorktreePath(sessionId, project);
+  const lock = acquirePrimaryLock(sessionId, project, holder, pid, kind);
+  if (!lock.ok) throw new PrimaryWorktreeLocked(lock.holder);
+  try {
+    assertRepoRoot(repo);
+    if (existsSync(path) && git(["status", "--porcelain"], path))
+      throw new Error(`Primary worktree for ${project} has uncommitted or untracked changes; preserve them before switching PRs`);
+    git(["fetch", "origin", `+refs/heads/${prBranch}:refs/remotes/origin/${prBranch}`], repo);
+    const base = git(["rev-parse", `refs/remotes/origin/${prBranch}^{commit}`], repo);
+    const branch = `tack/${sessionId}/primary`;
+    const backup = prFixBackupRef(holder, `${Date.now()}-${process.pid}`);
+    if (existsSync(path)) {
+      git(["update-ref", backup, git(["rev-parse", "HEAD"], path)], path);
+      git(["checkout", "--force", "--no-track", "-B", branch, base], path);
+      git(["reset", "--hard", base], path);
+      git(["clean", "-fd"], path);
+    } else {
+      mkdirSync(join(sessionWorktreesRoot(sessionId), "primary"), { recursive: true });
+      const previous = tryResolveCommit(repo, `refs/heads/${branch}`);
+      if (previous) git(["update-ref", backup, previous], repo);
+      git(["worktree", "add", "--no-track", "-B", branch, path, base], repo);
+    }
+    git(["update-ref", baseRef(branch), base], repo);
+    return { repo, path, branch, base };
+  } catch (err) { releasePrimaryLock(sessionId, project, holder); throw err; }
 }
 
 /** Supervisor snapshot worktrees are scoped per session, then per project (see
