@@ -4,7 +4,7 @@ import {
   listPrFeedback,
   listSessionJiraTickets,
   listSessionPrs,
-  listSessionsWithPrs,
+  listPastSessionCandidates,
   setSessionSummary,
   type SessionPrRow,
   type SessionRow,
@@ -136,7 +136,7 @@ export interface PastSessionMatch {
 
 /**
  * `search_past_sessions`: sessions other than `excludeSessionId` (archived
- * included) with ≥1 PR, most recent first. Every whitespace-separated query term
+ * included), most recent first. Every whitespace-separated query term
  * must appear (case-insensitively) in the title or summary; `project` keeps
  * sessions with a PR in that project.
  */
@@ -150,7 +150,7 @@ export function searchPastSessions(opts: {
   const project = opts.project?.trim().toLowerCase();
   const limit = Math.min(SEARCH_MAX_LIMIT, Math.max(1, Math.floor(opts.limit ?? SEARCH_DEFAULT_LIMIT)));
   const out: PastSessionMatch[] = [];
-  for (const session of listSessionsWithPrs(opts.excludeSessionId)) {
+  for (const session of listPastSessionCandidates(opts.excludeSessionId)) {
     if (out.length >= limit) break;
     const prs = listSessionPrs(session.id);
     if (project && !prs.some((p) => p.project_name?.toLowerCase() === project)) continue;

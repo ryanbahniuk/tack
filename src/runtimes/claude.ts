@@ -601,7 +601,14 @@ export function mcpConfig(opts: RunOptions): Record<string, Record<string, unkno
   for (const s of opts.mcpServers ?? [])
     servers[s.name] = isHttpMcpServer(s)
       ? { type: "http", url: s.url, ...(s.headers ? { headers: s.headers } : {}) }
-      : { command: s.command, args: s.args, ...(s.env ? { env: s.env } : {}) };
+      : {
+          command: s.command,
+          args: s.args,
+          ...(s.env ? { env: s.env } : {}),
+          // Outranks a shorter MCP_TOOL_TIMEOUT in the human's env. Not for the
+          // supervisor, whose plan approval waits on the human.
+          ...(s.name === "tack" && s.toolTimeoutSec ? { timeout: s.toolTimeoutSec * 1000 } : {}),
+        };
   return servers;
 }
 

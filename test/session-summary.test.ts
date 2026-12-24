@@ -143,22 +143,28 @@ describe("searchPastSessions", () => {
   const current = seedSession({ title: `${T} current`, contract: "zebra", prs: [{ project: "app", title: "Current PR" }], createdAt: "2026-04-01T00:00:00.000Z" });
   const ids = (q: Parameters<typeof searchPastSessions>[0]) => searchPastSessions({ excludeSessionId: current.id, ...q }).map((m) => m.sessionId);
 
-  test("excludes the current session and sessions without PRs, includes archived, newest first", () => {
-    expect(ids({ query: T })).toEqual([beta.id, alpha.id]);
-    expect(ids({ query: T })).not.toContain(noPrs.id);
+  test("excludes the current session, includes archived and sessions without PRs, newest first", () => {
+    expect(ids({ query: T })).toEqual([noPrs.id, beta.id, alpha.id]);
+    expect(ids({ query: T })).toContain(noPrs.id);
     expect(searchPastSessions({ query: T }).map((m) => m.sessionId)).toContain(current.id);
   });
 
   test("every term must match the title or summary, case-insensitively", () => {
     expect(ids({ query: `${T} ALPHA` })).toEqual([alpha.id]);
-    expect(ids({ query: `${T} zebra` })).toEqual([beta.id, alpha.id]);
+    expect(ids({ query: `${T} zebra` })).toEqual([noPrs.id, beta.id, alpha.id]);
     expect(ids({ query: `${T} cache` })).toEqual([alpha.id]);
     expect(ids({ query: `${T} alpha beta` })).toEqual([]);
   });
 
   test("filters by PR project and honors the limit", () => {
     expect(ids({ query: T, project: "API" })).toEqual([beta.id]);
-    expect(ids({ query: T, limit: 1 })).toEqual([beta.id]);
+    expect(ids({ query: T, limit: 1 })).toEqual([noPrs.id]);
+  });
+
+  test("finds sessions without PRs by title and contract", () => {
+    expect(ids({ query: `${T} no prs` })).toEqual([noPrs.id]);
+    const matches = searchPastSessions({ excludeSessionId: current.id, query: `${T} zebra` });
+    expect(matches.find((m) => m.sessionId === noPrs.id)?.prs).toEqual([]);
   });
 
   test("returns metadata, PRs and a snippet around the first match", () => {
