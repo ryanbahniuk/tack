@@ -1,5 +1,5 @@
 import { hostname } from "node:os";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { readArtifact } from "../artifacts/store";
@@ -161,6 +161,28 @@ export function createRemoteServer(): McpServer {
         reply: readArtifact(f.reply_ref),
       })),
     };
+  });
+  const limit = 1024 * 1024;
+  const marker = "\n[truncated]";
+  const capped = (body: string) => {
+    const bytes = Buffer.from(body);
+    if (bytes.length <= limit) return body;
+    return bytes.subarray(0, limit - Buffer.byteLength(marker) - 3).toString("utf8").replace(/\uFFFD$/, "") + marker;
+  };
+  server.registerResource("agent-artifact", new ResourceTemplate("tack://{host}/sessions/{session}/agents/{agent}/{kind}", { list: undefined }), {}, async (uri, vars) => {
+    const session = String(vars.session);
+    const agent = requireAgent(session, String(vars.agent));
+    const kind = String(vars.kind);
+    if (kind !== "diff" && kind !== "output" && kind !== "prompt") throw new Error("Unknown artifact");
+    return { contents: [{ uri: uri.href, mimeType: "text/plain", text: capped(readArtifact(agent[`${kind}_ref`])) }] };
+  });
+  server.registerResource("shared-context", new ResourceTemplate("tack://{host}/sessions/{session}/shared-context/{version}", { list: undefined }), {}, async (uri, vars) => {
+    const session = requireSession(String(vars.session));
+    const version = String(vars.version);
+    if (!/^[1-9]\d*$/.test(version)) throw new Error("Invalid shared context version");
+    const row = listSharedContext(session.id).find((c) => c.version === Number(version));
+    if (!row) throw new Error("Unknown shared context version");
+    return { contents: [{ uri: uri.href, mimeType: "text/plain", text: capped(readArtifact(row.body_ref)) }] };
   });
   return server;
 }

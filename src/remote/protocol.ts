@@ -15,6 +15,14 @@ export const REMOTE_TOOLS = [
   "list_prs",
   "read_pr_feedback",
 ] as const;
+export const REMOTE_WRITE_TOOLS = ["create_session", "continue_agent", "stop_agent", "stop_session"] as const;
+export type RemoteWriteTool = (typeof REMOTE_WRITE_TOOLS)[number];
+
+export const CreateSessionInputSchema = z.object({ problem: z.string().trim().min(1), client_request_id: z.string().min(1), projects: z.array(z.string().min(1)).optional() });
+export const ContinueAgentInputSchema = z.object({ session_id: z.string().min(1), agent_id: z.string().min(1), prompt: z.string().optional() });
+export const StopAgentInputSchema = z.object({ session_id: z.string().min(1), agent_id: z.string().min(1) });
+export const StopSessionInputSchema = z.object({ session_id: z.string().min(1) });
+
 export type RemoteTool = (typeof REMOTE_TOOLS)[number];
 
 // Remote strings end up in the local terminal, so control sequences are stripped on the way in.
@@ -87,7 +95,9 @@ export function incompatibility(
   local = { tackVersion: TACK_VERSION, protocolVersion: REMOTE_PROTOCOL_VERSION },
 ): string | null {
   if (info.protocolVersion !== local.protocolVersion)
-    return `remote protocol ${info.protocolVersion}, local ${local.protocolVersion}`;
+    return info.protocolVersion === 1 && local.protocolVersion === 2
+      ? "upgrade remote tack to protocol 2"
+      : `remote protocol ${info.protocolVersion}, local ${local.protocolVersion}`;
   const release = (v: string) => {
     const [major = "", minor = ""] = v.split(".");
     return major === "0" ? `0.${minor}` : major;
@@ -96,3 +106,8 @@ export function incompatibility(
     return `remote tack ${info.tackVersion}, local ${local.tackVersion}`;
   return null;
 }
+
+export const CreateSessionOutputSchema = RemoteSessionSchema;
+export const ContinueAgentOutputSchema = RemoteAgentSchema;
+export const StopAgentOutputSchema = RemoteAgentSchema;
+export const StopSessionOutputSchema = RemoteSessionSchema;

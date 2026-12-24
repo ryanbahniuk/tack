@@ -98,3 +98,21 @@ test("`tack __remote-mcp` writes only MCP frames to stdout", async () => {
   const lines = stdout.split("\n").filter(Boolean);
   expect(lines.map((line) => JSON.parse(line)).map((m) => [m.jsonrpc, m.id])).toEqual([["2.0", 1], ["2.0", 2], ["2.0", 3]]);
 }, 30_000);
+
+test("artifact resources are scoped and capped without exposing local paths", async () => {
+  const session = createSession({ title: "artifacts" });
+  const other = createSession({});
+  created.push(session.id, other.id);
+  const agent = createAgent({ sessionId: session.id, projectName: "app" });
+  addSharedContext({ sessionId: session.id, bodyRef: writeSharedContext(session.id, 1, "x".repeat(1024 * 1024 + 100)), authoredBy: "supervisor" });
+  const { client } = await connect();
+  const uri = `tack://box/sessions/${session.id}/shared-context/1`;
+  const result = await client.readResource({ uri });
+  const content = result.contents[0]!;
+  expect(content.uri).toBe(uri);
+  expect("text" in content && typeof content.text === "string" && Buffer.byteLength(content.text)).toBeLessThanOrEqual(1024 * 1024);
+  expect("text" in content && content.text).toEndWith("[truncated]");
+  expect(JSON.stringify(result)).not.toContain(TACK_HOME);
+  await expect(client.readResource({ uri: `tack://box/sessions/${other.id}/agents/${agent.id}/prompt` })).rejects.toThrow();
+  await client.close();
+});

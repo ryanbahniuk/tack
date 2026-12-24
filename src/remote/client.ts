@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { HostConfig } from "../config/schema";
-import { incompatibility, ServerInfoSchema, TACK_VERSION, type RemoteTool, type ServerInfo } from "./protocol";
+import { incompatibility, ServerInfoSchema, TACK_VERSION, type RemoteTool, type RemoteWriteTool, type ServerInfo } from "./protocol";
 
 export type TransportFactory = (host: HostConfig) => Transport;
 
@@ -100,9 +100,14 @@ export class HostClient {
     }
   }
 
-  async call(tool: RemoteTool, args: Record<string, unknown> = {}): Promise<unknown> {
+  async call(tool: RemoteTool | RemoteWriteTool, args: Record<string, unknown> = {}): Promise<unknown> {
     if (!this.client) throw new Error(`${this.host.name} is not connected`);
     return this.request(this.client, tool, args);
+  }
+
+  async readResource(uri: string): Promise<unknown> {
+    if (!this.client) throw new Error(`${this.host.name} is not connected`);
+    return this.client.readResource({ uri }, { timeout: this.options.callTimeoutMs ?? CALL_TIMEOUT_MS });
   }
 
   private async request(client: Client, name: string, args: Record<string, unknown>): Promise<unknown> {
