@@ -333,15 +333,14 @@ export function setSessionSummary(id: string, ref: string): void {
 }
 
 /**
- * Every session other than `excludeId` (archived included) that has at least one
- * PR, most recent first — the candidate set for `search_past_sessions`. Sessions
- * without a PR never produced reviewable work, so they're not worth learning from.
+ * Every session other than `excludeId` (archived included), with or without PRs,
+ * most recent first — the candidate set for `search_past_sessions`.
  */
-export function listSessionsWithPrs(excludeId?: string | null): SessionRow[] {
+export function listPastSessionCandidates(excludeId?: string | null): SessionRow[] {
   return getDb()
     .prepare(
       `SELECT * FROM sessions s
-        WHERE s.id != ? AND EXISTS (SELECT 1 FROM session_prs p WHERE p.session_id = s.id)
+        WHERE s.id != ?
         ORDER BY s.created_at DESC, s.id DESC`,
     )
     .all(excludeId ?? "") as SessionRow[];
