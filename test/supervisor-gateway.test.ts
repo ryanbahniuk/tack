@@ -3,14 +3,14 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as artifactStore from "../src/artifacts/store";
-import type { Model, TackConfig } from "../src/config/schema";
+import type { Connection, Model, TackConfig } from "../src/config/schema";
 import { deleteSession } from "../src/db";
 import { ClaudeRuntime } from "../src/runtimes/claude";
 import type { RunOptions } from "../src/runtimes/types";
 import { createSupervisorSession, superviseInteractive } from "../src/supervisor/supervise";
 import * as tmux from "../src/session/tmux";
 
-async function launch(gateway: boolean, autoOpenPrs = true): Promise<{ opts: RunOptions; context: string }> {
+async function launch(gateway: boolean, { connections = [], autoOpenPrs = true }: { connections?: Connection[]; autoOpenPrs?: boolean } = {}): Promise<{ opts: RunOptions; context: string }> {
   const dir = mkdtempSync(join(tmpdir(), "tack-supervisor-gateway-"));
   const claude = join(dir, "claude"), ori = join(dir, "ori");
   writeFileSync(claude, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n");
@@ -18,7 +18,7 @@ async function launch(gateway: boolean, autoOpenPrs = true): Promise<{ opts: Run
   chmodSync(claude, 0o755); chmodSync(ori, 0o755);
   const model: Model = { key: "m", provider: "anthropic", name: "Claude", version: "1", runtime: "claude", id: "sonnet",
     ...(gateway ? { gateway: "openrouter" as const, launcher: { bin: ori, args: ["claude"] } } : {}) };
-  const config = { models: [model], projects: [], supervisorMcpServers: [], readAllowlist: [], autoOpenPrs,
+  const config = { models: [model], projects: [], connections, readAllowlist: [], autoOpenPrs,
     roles: { supervisor: ["m"] }, runtimes: { claude: { bin: claude } } } as unknown as TackConfig;
   let captured: RunOptions | undefined;
   let context = "";
@@ -42,7 +42,7 @@ async function launch(gateway: boolean, autoOpenPrs = true): Promise<{ opts: Run
 describe("interactive supervisor page publishing", () => {
   for (const autoOpenPrs of [true, false]) {
     test(`comment approval is always required when autoOpenPrs is ${autoOpenPrs}`, async () => {
-      const { opts } = await launch(false, autoOpenPrs);
+      const { opts } = await launch(false, { autoOpenPrs });
       const name = "mcp__tack-supervisor__post_pr_comments";
       expect(opts.approvalTools).toContain(name);
       expect(opts.approvalPrompts?.[name]).toBe("Post these comments on the PR?");
@@ -68,4 +68,13 @@ describe("interactive supervisor page publishing", () => {
     expect(context).toContain("publish it with your page/Artifact tool");
     expect(context).not.toContain("This session has no page/Artifact tool");
   });
+});
+
+test("supervisor mounts only inline servers from MCP connections without tools", async () => {
+  const { opts } = await launch(false, { connections: [
+    { name: "mounted", kind: "mcp", mcpServers: [{ name: "direct", command: "echo", args: [] }] },
+    { name: "tools", kind: "mcp", mcpServers: [{ name: "bounded", command: "echo", args: [] }], tools: [{ name: "mcp__bounded__read", readOnly: true }] },
+    { name: "wiki", kind: "confluence", mcpServers: [{ name: "publish", command: "echo", args: [] }] },
+  ] });
+  expect(opts.mcpServers?.map(s => s.name)).toEqual(["tack-supervisor", "direct"]);
 });

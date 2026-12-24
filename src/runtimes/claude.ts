@@ -282,7 +282,7 @@ export class ClaudeRuntime implements Runtime {
     // own — `check_agents` still raised a prompt — so this hook is layer (b).
     // It too proved insufficient for `sync_projects` in plan mode; see (4).
     // Exclude approval tools so an allow decision never pre-empts their human gates.
-    if (opts.readOnly && opts.mcpServers?.length) {
+    if (opts.readOnly && !opts.allowTools && opts.mcpServers?.length) {
       const payload = JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" },
       });
@@ -470,7 +470,7 @@ export class ClaudeRuntime implements Runtime {
  * prompt wording.
  */
 export function supervisorAllowRules(opts: RunOptions): string[] {
-  if (!opts.readOnly) return [];
+  if (!opts.readOnly || opts.allowTools) return [];
   return [...new Set((opts.mcpServers ?? []).map((s) => `mcp__${s.name}`))];
 }
 

@@ -67,6 +67,25 @@ describe("session digest and authoring", () => {
 });
 
 describe("create and refresh", () => {
+  test("uses the connection model for authoring and publishing", async () => {
+    const claude = { ...model, key: "publisher", runtime: "claude" as const };
+    const connection: Connection = { name: "artifact", kind: "claude-artifact", model: claude.key };
+    const configured = { ...config, models: [model, claude], connections: [connection] };
+    const seen: string[] = [];
+    const publisher = claudeArtifactPublisher(configured, async function* (opts) {
+      seen.push(opts.model.key);
+      yield { type: "text", text: "ARTIFACT_URL: https://claude.ai/artifact/abc" };
+    }, connection);
+    const session = createSession({});
+    await createProjection(configured, session.id, {
+      connection: connection.name, publisher,
+      runAuthor: async function* (opts) {
+        seen.push(opts.model.key);
+        yield { type: "text", text: "<<<PROJECTION_HTML\n<html></html>\nPROJECTION_HTML>>>" };
+      },
+    });
+    expect(seen).toEqual(["publisher", "publisher"]);
+  });
   test("a session holds many projections, each with its own content file and digest", async () => {
     const { session, author, pub, projection } = await created();
     const second = (await createProjection(config, session.id, { runAuthor: author.runAuthor, publisher: pub.publisher, publish: false })).projection;
@@ -229,6 +248,10 @@ describe("connections at runtime", () => {
   const row = { id: "prj_x", connection: "gone", kind: "confluence" as const };
   test("a removed connection falls back to one of the same kind", () => {
     const connections: Connection[] = [{ name: "wiki", kind: "confluence" }];
+    expect(connectionFor({ connections }, row).name).toBe("wiki");
+  });
+  test("a stored name reused by an MCP connection falls back to its publish kind", () => {
+    const connections: Connection[] = [{ name: "gone", kind: "mcp" }, { name: "wiki", kind: "confluence" }];
     expect(connectionFor({ connections }, row).name).toBe("wiki");
   });
   test("with no connection of that kind the error names the projection and connection", () => {

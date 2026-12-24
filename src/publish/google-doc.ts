@@ -1,5 +1,5 @@
 import type { Connection, TackConfig } from "../config/schema";
-import { connectorResult, PUBLISH_REPORT_INSTRUCTIONS, runPublishTurn, type PublishRunner } from "./connector";
+import { connectorResult, publishTools, PUBLISH_REPORT_INSTRUCTIONS, runPublishTurn, type PublishRunner } from "./connector";
 import type { PagePublisher } from "./types";
 import { ownsGoogleDocUrl } from "./urls";
 
@@ -21,10 +21,11 @@ export function googleDocPrompt(connection: Connection, input: { file: string; t
 }
 
 export function googleDocPublisher(config: TackConfig, connection: Connection, runner?: PublishRunner): PagePublisher {
-  const server = connection.mcpServer ?? "claude_ai_Google_Drive";
+  const server = connection.mcpServers?.[0]?.name ?? "claude_ai_Google_Drive";
+  const effective = { ...connection, mcpServers: connection.mcpServers ?? [{ name: server }] };
   return { kind: "google-doc", label: "Google Doc", format: "markdown", owns: ownsGoogleDocUrl, async publish(input) {
-    const allowTools = ["Read", ...(connection.tools?.length ? connection.tools : [`mcp__${server}`])];
-    const text = await runPublishTurn(config, input.file, googleDocPrompt(connection, input), { allowTools, inheritUserMcp: true, runner, sessionId: input.sessionId });
-    return connectorResult(text, { label: "Google Doc", owns: ownsGoogleDocUrl, file: input.file, hint: `Check that the Google Drive connector is connected in claude (claude mcp list) and that mcpServer on connection "${connection.name}" matches its name (currently "${server}").` });
+    const allowTools = publishTools(connection, [`mcp__${server}`]);
+    const text = await runPublishTurn(config, input.file, googleDocPrompt(connection, input), { allowTools, connection: effective, runner, sessionId: input.sessionId, model: connection.model });
+    return connectorResult(text, { label: "Google Doc", owns: ownsGoogleDocUrl, file: input.file, hint: `Check that the Google Drive connection is available in claude (claude mcp list) and that mcpServers on connection "${connection.name}" matches its name (currently "${server}").` });
   } };
 }

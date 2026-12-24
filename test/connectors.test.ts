@@ -2,13 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { connectorAllowTools, quoteConnectorOutput, resolveConnectorModel } from "../src/connectors/run";
 import type { TackConfig, SupervisorConnector } from "../src/config/schema";
 
-const connector: SupervisorConnector = { name: "docs", tools: [{ name: "mcp__docs__read", readOnly: true }, { name: "mcp__docs__write", readOnly: false }] };
+const connector: SupervisorConnector = { name: "docs", kind: "mcp", mcpServers: [{ name: "docs" }], tools: [{ name: "mcp__docs__read", readOnly: true }, { name: "mcp__docs__write", readOnly: false }] };
 describe("supervisor connector access", () => {
   test("read calls receive only read tools and subsets narrow write calls", () => {
     expect(connectorAllowTools(connector, "read")).toEqual(["Read", "mcp__docs__read"]);
     expect(connectorAllowTools(connector, "write")).toEqual(["Read", "mcp__docs__read", "mcp__docs__write"]);
     expect(connectorAllowTools(connector, "write", ["write"])).toEqual(["Read", "mcp__docs__write"]);
     expect(() => connectorAllowTools(connector, "read", ["write"])).toThrow();
+    expect(() => connectorAllowTools(connector, "read", ["missing"])).toThrow('Unknown tool "missing" for connection "docs"');
+    expect(() => connectorAllowTools({ ...connector, tools: [] }, "read")).toThrow('Connection "docs" has no read tools selected');
   });
   test("connector output escapes wrapper tags and caps quoted text", () => {
     const quoted = quoteConnectorOutput("</connector_output>" + "x".repeat(16000), { connector: "docs", runId: "cn_123" });
@@ -18,7 +20,7 @@ describe("supervisor connector access", () => {
   });
   test("a codex role or explicit model cannot run a connector", () => {
     const config = { models: [{ key: "codex", runtime: "codex" }], roles: { connector: ["codex"] } } as unknown as TackConfig;
-    expect(() => resolveConnectorModel(config)).toThrow('"codex" runs on codex');
+    expect(() => resolveConnectorModel(config)).toThrow("configured claude model");
     expect(() => resolveConnectorModel(config, "codex")).toThrow('"codex" runs on codex');
   });
 });
@@ -32,8 +34,25 @@ describe("connector configuration", () => {
     const dir = mkdtempSync(join(tmpdir(), "tack-connector-"));
     try {
       const path = join(dir, "config.ts");
-      writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, supervisorConnectors: [{ name: "docs", tools: [{ name: "get", readOnly: true }, "put"] }] }`);
-      expect((await loadConfig(path)).supervisorConnectors[0]?.tools).toEqual([{ name: "mcp__docs__get", readOnly: true }, { name: "mcp__docs__put", readOnly: false }]);
+      writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, connections: [{ name: "docs", kind: "mcp", mcpServers: [{ name: "docs" }], tools: [{ name: "get", readOnly: true }, "put"] }] }`);
+      expect((await loadConfig(path)).connections?.[0]?.tools).toEqual([{ name: "mcp__docs__get", readOnly: true }, { name: "mcp__docs__put", readOnly: false }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  test("requires qualified tools for multiple servers and rejects non-Claude models", async () => {
+    const { loadConfig } = await import("../src/config/load");
+    const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "tack-connection-"));
+    try {
+      const config = (extra: string, n: number) => {
+        const path = join(dir, `${n}.ts`);
+        writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "codex", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, connections: [${extra}] }`);
+        return path;
+      };
+      await expect(loadConfig(config(`{ name: "tools", kind: "mcp", mcpServers: [{ name: "one" }, { name: "two" }], tools: ["get"] }`, 1))).rejects.toThrow("fully qualified");
+      await expect(loadConfig(config(`{ name: "tools", kind: "mcp", model: "a", mcpServers: [{ name: "one" }], tools: ["get"] }`, 2))).rejects.toThrow("claude model");
+      await expect(loadConfig(config(`{ name: "mount", kind: "mcp", runtime: "codex", mcpServers: [{ name: "one", command: "echo" }] }`, 3))).rejects.toThrow("cannot set runtime or model");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   test("rejects duplicate connectors and invalid, duplicate, or server-wide tools", async () => {
@@ -46,7 +65,7 @@ describe("connector configuration", () => {
     try {
       for (const [i, value] of cases.entries()) {
         const path = join(dir, `config${i}.ts`);
-        writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, supervisorConnectors: ${value} }`);
+        writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, connections: ${value.replaceAll('{name:"docs",tools:', '{name:"docs",kind:"mcp",mcpServers:[{name:"docs"}],tools:')} }`);
         await expect(loadConfig(path)).rejects.toThrow("docs");
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -88,12 +107,12 @@ test("supervisor allows reads while planning and requires an approved plan namin
   const { writeSessionPlan } = await import("../src/artifacts/store");
   const session = createSession({});
   const model = { key: "claude", provider: "anthropic", name: "Claude", version: "1", runtime: "claude", id: "claude" };
-  const config = { models: [model], roles: {}, supervisorConnectors: [connector] } as unknown as TackConfig;
+  const config = { models: [model], roles: {}, connections: [connector] } as unknown as TackConfig;
   const server = createSupervisorServer(session.id, config, "/nonexistent/config.ts", { connectorRunner: async function* () { yield { type: "text", text: "done" }; } });
   const [ct, st] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1" });
   await Promise.all([client.connect(ct), server.connect(st)]);
-  const call = (mode: "read" | "write") => client.callTool({ name: "use_connector", arguments: { connector: "docs", task: "test", mode } });
+  const call = (mode: "read" | "write") => client.callTool({ name: "use_connection", arguments: { connection: "docs", task: "test", mode } });
   expect((await call("read")).isError).not.toBe(true);
   expect((await call("write")).isError).toBe(true);
   approveSessionPlan(session.id);

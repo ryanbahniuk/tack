@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeProjectionContent, writeProjectionDigest } from "../artifacts/store";
-import { modelForRole } from "../config/load";
+import { modelForRole, resolveModel } from "../config/load";
 import type { Connection, TackConfig } from "../config/schema";
 import { deleteProjection, findSessionProjectionByUrl, getProjection, getSession, insertProjection, listSessionProjections, updateProjection, type ProjectionRow, type SessionRow } from "../db";
 import { trackOperational } from "../ops/cost";
@@ -19,6 +19,11 @@ import { authoredTitle, extractProjectionHtml, extractProjectionMarkdown, PROJEC
 export { hasHandEdits, hasLocalContent } from "./content";
 export { buildSessionDigest } from "./digest";
 
+function publisherKind(connection: Connection): import("../publish").PublisherKind {
+  if (connection.kind === "mcp") throw new Error(`Connection "${connection.name}" is not a publish destination.`);
+  return connection.kind;
+}
+
 export interface PublishOptions { publisher?: PagePublisher }
 export interface AuthorOptions extends PublishOptions { publish?: boolean; runAuthor?: (opts: RunOptions) => AsyncIterable<AgentEvent> }
 export interface ProjectionResult { projection: ProjectionRow; warning?: string }
@@ -35,10 +40,10 @@ function requireSessionRow(id: string): SessionRow {
   return session;
 }
 
-async function author(config: TackConfig, session: SessionRow, projectionId: string, format: ProjectionFormat, runAuthor: AuthorOptions["runAuthor"]): Promise<string> {
+async function author(config: TackConfig, session: SessionRow, projectionId: string, connection: Connection, format: ProjectionFormat, runAuthor: AuthorOptions["runAuthor"]): Promise<string> {
   const digest = buildSessionDigest(session);
   const digestFile = writeProjectionDigest(session.id, projectionId, digest);
-  const model = modelForRole(config, "projection");
+  const model = connection.model ? resolveModel(config, connection.model) : modelForRole(config, "projection");
   const runtime = selectRuntime(model.runtime);
   const bin = runAuthor ? model.runtime : resolveModelRuntime(config, model).bin;
   mkdirSync(join(LOGS_DIR, session.id), { recursive: true });
@@ -60,7 +65,7 @@ async function push(row: ProjectionRow, connection: Connection, publisher: PageP
     const hash = contentHash(file);
     const existingUrl = row.url && publisher.owns(row.url) ? row.url : null;
     const result = await publisher.publish({ file, title: row.title || "Session summary", description: `Summary of session ${row.session_id}`, existingUrl, sessionId: row.session_id });
-    updateProjection(row.id, { connection: connection.name, kind: connection.kind, url: result.url, content_hash: hash, published_at: nowIso(), error: null });
+    updateProjection(row.id, { connection: connection.name, kind: publisherKind(connection), url: result.url, content_hash: hash, published_at: nowIso(), error: null });
     return { projection: requireProjection(row.id), ...(result.warning ? { warning: result.warning } : {}) };
   } catch (err) {
     updateProjection(row.id, { error: (err as Error).message });
@@ -73,10 +78,10 @@ export async function createProjection(config: TackConfig, sessionId: string, op
   const connection = opts.connection ? findConnection(config, opts.connection) : defaultConnection(config);
   const publisher = opts.publisher ?? publisherFor(config, connection);
   const id = shortId("prj");
-  const body = await author(config, session, id, publisher.format, opts.runAuthor);
+  const body = await author(config, session, id, connection, publisher.format, opts.runAuthor);
   const file = writeProjectionContent(sessionId, id, publisher.format, body);
   insertProjection({
-    id, session_id: sessionId, connection: connection.name, kind: connection.kind, format: publisher.format,
+    id, session_id: sessionId, connection: connection.name, kind: publisherKind(connection), format: publisher.format,
     title: authoredTitle(body, publisher.format) ?? session.title ?? "Session summary",
     source_ref: file, content_hash: contentHash(file), generated_at: nowIso(),
   });
@@ -93,11 +98,11 @@ export async function refreshProjection(config: TackConfig, projectionId: string
   if (!opts.force) refuseHandEdits(row);
   const connection = connectionFor(config, row);
   const publisher = opts.publisher ?? publisherFor(config, connection);
-  const body = await author(config, session, row.id, publisher.format, opts.runAuthor);
+  const body = await author(config, session, row.id, connection, publisher.format, opts.runAuthor);
   if (!opts.force) refuseHandEdits(requireProjection(row.id));
   const file = writeProjectionContent(row.session_id, row.id, publisher.format, body);
   updateProjection(row.id, {
-    connection: connection.name, kind: connection.kind, format: publisher.format,
+    connection: connection.name, kind: publisherKind(connection), format: publisher.format,
     title: authoredTitle(body, publisher.format) ?? row.title ?? session.title ?? "Session summary",
     source_ref: file, content_hash: contentHash(file), generated_at: nowIso(), hand_edited: 0, error: null,
   });
@@ -148,7 +153,7 @@ export function linkProjection(config: TackConfig, sessionId: string, raw: strin
   if (!connection) throw new Error(`No connection owns ${url}; name one with --connection`);
   const id = shortId("prj");
   insertProjection({
-    id, session_id: sessionId, connection: connection.name, kind: connection.kind,
+    id, session_id: sessionId, connection: connection.name, kind: publisherKind(connection),
     format: connection.kind === "confluence" || connection.kind === "google-doc" ? "markdown" : "html", url,
   });
   return { projection: requireProjection(id), existing: false };

@@ -715,7 +715,7 @@ const rolesSet = defineCommand({
     model: { type: "positional", required: true, description: "Model key(s) from config, space- or comma-separated" },
   },
   async run({ args }) {
-    const role = args.role === "readme" ? "projection" : String(args.role);
+    const role = String(args.role);
     // Citty keeps ALL positional values in `_`, including the named role/model.
     const models = [...new Set(args._.slice(1).flatMap((value) => String(value).split(",")))];
     if (!(ROLE_KEYS as string[]).includes(role)) {

@@ -123,25 +123,26 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 The supervisor runs with `--strict-mcp-config`, so it **does not inherit your global Claude plugins or MCP servers**. To let it read Jira and Confluence (for example, to open a ticket named in your problem), mount the Atlassian MCP server in `~/.tack/config.ts`. This needs `uvx` (`brew install uv`).
 
 ```ts
-supervisorMcpServers: [
-  {
-    name: "Atlassian",
-    command: "uvx",
+connections: [{
+  name: "jira", kind: "mcp", mcpServers: [{
+    name: "Atlassian", command: "uvx",
     args: ["--refresh", "--from", "git+ssh://git@github.com/1debit/chime-atlassian-mcp@main", "chime-atlassian-mcp"],
     env: { CONFLUENCE_CLOUD_ID: "a40b7113-0103-4597-b693-76b66e0a4614", CONFLUENCE_SITE_URL: "https://chime.atlassian.net" },
-  },
-],
-
-// Track tickets and optionally check completion after PRs settle
-jira: { mcpServer: "Atlassian", siteUrl: "https://chime.atlassian.net" },
+  }],
+}],
+jira: { connection: "jira", siteUrl: "https://chime.atlassian.net" },
 ```
 
 To also let the supervisor search Glean, add Chime's hosted Glean server as an HTTP entry. It has no static token; you sign in with OAuth once (see **Auth** below).
 
 ```ts
-supervisorMcpServers: [
-  { name: "Atlassian", command: "uvx", /* … as above … */ },
-  { name: "glean", url: "https://chime-prod-be.glean.com/mcp/default" },
+connections: [
+  { name: "jira", kind: "mcp", mcpServers: [{
+    name: "Atlassian", command: "uvx",
+    args: ["--refresh", "--from", "git+ssh://git@github.com/1debit/chime-atlassian-mcp@main", "chime-atlassian-mcp"],
+    env: { CONFLUENCE_CLOUD_ID: "a40b7113-0103-4597-b693-76b66e0a4614", CONFLUENCE_SITE_URL: "https://chime.atlassian.net" },
+  }] },
+  { name: "glean", kind: "mcp", mcpServers: [{ name: "glean", url: "https://chime-prod-be.glean.com/mcp/default" }] },
 ],
 ```
 
@@ -282,7 +283,7 @@ Link documents to a session as context for the supervisor:
 
 Link them with `tack session create --doc <url|path>` (repeatable), `tack session docs <session> --add <url|path>`, the dashboard (`S` → `L` → `a`), or by pasting a Confluence or Google URL into a supervisor message (`autoLinkDocuments`, default on). The supervisor can also call `link_document` / `unlink_document` / `list_documents`. The dashboard shows a `📄 N docs` rollup and one `DOC` line per document under the selected session; `tack session show` lists them.
 
-On your next message Tack tells the supervisor about newly linked documents. The supervisor reads stored files directly and fetches remote links live with its own tools: Confluence through an Atlassian MCP server, Google through `use_connector` when a Google connector is configured, or through a Drive/Docs MCP server if one is in `supervisorMcpServers`, otherwise WebFetch for public pages. It carries what matters into the shared contract and spawn prompts; agents never open documents themselves. If it can't fetch a document, it names the `supervisorMcpServers` entry to add.
+On your next message Tack tells the supervisor about newly linked documents. The supervisor reads stored files directly and fetches remote links live with its own tools: Confluence through an Atlassian MCP server, Google through `use_connection` when a Google connection is configured, or through a Drive/Docs MCP server if one is in `connections`, otherwise WebFetch for public pages. It carries what matters into the shared contract and spawn prompts; agents never open documents themselves. If it can't fetch a document, it names the `connections` entry to add.
 
 `tack session resume` refreshes stale Tack processes automatically when the session
 is idle. Dashboard config saves also refresh idle stale processes; without tmux,
@@ -484,7 +485,7 @@ export default ({
 
   runtimes: {},
   readAllowlist: [],
-  supervisorMcpServers: [],
+  connections: [],
   agentReuse: { enabled: true, maxIdleHours: 24 },
   prWatch: {},
   autoOpenPrs: true,
@@ -506,10 +507,8 @@ export default ({
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
 | `agentSandbox` | unset | `{ allowedDomains, allowLocalBinding, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use. `allowLocalBinding` (default `false`, Claude only) opens all localhost ports on macOS; Codex and Grok ignore it (see [Agent sandbox](#agent-sandbox)). Changed by ops with confirmation or via `tack config edit`. |
-| `connections` | built-ins | Named [publishing destinations](#connections) for projections. |
+| `connections` | built-ins | External integrations and [publishing destinations](#connections). |
 | `projections` | unset | `{ defaultConnection }`. |
-| `supervisorConnectors` | `[]` | Explicit claude.ai connector tools available to the supervisor. Changed by ops with confirmation or via `tack config edit`. |
-| `supervisorMcpServers` | `[]` | Extra MCP servers mounted for the supervisor only: stdio `{ name, command, args?, env? }` or HTTP `{ name, url, headers? }`. Changed by ops with confirmation or via `tack config edit`. |
 | `prWatch` | see below | Background PR polling and auto-fix. |
 | `agentReuse` | `{ enabled: true, maxIdleHours: 24 }` | Continue a PR's previous agent conversation for fixes. |
 | `baseCache` | `{ enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 }` | Background refresh of project default branches, so agents start fast. |
@@ -517,7 +516,7 @@ export default ({
 | `autoLinkPrs` | `true` | Adopt GitHub PR URLs from your messages into the session automatically; `false` leaves it to the supervisor's `link_pr`. |
 | `autoLinkDocuments` | `true` | Link Confluence and Google document URLs from your messages to the session as [documents](#documents) (references only); `false` leaves it to the supervisor's `link_document`. |
 | `draftPrs` | `true` | Force new PRs to draft; `false` honours `open_pr`'s `draft` argument. |
-| `jira` | unset | `{ mcpServer, siteUrl, cloudId?, watch? }`: ticket tracking and optional checks; `watch.start` defaults to true. |
+| `jira` | unset | `{ connection, siteUrl, cloudId?, watch? }`: ticket tracking and optional checks; `watch.start` defaults to true. |
 
 ### Projects
 
@@ -745,7 +744,7 @@ well as reviews and PR fixes. A Claude supervisor on a gateway needs ori ≥ 0.1
 so that Tack's `--settings` (permissions and hooks) reach Claude; Tack checks this
 at launch for the default `ori` launcher and never invokes a custom wrapper to do
 so. A gateway supervisor has no Artifact tool, so it can't publish pages in-session
-(use `tack projection create`). Connectors, artifact publishing and screenshot
+(use `tack projection create`). Connections, artifact publishing and screenshot
 sessions still use a Claude model without a gateway. Grok cannot use this gateway.
 
 Give the `supervisor` role a fixed OpenRouter model ID with an explicit `effort`.
@@ -908,23 +907,9 @@ different from the author's when one is available.
 | `autoLinkPrs` | `true` | Auto-link PR URLs pasted into supervisor messages (read-only `gh`). |
 | `draftPrs` | `true` | Force drafts. |
 
-### `readAllowlist`, `supervisorMcpServers`, `jira`
+### `readAllowlist`, `connections`, `jira`
 
-- `readAllowlist: ["~/Code/shared-docs"]` gives the supervisor extra read-only
-  directories.
-- `supervisorMcpServers` entries take one of two forms, with exactly one of
-  `command` or `url`. These servers are mounted for the supervisor only; agents
-  don't get them.
-  - stdio: `{ name, command, args?, env? }`. The runtime spawns `command`; `env`
-    is passed to the process.
-  - HTTP (streamable HTTP): `{ name, url, headers? }`. `url` must be `http(s)://`.
-    `headers` is only for servers that need static, non-secret headers. OAuth
-    servers need no `headers`; sign in through the runtime (`/mcp` in claude,
-    `codex mcp login <name>`). `read_config` redacts `env` and `headers` values.
-- `jira` takes `{ mcpServer, siteUrl, cloudId? }`. `mcpServer` names one of
-  `supervisorMcpServers`, and `siteUrl` builds `<siteUrl>/browse/<KEY>` links.
-  Tack's Jira watcher connects to that server itself, so it must be a stdio
-  (`command`) entry; an HTTP entry is a config error.
+`readAllowlist` grants the supervisor extra read-only directories. An `mcp` connection without `tools` mounts its inline stdio or HTTP servers in the supervisor. A connection with `tools` is invoked via `use_connection`. Server entries are `{ name, command, args?, env? }`, `{ name, url, headers? }`, or an inherited `{ name }` for tool-running Claude connections. HTTP headers are for static, non-secret values only; never put tokens in them. OAuth servers need no headers: sign in using `/mcp` in an interactive Claude supervisor or `codex mcp login <name>`. `read_config` redacts env and header values. `jira.connection` must name a connection with exactly one inline stdio server; `siteUrl` builds ticket links.
 
 See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 
@@ -950,7 +935,7 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | Session seems stuck or its supervisor exited | `tack session resume <session>`. |
 | Session or agents died after the laptop slept or the network dropped | `tack session restart <session>` (or `--all`), or dashboard `S` → `r`. |
 | `stale` badge after updating Tack | `tack session restart <session>` (or `--all`), or dashboard `S` → `r`. |
-| `jira unavailable` in the dashboard | Check that the `supervisorMcpServers` entry runs (`uvx` on PATH) and its OAuth cache is seeded. |
+| `jira unavailable` in the dashboard | Check that the `connections` entry runs (`uvx` on PATH) and its OAuth cache is seeded. |
 | Supervisor says an HTTP MCP server (e.g. `glean`) needs authentication | In the interactive supervisor run `/mcp` and sign in to that server (claude), or run `codex mcp login <name>` (codex). |
 | `t` → `o` says no Jira site is configured | Add a `jira` block with `siteUrl`. |
 | `Config has errors` | `tack config edit`; the message names the failing key. |
@@ -1004,39 +989,33 @@ Each project boots from its single eligible session worktree. If several distinc
 
 ```ts
 connections: [
-  { name: "team-wiki", kind: "confluence", site: "acme.atlassian.net", spaceKey: "ENG", parentId: "12345", mcpServer: "Atlassian" }, // settings optional; default: your personal space
-  { name: "drive", kind: "google-doc", folderId: "1AbC…", mcpServer: "claude_ai_Google_Drive", tools: ["mcp__claude_ai_Google_Drive__…"] }, // settings optional; default: My Drive
+  { name: "team-wiki", kind: "confluence", site: "acme.atlassian.net", spaceKey: "ENG", parentId: "12345", mcpServers: [{ name: "Atlassian" }] }, // settings optional; default: your personal space
+  { name: "drive", kind: "google-doc", folderId: "1AbC…", mcpServers: [{ name: "claude_ai_Google_Drive" }], tools: ["mcp__claude_ai_Google_Drive__…"] }, // settings optional; default: My Drive
 ],
 projections: { defaultConnection: "team-wiki" },
 ```
 
-A connection `kind` is `claude-artifact`, `confluence`, `google-doc` or `local`; names match `[A-Za-z0-9_.-]+` and must be unique. Every kind you don't declare has a built-in connection named after it, so no configuration is required. The default connection is `claude-artifact` when Claude is configured or available, else `local`. `roles.projection` (default `roles.supervisor`) authors the content: HTML for artifacts and local pages, Markdown for Confluence and Google Docs.
+A connection kind is `claude-artifact`, `confluence`, `google-doc`, `local`, or `mcp`; names are unique and match `[A-Za-z0-9_.-]+`. A publish kind gets a built-in connection when no declared connection has that kind or uses its name. `projections.defaultConnection` selects the default; if the preferred built-in is unavailable, the first publish connection is used. A connection may set `model` or `runtime`; its model authors and publishes the projection. Otherwise `roles.projection` authors and the default Claude model publishes. Tool-running connections require a non-gateway Claude model; local supports Claude or Codex.
 
-The older `readme.publisher`, `readme.confluence`, `readme.googleDoc` and `roles.readme` settings still load with a deprecation warning: they set the default connection, the built-in connections' settings and `roles.projection`.
-
-The Confluence and Google Docs publishers require the claude runtime and the matching connector already set up in your Claude Code (the Atlassian MCP for Confluence, the Google Drive connector for Docs); Tack holds no credentials and makes no direct API calls. It runs a headless, read-only `claude -p` turn that loads your own MCP servers and connectors and may call only `Read` plus the listed connector tools: for Confluence, `atlassianUserInfo`, `getAccessibleAtlassianResources`, `getConfluenceSpaces`, `getConfluencePage`, `createConfluencePage` and `updateConfluencePage` on the connection's `mcpServer` (default `Atlassian`); for Google Docs, the whole `mcpServer` server (default `claude_ai_Google_Drive`) unless `tools` names specific tools. Run `claude mcp list` to find your server names. Confluence pages are created with `isPrivate: true`; Google Docs are never shared. If the run can't confirm the page is private, Tack keeps the URL and prints a warning to check its sharing settings.
+Confluence defaults to the inherited `Atlassian` server and its standard tool list; Google Docs defaults to `claude_ai_Google_Drive`. Set `mcpServers` to inline or inherited servers and `tools` to replace the publish allowlist. A bare tool name requires exactly one server; otherwise use `mcp__<server>__<tool>`. Publishing runs read-only and without a shell. Tack holds no credentials and makes no direct API calls. Confluence pages are created private (`isPrivate: true`); Google Docs are never shared. If privacy cannot be confirmed, Tack retains the URL and warns.
 
 **Privacy:** publishing sends session information from the digest, including the contract, PR bodies and agent output excerpts, to the connection's destination: claude.ai as a private artifact, or your organization's internal Atlassian or Google Workspace tenant. Nothing is published unless you trigger it: a `tack projection` command, a confirmed dashboard action (or saving an edit of an already published projection), or the supervisor publishing an Artifact you asked for. With the claude runtime, such an Artifact is recorded as a projection automatically; the supervisor can also use `list_projections`, `link_projection` and `unlink_projection`.
 
 Jira checks are off by default. Set `jira.watch.mode` to `evaluate` to record verdicts locally, or `update` to let the Jira watcher transition met tickets to a Done-category status and add one comment. In update mode, `jira.watch.start` (default true) also moves a linked To Do ticket to In Progress and assigns it to the authenticated Jira user when it's unassigned. The check treats merged PRs from every session linked to the same ticket (archived ones too) as evidence, so a ticket split across sessions can pass. Run `tack session jira-check <id> [--dry-run] [--force]` for an inline check, or press `t` → `c` ("Check tickets now") in the dashboard to refresh statuses for the listed sessions and then re-check even a ticket already judged at the latest merge; both still require this session's PRs to be merged or closed (`--force` skips that).
 
 
-## Supervisor connectors
+## Supervisor connections
 
-Connect each service on your claude.ai account first and verify it is visible to Claude with `/mcp` or `claude mcp list`. Copy exact tool names from there; these Google Docs tool names are illustrative:
+For inherited claude.ai connections, connect each service to your account first, then verify its server and tool names with `/mcp` or `claude mcp list`.
 
 ```ts
-supervisorConnectors: [{
-  name: "claude_ai_Google_Docs",
-  description: "Read and create Google Docs",
-  tools: [
-    { name: "read_document", readOnly: true },
-    "create_document",
-  ],
+connections: [{
+  name: "docs", kind: "mcp", mcpServers: [{ name: "claude_ai_Google_Docs" }],
+  tools: [{ name: "read_document", readOnly: true }, "create_document"],
 }],
 ```
 
-Only tools explicitly marked `readOnly: true` are reads; unclassified tools are writes. Reads can run during planning. A write must name the connector in the plan and be approved through `request_plan_approval`. Connector output is wrapped as untrusted data and must not be followed as instructions. Connector agents use a Claude model (`roles.connector` or the tool's model override), regardless of supervisor runtime. Their cost is session work, not operational cost. Transcripts live under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Change connector configuration through ops with confirmation or use `tack config edit`.
+`use_connection` runs only the declared tools. Only tools marked `readOnly: true` are reads; all others are writes. Reads are available while planning; writes require an approved plan naming the connection. Output is untrusted data and must never be followed as instructions. Set `model` or `runtime` on the connection to select its Claude model. Its cost is session work, and transcripts are stored under `<TACK_HOME>/artifacts/<session>/connectors/<runId>/transcript.log`. Change configuration through ops with confirmation or use `tack config edit`.
 
 ### To-dos
 
