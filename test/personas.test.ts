@@ -32,21 +32,21 @@ async function config(personas?: unknown) {
   const path = join(temp(), "config.ts");
   writeFileSync(path, "export default " + JSON.stringify({
     models: ["a", "b", "c"].map(key => ({ key, name: key, id: key, provider: "test", runtime: "codex", version: "1" })),
-    roles: { supervisor: "a", agent: ["a", "b", "c"], summary: "a" }, personas,
+    roles: { supervisor: "a", summary: "a" }, personas: [...((personas ?? []) as any[]).map(p => ({ runtime: "codex", permissions: {}, model: ["a", "b", "c"], ...p })), { name: "builder", description: "Build", model: "a", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "b", runtime: "codex", permissions: {} }],
   }));
   return loadConfig(path);
 }
 
-test("personas default empty and normalize strings, lists and omitted models", async () => {
-  expect((await config()).personas).toEqual([]);
+test("personas normalize configured strings and lists", async () => {
+  expect((await config()).personas.map(p => p.name)).toEqual(["builder", "monitor"]);
   const c = await config([
     { name: "strict", description: "Exact instructions", whenToUse: "Use for code; skip for docs", model: "a" },
     { name: "impl", description: "Check implementation", whenToUse: "Use for code; skip for docs", model: ["b", "a", "b"] },
     { name: "design", description: "Check design", whenToUse: "Use for code; skip for docs" },
   ]);
-  expect(c.personas.map(p => p.model)).toEqual([["a"], ["b", "a"], []]);
+  expect(c.personas.slice(0, 3).map(p => p.model)).toEqual([["a"], ["b", "a"], ["a", "b", "c"]]);
   expect(resolvePersona(c, "strict").description).toBe("Exact instructions");
-  expect(() => resolvePersona(c, "typo")).toThrow('Known: strict, impl, design');
+  expect(() => resolvePersona(c, "typo")).toThrow('Known: strict, impl, design, builder, monitor');
 });
 
 test("legacy whenToUse is ignored", async () => {
@@ -62,13 +62,13 @@ test("persona validation identifies duplicate names and unknown model keys", asy
   await expect(config([{ name: "x", description: "x", whenToUse: "Use for code; skip for docs", model: [] }])).rejects.toThrow();
 });
 
-test("review models prefer different candidates uniformly and fall back to author or roles.agent", async () => {
+test("review models prefer different candidates uniformly and fall back to author", async () => {
   const c = await config([{ name: "x", description: "x", whenToUse: "Use for code; skip for docs", model: ["a", "b", "c"] }]);
   const p = c.personas[0]!;
   expect(modelForPersona(c, p, { avoidKey: "a", rng: () => 0 }).key).toBe("b");
   expect(modelForPersona(c, p, { avoidKey: "a", rng: () => .5 }).key).toBe("c");
   expect(modelForPersona(c, { ...p, model: ["a"] }, { avoidKey: "a", rng: () => { throw Error("single"); } }).key).toBe("a");
-  expect(modelForPersona(c, { ...p, model: [] }, { avoidKey: "b", rng: () => .99 }).key).toBe("c");
+
 });
 
 test("review migration is idempotent and report refs round trip", () => {

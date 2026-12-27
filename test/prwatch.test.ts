@@ -587,7 +587,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     const failed = fixAgent(prId, "failed", { postFixed: true, origin: "auto" });
     const model = { key: "test", name: "Test", runtime: "codex", id: "test" };
     const cfg = {
-      projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] },
+      projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] }, personas: ["builder", "monitor"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } })),
       prWatch: { enabled: true, autoPush: true, maxFixRunsPerDay: 1, allowAuthors: { bots: [], humans: [] } },
     } as unknown as TackConfig;
     const spies = [
@@ -650,7 +650,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     });
     const model = { key: "test", name: "Test", runtime: "codex", id: "test" };
     const cfg = {
-      projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] },
+      projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] }, personas: ["builder", "monitor"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } })),
       prWatch: { enabled: true, autoPush: true, maxFixRunsPerDay: 5, allowAuthors: { bots: ["cursor"], humans: ["alice"] } },
     } as unknown as TackConfig;
     const spies = [
@@ -737,7 +737,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     markPrFeedbackHandled(row.id, { replyUrl: `${PR_URL}#old` });
     const model = { key: "test", name: "Test", runtime: "codex", id: "test" };
     const cfg = {
-      projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] },
+      projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] }, personas: ["builder", "monitor"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } })),
       prWatch: { enabled: true, autoPush: true, reply: true, maxFixRunsPerDay: 5, allowAuthors: { bots: [], humans: [] } },
     } as unknown as TackConfig;
     const post = spyOn(prs, "postReviewThreadReply").mockResolvedValue(`${PR_URL}#new`);
@@ -788,7 +788,8 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     const model = { key: "test", id: "test", name: "Test", runtime: "codex", provider: "test", version: "1" } as const;
     const project = { name: "app", path: "/tmp", description: "Test" };
     const cfg = ConfigSchema.parse({ models: [model], projects: [project], roles: { agent: "test", supervisor: "test", summary: "test" } }) as unknown as TackConfig;
-    cfg.roles = { agent: ["test"], supervisor: ["test"], summary: ["test"] };
+    cfg.roles = { supervisor: ["test"], summary: ["test"], projection: ["test"] };
+    cfg.personas = ["builder", "monitor"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }));
     cfg.prWatch.maxFixRunsPerDay = 3;
     const spies = [
       spyOn(detached, "spawnAgentRunner").mockReturnValue(123),

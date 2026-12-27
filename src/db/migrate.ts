@@ -666,12 +666,19 @@ export function migrate(db: Database): void {
   );
   db.transaction(() => {
     for (const m of pending) {
+      const existingPersonas = m.version === 47
+        ? db.prepare("SELECT id, persona FROM agents WHERE kind IS NULL AND persona IS NOT NULL").all() as Array<{ id: string; persona: string }>
+        : [];
       if (m.sql.trim()) db.exec(m.sql);
       for (const c of m.addColumns ?? []) {
         const cols = db.prepare(`PRAGMA table_info(${c.table})`).all() as Array<{ name: string }>;
         if (!cols.some((col) => col.name === c.column)) db.exec(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.type}`);
       }
       if (m.postSql?.trim()) db.exec(m.postSql);
+      if (existingPersonas.length) {
+        const restorePersona = db.prepare("UPDATE agents SET persona = ? WHERE id = ?");
+        for (const row of existingPersonas) restorePersona.run(row.persona, row.id);
+      }
       m.run?.(db);
       record.run(m.version, m.name, nowIso());
     }
