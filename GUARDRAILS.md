@@ -130,6 +130,12 @@ Sources: `src/agent/execute.ts:runAgent`, `src/agent/continue.ts:prepareContinua
 | codex | `--approve-for-me` (workspace-write, automatic reviewer) | `src/runtimes/codex.ts:buildCmd` |
 | grok | `--always-approve --sandbox tack-agent` | `src/runtimes/grok.ts:grokFlags` |
 
+- Each spawn picks one model from the persona's `model` list, and the run uses that
+  model's runtime (`src/config/load.ts:modelForPersona`). A list may mix runtimes when
+  the persona omits `runtime`. Personas with `access: "write"` get the pre-action gate
+  (`tack gate check`) only on claude picks, as a `PreToolUse` hook
+  (`src/runtimes/claude.ts:buildCmd`). Codex and grok picks run ungated, and loading the
+  config prints one warning per such persona naming those models.
 - `continue_agent` needs an approved plan, a done or failed agent, the same runtime, and
   no open PR. It refuses PR-fix, verification and manual rows
   (`src/agent/continue.ts:prepareContinuation`).

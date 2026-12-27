@@ -72,7 +72,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   }
 
   const names = new Set<string>();
-  const personas = parsed.personas.map((persona) => {
+  const personas: ResolvedPersona[] = parsed.personas.map((persona) => {
     if (names.has(persona.name)) throw new Error(`Duplicate persona name "${persona.name}".`);
     names.add(persona.name);
     const model = [...new Set(typeof persona.model === "string" ? [persona.model] : persona.model)];
@@ -80,23 +80,23 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
       if (!byKey.has(key)) {
         throw new Error(`personas.${persona.name}.model = "${key}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
       }
-      if (byKey.get(key)!.runtime !== persona.runtime) throw new Error(`personas.${persona.name}.model = "${key}" uses runtime "${byKey.get(key)!.runtime}", not persona runtime "${persona.runtime}".`);
+      if (persona.runtime && byKey.get(key)!.runtime !== persona.runtime) throw new Error(`personas.${persona.name}.model = "${key}" uses runtime "${byKey.get(key)!.runtime}", not persona runtime "${persona.runtime}".`);
     }
-    if (persona.permissions.access === "write" && persona.runtime !== "claude") throw new Error(`personas.${persona.name}: write access requires runtime "claude" (got "${persona.runtime}").`);
-    return { ...persona, model };
+    return { ...persona, model, runtimes: [...new Set(model.map((key) => byKey.get(key)!.runtime))] };
   });
   if (!names.has("builder") && legacyAgent) {
     const model = [...new Set(Array.isArray(legacyAgent) ? legacyAgent : [legacyAgent])];
-    const first = byKey.get(model[0]!);
-    if (!first) throw new Error(`roles.agent = "${model[0]}" is not a defined model.`);
     for (const key of model) {
-      const candidate = byKey.get(key);
-      if (!candidate) throw new Error(`roles.agent = "${key}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
-      if (candidate.runtime !== first.runtime) throw new Error(`personas.builder.model = "${key}" uses runtime "${candidate.runtime}", not persona runtime "${first.runtime}".`);
+      if (!byKey.has(key)) throw new Error(`roles.agent = "${key}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
     }
-    personas.push({ name: "builder", description: "Implement the assigned task.", model, runtime: first.runtime, permissions: { access: "read", canOpenPr: false, network: "none" } });
+    personas.push({ name: "builder", description: "Implement the assigned task.", model, runtimes: [...new Set(model.map((key) => byKey.get(key)!.runtime))], permissions: { access: "read", canOpenPr: false, network: "none" } });
     names.add("builder");
     console.warn("! roles.agent is deprecated; configure the builder persona instead.");
+  }
+  for (const persona of personas) {
+    if (persona.permissions.access !== "write") continue;
+    const ungated = persona.model.map((key) => byKey.get(key)!).filter((m) => m.runtime !== "claude");
+    if (ungated.length) warnUngatedWriteOnce(persona.name, ungated);
   }
   for (const name of ["builder", "monitor"]) if (!names.has(name)) throw new Error(`Required persona "${name}" is missing.`);
 
@@ -295,6 +295,14 @@ export function modelForPersona(config: TackConfig, persona: ResolvedPersona,
   const different = candidates.filter((key) => key !== avoidKey);
   const keys = different.length ? different : candidates;
   return resolveModel(config, keys.length === 1 ? keys[0]! : keys[Math.floor(rng() * keys.length)]!);
+}
+
+const warnedUngatedWrite = new Set<string>();
+function warnUngatedWriteOnce(persona: string, models: Model[]): void {
+  const message = `! personas.${persona}: models ${models.map((m) => `${m.key} (${m.runtime})`).join(", ")} run without the pre-action gate; only claude models are gated.`;
+  if (warnedUngatedWrite.has(message)) return;
+  warnedUngatedWrite.add(message);
+  console.warn(message);
 }
 
 export const CHROME_PATH_DEPRECATION = "screenshots now use Claude in Chrome in an attended session; browser.chromePath is ignored";
