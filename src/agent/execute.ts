@@ -74,7 +74,7 @@ export function prepareAgent(input: {
     runtime: input.model.runtime,
     touches: input.touches ?? null,
     dependsOn: input.dependsOn ?? null,
-    kind: input.kind ?? null,
+    kind: input.kind ?? (input.fixOrigin ? "pr_fix" : input.reviewsAgentId || input.sessionPrId ? "review" : null),
     persona: input.persona,
     reviewsAgentId: input.reviewsAgentId,
     sessionPrId: input.sessionPrId ?? null,
