@@ -641,6 +641,18 @@ const migrations: Migration[] = [
         AND (SELECT origin FROM pr_fix_runs WHERE agent_id = agents.id ORDER BY created_at DESC, rowid DESC LIMIT 1) IS NULL
         AND EXISTS (SELECT 1 FROM pr_fix_runs WHERE agent_id = agents.id);
   ` },
+  { version: 49, name: "run_flags", sql: `
+    CREATE TABLE IF NOT EXISTS run_flags (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL,
+      resolved_at TEXT NULL
+    );
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

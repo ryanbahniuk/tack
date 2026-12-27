@@ -2235,3 +2235,32 @@ export function listMirrorPrs(host: string, sessionId: string): MirrorPrRow[] {
   return getDb().prepare(`SELECT * FROM mirror_prs WHERE origin_host = ? AND session_id = ? ORDER BY created_at`)
     .all(host, sessionId) as MirrorPrRow[];
 }
+
+export interface RunFlagRow {
+  id: string;
+  session_id: string;
+  agent_id: string;
+  reason: string;
+  severity: string;
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export function createRunFlag(input: { sessionId: string; agentId: string; reason: string; severity: string }): RunFlagRow {
+  const id = shortId("flag");
+  const db = getDb();
+  db.prepare(`INSERT INTO run_flags (id, session_id, agent_id, reason, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(id, input.sessionId, input.agentId, input.reason, input.severity, nowIso());
+  return db.prepare(`SELECT * FROM run_flags WHERE id = ?`).get(id) as RunFlagRow;
+}
+
+export function listPendingRunFlags(sessionId: string): RunFlagRow[] {
+  return getDb().prepare(`SELECT * FROM run_flags WHERE session_id = ? AND status = 'pending' ORDER BY created_at, rowid`)
+    .all(sessionId) as RunFlagRow[];
+}
+
+export function resolveRunFlag(id: string, status: "approved" | "rejected"): void {
+  getDb().prepare(`UPDATE run_flags SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
+    .run(status, nowIso(), id);
+}
