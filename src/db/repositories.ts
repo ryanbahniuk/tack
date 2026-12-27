@@ -184,6 +184,7 @@ export interface AgentRow {
   kind: AgentKind | null;
   persona: string | null;
   workspace_type: "manual" | "screenshot" | null;
+  fix_target_pr_id: string | null;
   reviews_agent_id: string | null;
   review_ref: string | null;
   /** For a `pr_fix` agent, the `session_prs.id` it is fixing (the PR a remote
@@ -203,7 +204,7 @@ export interface AgentRow {
 }
 
 export function isPrFixAgent(agent: AgentRow): boolean {
-  return agent.fix_origin !== null && agent.session_pr_id !== null && agent.workspace_type === null;
+  return agent.fix_target_pr_id !== null && agent.workspace_type === null;
 }
 
 export function isReviewAgent(agent: AgentRow): boolean {
@@ -594,8 +595,8 @@ export function createAgent(input: {
   const now = nowIso();
   const id = shortId("agt");
   db.prepare(
-    `INSERT INTO agents (id, session_id, project_name, status, model, runtime, prompt_ref, touches, depends_on, kind, persona, workspace_type, reviews_agent_id, session_pr_id, fix_origin, created_at, updated_at)
-     VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO agents (id, session_id, project_name, status, model, runtime, prompt_ref, touches, depends_on, kind, persona, workspace_type, reviews_agent_id, session_pr_id, fix_target_pr_id, fix_origin, created_at, updated_at)
+     VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.sessionId,
@@ -610,7 +611,8 @@ export function createAgent(input: {
     input.kind === "manual" || input.kind === "screenshot" ? input.kind : null,
     input.reviewsAgentId ?? null,
     input.sessionPrId ?? null,
-    input.fixOrigin ?? (input.kind === "pr_fix" ? "auto" : null),
+    input.kind === "pr_fix" || input.fixOrigin ? input.sessionPrId ?? null : null,
+    input.fixOrigin ?? null,
     now,
     now,
   );
@@ -1068,14 +1070,14 @@ export function setSessionPrWatchPid(sessionId: string, pid: number | null): voi
  * takes both up front; this is for callers that need to retag after the fact. */
 export function setAgentKind(id: string, kind: AgentKind | null, sessionPrId: string | null): void {
   getDb()
-    .prepare(`UPDATE agents SET kind = ?, session_pr_id = ?, workspace_type = ?, fix_origin = CASE WHEN ? THEN COALESCE(fix_origin, 'auto') ELSE NULL END, persona = CASE WHEN ? IS NOT NULL THEN NULL ELSE COALESCE(persona, 'builder') END, updated_at = ? WHERE id = ?`)
-    .run(kind, sessionPrId, kind === "manual" || kind === "screenshot" ? kind : null, kind === "pr_fix" ? 1 : 0, kind === "manual" || kind === "screenshot" ? kind : null, nowIso(), id);
+    .prepare(`UPDATE agents SET kind = ?, session_pr_id = ?, workspace_type = ?, fix_target_pr_id = ?, fix_origin = CASE WHEN ? THEN fix_origin ELSE NULL END, persona = CASE WHEN ? IS NOT NULL THEN NULL ELSE COALESCE(persona, 'builder') END, updated_at = ? WHERE id = ?`)
+    .run(kind, sessionPrId, kind === "manual" || kind === "screenshot" ? kind : null, kind === "pr_fix" ? sessionPrId : null, kind === "pr_fix" ? 1 : 0, kind === "manual" || kind === "screenshot" ? kind : null, nowIso(), id);
 }
 
 /** Every `pr_fix` agent spawned for one session PR, oldest first. */
 export function listPrFixAgents(sessionPrId: string): AgentRow[] {
   return getDb()
-    .prepare(`SELECT * FROM agents WHERE fix_origin IS NOT NULL AND session_pr_id = ? ORDER BY created_at ASC`)
+    .prepare(`SELECT * FROM agents WHERE fix_target_pr_id = ? ORDER BY created_at ASC`)
     .all(sessionPrId) as AgentRow[];
 }
 
@@ -1237,7 +1239,7 @@ export function claimPrFixAgentForReuse(
       `UPDATE agents SET continuation_prompt_ref = ?, continuation_started_at = NULL, model = ?, runtime = ?, error = NULL,
               status = 'pending', finished_at = NULL, post_fixed_at = NULL, fix_outcome = NULL,
               fix_pushed_sha = NULL, fix_origin = ?, updated_at = ?
-        WHERE id = ? AND fix_origin IS NOT NULL AND post_fixed_at IS NOT NULL AND status NOT IN ('pending', 'running')`,
+        WHERE id = ? AND fix_target_pr_id IS NOT NULL AND post_fixed_at IS NOT NULL AND status NOT IN ('pending', 'running')`,
     )
     .run(next.continuationPromptRef, next.model, next.runtime, next.origin, nowIso(), id);
   return claimed.changes ? before : null;

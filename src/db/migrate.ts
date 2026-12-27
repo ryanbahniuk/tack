@@ -632,6 +632,15 @@ const migrations: Migration[] = [
     UPDATE agents SET persona = 'builder' WHERE kind IS NULL OR kind = 'pr_fix';
     UPDATE agents SET fix_origin = 'auto' WHERE kind = 'pr_fix' AND fix_origin IS NULL;
   ` },
+  { version: 48, name: "agent_fix_target", sql: "", addColumns: [
+    { table: "agents", column: "fix_target_pr_id", type: "TEXT" },
+  ], postSql: `
+    UPDATE agents SET fix_target_pr_id = session_pr_id WHERE kind = 'pr_fix';
+    UPDATE agents SET fix_origin = NULL
+      WHERE kind = 'pr_fix' AND fix_origin = 'auto'
+        AND (SELECT origin FROM pr_fix_runs WHERE agent_id = agents.id ORDER BY created_at DESC, rowid DESC LIMIT 1) IS NULL
+        AND EXISTS (SELECT 1 FROM pr_fix_runs WHERE agent_id = agents.id);
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

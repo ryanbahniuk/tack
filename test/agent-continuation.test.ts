@@ -96,7 +96,7 @@ for (const refusal of ["session", "pending", "running", "stopped", "pr_fix", "op
     };
     if (refusal === "session") { const s = createSession({}); sessions.push(s.id); approveSessionPlan(s.id); sessionId = s.id; }
     if (["pending", "running", "stopped"].includes(refusal)) setAgentStatus(a.id, refusal as "pending");
-    if (refusal === "pr_fix") getDb().run("UPDATE agents SET fix_origin = 'auto', session_pr_id = ? WHERE id = ?", [pr.id, a.id]);
+    if (refusal === "pr_fix") getDb().run("UPDATE agents SET fix_origin = 'auto', session_pr_id = ?, fix_target_pr_id = ? WHERE id = ?", [pr.id, pr.id, a.id]);
     if (refusal === "open" || refusal === "draft") getDb().run("UPDATE session_prs SET state = ? WHERE id = ?", [refusal, pr.id]);
     if (refusal === "resume") getDb().run("UPDATE agents SET resume_ref = NULL WHERE id = ?", [a.id]);
     if (refusal === "worktree") setAgentWorktree(a.id, "/missing-continuation-worktree", "branch");

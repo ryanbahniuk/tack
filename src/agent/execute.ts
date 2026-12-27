@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
-import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel, roleModelKeys } from "../config/load";
+import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel } from "../config/load";
 import { unreadablePathDirs } from "../config/path-access";
 import { blockedTlsTrust } from "../config/tls-trust";
 import { claudeReadDenies } from "../config/claude-policy";
@@ -114,9 +114,7 @@ export async function* runAgent(
   // right away — before a worktree or a runtime run — with the remediation inline,
   // instead of a late `model_not_found` buried in the log. Unknown never blocks.
   const preflight = usablePreflight(options.preflight, model.key, model.runtime) ? options.preflight : undefined;
-  const offered = preflight ? { ok: preflight.modelOffered } : checkModelOffered(config, model, {
-    role: roleModelKeys(config, "agent").includes(model.key) ? "agent" : undefined,
-  });
+  const offered = preflight ? { ok: preflight.modelOffered } : checkModelOffered(config, model);
   if (offered.ok === false) {
     setAgentError(agent.id, offered.message);
     setAgentStatus(agent.id, "failed");
