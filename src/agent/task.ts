@@ -75,7 +75,7 @@ export async function runAgentTask(sessionId: string, agentId: string, command: 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const agent = getAgent(agentId);
-    if (!agent || agent.session_id !== sessionId || agent.kind === "screenshot") throw new Error("Task requires a worktree agent in this session.");
+    if (!agent || agent.session_id !== sessionId || agent.workspace_type === "screenshot") throw new Error("Task requires a worktree agent in this session.");
     if (!agent.worktree_path) throw new Error("Agent has no worktree_path for the task.");
     if (agent.worktree_path === primaryWorktreePath(sessionId, agent.project_name) &&
         getPrimaryLock(sessionId, agent.project_name)?.holder_agent_id !== agentId)

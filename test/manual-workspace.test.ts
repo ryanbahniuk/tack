@@ -100,7 +100,7 @@ function sessionFixture() {
   const config = ConfigSchema.parse({
     models: [model], projects: [{ name: "app", path: repo, description: "Test" }],
     roles: { agent: "test", supervisor: "test", summary: "test" },
-    personas: [{ name: "strict", description: "Find bugs", whenToUse: "Use for code; skip docs" }],
+    personas: [{ name: "strict", description: "Find bugs", model: ["test"], runtime: "codex", permissions: {} }, { name: "builder", description: "Build", model: ["test"], runtime: "codex", permissions: {} }],
   }) as unknown as TackConfig;
   return { repo, session, config };
 }

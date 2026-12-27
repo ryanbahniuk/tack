@@ -8,6 +8,7 @@ import {
   agentDependsOn,
   bumpAgentAttempt,
   getAgent,
+  isPrFixAgent,
   getPrimaryLock,
   getSessionPr,
   releasePrimaryLock,
@@ -52,7 +53,8 @@ export function isTransientError(message: string | null | undefined): boolean {
 export function spawnAgentRunner(sessionId: string, agentId: string, options: { resume?: boolean; preflight?: RunnerPreflight } = {}): number {
   // Refuse up front so no detached process (or pid) is ever attached to a manual row.
   const row = getAgent(agentId);
-  if (row?.kind === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
+  if (row?.workspace_type === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
+  if (row?.workspace_type === "screenshot") throw new Error(`Agent ${agentId} is an attended screenshot session and cannot run headless.`);
   mkdirSync(join(LOGS_DIR, sessionId), { recursive: true });
   const fd = openSync(join(LOGS_DIR, sessionId, `${agentId}.runner.log`), "a");
   const { command, args } = selfInvocation();
@@ -95,7 +97,8 @@ export async function runAgentToCompletion(agentId: string, config: TackConfig, 
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
   // Before stamping a pid: a manual row must never look like it has a live runner.
-  if (agent.kind === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
+  if (agent.workspace_type === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
+  if (agent.workspace_type === "screenshot") throw new Error(`Agent ${agentId} is an attended screenshot session and cannot run headless.`);
   const controller = new AbortController();
   const onSignal = () => controller.abort();
   process.once("SIGTERM", onSignal);
@@ -138,13 +141,13 @@ async function runAgentLoop(agentId: string, config: TackConfig, options: { resu
     })); } catch (error) {
       if (signal?.aborted) return;
       if (error instanceof PrimaryWorktreeLocked) {
-        if (agent.kind !== "pr_fix") setAgentStatus(agentId, "pending");
+        if (!isPrFixAgent(agent)) setAgentStatus(agentId, "pending");
         setAgentActivity(agentId, `waiting for primary worktree held by ${error.holder.holder_agent_id}`);
         await sleep(3000);
         attempt--;
         continue;
       }
-      if (agent.kind === "pr_fix") {
+      if (isPrFixAgent(agent)) {
         setAgentError(agentId, error instanceof Error ? error.message : String(error));
         setAgentStatus(agentId, "failed");
         const current = getAgent(agentId);
@@ -158,7 +161,7 @@ async function runAgentLoop(agentId: string, config: TackConfig, options: { resu
       }
     }
     const row = getAgent(agentId);
-    if (row?.kind === "pr_fix" && row.worktree_path === primaryWorktreePath(row.session_id, row.project_name) &&
+    if (row && isPrFixAgent(row) && row.worktree_path === primaryWorktreePath(row.session_id, row.project_name) &&
         getPrimaryLock(row.session_id, row.project_name)?.holder_agent_id === row.id) {
       while (true) {
         if (signal?.aborted) return;

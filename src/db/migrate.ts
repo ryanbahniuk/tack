@@ -624,6 +624,14 @@ const migrations: Migration[] = [
   } },
   { version: 46, name: "remote_request_ids", sql: "", addColumns: [{ table: "sessions", column: "client_request_id", type: "TEXT" }],
     postSql: "CREATE UNIQUE INDEX IF NOT EXISTS sessions_client_request_id ON sessions(client_request_id) WHERE client_request_id IS NOT NULL" },
+  { version: 47, name: "agent_persona_records", sql: "", addColumns: [
+    { table: "agents", column: "persona", type: "TEXT" },
+    { table: "agents", column: "workspace_type", type: "TEXT" },
+  ], postSql: `
+    UPDATE agents SET workspace_type = kind WHERE kind IN ('manual', 'screenshot');
+    UPDATE agents SET persona = 'builder' WHERE kind IS NULL OR kind = 'pr_fix';
+    UPDATE agents SET fix_origin = 'auto' WHERE kind = 'pr_fix' AND fix_origin IS NULL;
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

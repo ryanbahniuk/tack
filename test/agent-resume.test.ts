@@ -26,7 +26,7 @@ for (const kind of ["claude", "codex"] as const) {
       sessions.push(session.id);
       const model: Model = { key: "test", id: "test-model", runtime: kind, provider: "test", name: "Test", version: "1" };
       const project = { name: "test", path: "/tmp", description: "Test" };
-      const config = { models: [model], projects: [project], roles: { agent: model.key } } as TackConfig;
+      const config = { models: [model], projects: [project], roles: { agent: model.key }, personas: [{ name: "builder", description: "Build", model: [model.key], runtime: kind, permissions: { access: "read", canOpenPr: false, network: "none" } }] } as TackConfig;
       const agent = prepareAgent({ session, project, model, prompt: "Original task" });
       if (mode !== "no handle") setAgentResumeRef(agent.id, "prior-conversation");
       mocks.push(spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }));
@@ -62,7 +62,7 @@ test("routed model is saved with transcript changes and cleared before the next 
   sessions.push(session.id);
   const model: Model = { key: "test", id: "test-model", runtime: "claude", provider: "test", name: "Test", version: "1" };
   const project = { name: "test", path: "/tmp", description: "Test" };
-  const config = { models: [model], projects: [project], roles: { agent: model.key } } as TackConfig;
+  const config = { models: [model], projects: [project], roles: { agent: model.key }, personas: [{ name: "builder", description: "Build", model: [model.key], runtime: "claude", permissions: { access: "read", canOpenPr: false, network: "none" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "Task" });
   mocks.push(spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }));
   mocks.push(spyOn(resolution, "resolveRuntime").mockReturnValue({ kind: "claude", bin: "claude", version: "test", policy: "off", satisfied: true }));

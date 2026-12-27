@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { TackConfig } from "../config/schema";
 import { resolveModel } from "../config/load";
-import { getAgent, getDb, getSession, listSessionPrs } from "../db";
+import { getAgent, isPrFixAgent, getDb, getSession, listSessionPrs } from "../db";
 import { writeContinuationPrompt } from "../artifacts/store";
 import { checkModelOffered } from "../runtimes/availability";
 import { uuid } from "../util/id";
@@ -15,12 +15,12 @@ export function prepareContinuation(sessionId: string, agentId: string, prompt: 
   const agent = getAgent(agentId);
   if (!agent || agent.session_id !== sessionId)
     throw new Error("Agent is not in this session; use spawn_agent for a new unit.");
-  if (agent.kind === "manual")
+  if (agent.workspace_type === "manual")
     throw new Error("Manual workspaces are the human's own edits with no agent conversation, so they can't be continued. " +
       "Open its PR with open_pr when the human asks, or spawn_agent for new agent work.");
   // Review agents may answer follow-up questions in the same conversation.
-  if (agent.kind === "pr_fix") throw new Error("PR-fix agents cannot be continued directly; use fix_pr.");
-  if (agent.kind === "screenshot") throw new Error("Screenshot agents cannot be continued; run screenshot_pr again.");
+  if (isPrFixAgent(agent)) throw new Error("PR-fix agents cannot be continued directly; use fix_pr.");
+  if (agent.workspace_type === "screenshot") throw new Error("Screenshot agents cannot be continued; run screenshot_pr again.");
   if (agent.status !== "done" && agent.status !== "failed")
     throw new Error(`Agent is ${agent.status}; use wait_for_agents before continue_agent (only done/failed agents qualify).`);
   if (listSessionPrs(sessionId).some(p => p.agent_id === agentId && ["open", "draft"].includes(p.state ?? "")))
