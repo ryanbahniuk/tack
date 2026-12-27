@@ -47,6 +47,7 @@ export interface RunOptions {
   readOnly?: boolean;
   /** Apply agent-specific sandbox restrictions for a read-only agent run. */
   agentSandbox?: boolean;
+  gateCheck?: { command: string; args: string[] };
   /** Tools explicitly permitted for a headless read-only run. */
   allowTools?: string[];
   /** Optional writable page-source directories for attended read-only runs.

@@ -430,7 +430,11 @@ export class ClaudeRuntime implements Runtime {
     } else {
       cmd.push(...PERMISSION_ARGS);
       if (!opts.enableChrome) cmd.push("--disallowedTools", BROWSER_DENY.join(","));
-      cmd.push("--settings", JSON.stringify(agentSandboxSettings(opts.sandbox)));
+      const settings = agentSandboxSettings(opts.sandbox);
+      cmd.push("--settings", JSON.stringify({
+        ...settings,
+        ...(opts.gateCheck ? { hooks: { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: shellJoin([opts.gateCheck.command, ...opts.gateCheck.args]) }] }] } } : {}),
+      }));
       const human = humanSandboxPaths(opts.sandbox);
       for (const dir of new Set([...human.readPaths, ...human.writePaths])) cmd.push("--add-dir", dir);
     }

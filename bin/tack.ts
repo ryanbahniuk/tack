@@ -18,6 +18,7 @@ import { startRemoteReview } from "../src/session/review";
 import { setPrFix } from "../src/session/pr-fix";
 import { parseSupervisorCommand } from "../src/supervisor/command-prompt";
 import { writeGuardDecision } from "../src/supervisor/write-guard";
+import { gateCheck } from "../src/gate/check";
 import { defineCommand, runMain } from "citty";
 import pc from "picocolors";
 import { createInterface } from "node:readline/promises";
@@ -2403,10 +2404,27 @@ const hostCheck = defineCommand({
 
 const host = defineCommand({ meta: { name: "host", description: "Manage remote Tack hosts" }, subCommands: { add: hostAdd, check: hostCheck } });
 
+const gateCheckCommand = defineCommand({
+  meta: { name: "check", description: "Check a tool call against pending run flags" },
+  args: { sessionId: { type: "positional", required: true }, agentId: { type: "positional", required: true } },
+  async run({ args }) {
+    try {
+      const result = gateCheck(await Bun.stdin.text(), args.sessionId, args.agentId);
+      if (result.message) console.error(result.message);
+      process.exitCode = result.code;
+    } catch (error) {
+      console.error(`Gate check failed; this action needs human approval: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 2;
+    }
+  },
+});
+const gate = defineCommand({ meta: { name: "gate", description: "Check agent tool calls" }, subCommands: { check: gateCheckCommand } });
+
 const main = defineCommand({
   meta: { version: TACK_VERSION, name: "tack", description: "Runtime-neutral supervisor over Claude Code and Codex" },
   subCommands: {
     init,
+    gate,
     todo,
     host,
     ops,
