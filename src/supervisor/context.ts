@@ -56,7 +56,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
         const model = (config.models ?? []).find(m => m.key === key);
         return `${key} (${model ? modelFamily(model.id) : "unknown family"})`;
       }).join(", ");
-      return `- ${persona.name}: ${persona.description}; runtime: ${persona.runtime}; permissions: access=${persona.permissions.access}, canOpenPr=${persona.permissions.canOpenPr}, network=${persona.permissions.network}; model families: ${models}`;
+      return `- ${persona.name}: ${persona.description}; ${persona.runtimes.length === 1 ? "runtime" : "runtimes"}: ${persona.runtimes.join(", ")}; permissions: access=${persona.permissions.access}, canOpenPr=${persona.permissions.canOpenPr}, network=${persona.permissions.network}; model families: ${models}`;
     }),
     "",
     "## Your tools (the `tack-supervisor` MCP server)",

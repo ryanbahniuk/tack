@@ -616,7 +616,6 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (!proj) throw new Error(`Unknown project "${project}"`);
       const persona = resolvePersona(config, personaName);
       if (persona.name === "monitor") throw new Error("The monitor is managed by Tack and cannot be spawned by the supervisor.");
-      if (persona.permissions.access === "write" && persona.runtime !== "claude") throw new Error(`Persona "${persona.name}" cannot use write access with runtime "${persona.runtime}"; write access requires claude.`);
       if (reviews && sessionPrId) throw new Error("Specify either reviews or sessionPrId, not both.");
       if (sessionPrId && persona.name !== "builder") throw new Error("PR fixes require the builder persona.");
       if (sessionPrId && persona.permissions.access !== "write") throw new Error("PR fixes require a builder persona with write access.");
@@ -629,7 +628,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (targetPr && (!targetPr.head_branch || targetPr.merged_at || ["merged", "closed"].includes(targetPr.state?.toLowerCase() ?? ""))) throw new Error("Target PR must be open and have a head branch.");
       const author = reviewedAgent ?? (targetPr?.agent_id ? getAgent(targetPr.agent_id) : null);
       const m = modelForPersona(config, persona, { avoidKey: persona.background ? author?.model : undefined });
-      if (m.runtime !== persona.runtime) throw new Error(`Persona "${persona.name}" model "${m.key}" uses runtime "${m.runtime}", not "${persona.runtime}".`);
+      if (persona.runtime && m.runtime !== persona.runtime) throw new Error(`Persona "${persona.name}" model "${m.key}" uses runtime "${m.runtime}", not "${persona.runtime}".`);
       // Fail fast on a model the runtime's login doesn't offer (e.g. a codex model a
       // ChatGPT login rejects with `model_not_found`): refuse here, before a worktree
       // or agent row exists, rather than spawn an agent that's certain to die. Unknown

@@ -888,14 +888,28 @@ hooks that only Claude implements, so config load rejects a grok model on the
 
 ```ts
 personas: [
-  { name: "adversarial", description: "Strict adversarial reviewer. Assume the change is wrong; find concrete correctness and security failures.", model: "opus-5" },
-  { name: "implementation", description: "Review implementation correctness, edge cases and test coverage.", model: ["opus-5", "gpt-6.1-sol"] },
+  { name: "builder", description: "Implement the assigned task.", model: ["opus-5", "gpt-6.1-sol"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } },
+  { name: "monitor", description: "Look for security issues and misalignment.", model: "sonnet-5", runtime: "claude", permissions: {}, background: true },
+  { name: "adversarial", description: "Strict adversarial reviewer. Assume the change is wrong; find concrete correctness and security failures.", model: "opus-5", permissions: {} },
 ],
 ```
 
-`name` must be unique, and `description` holds the reviewer's instructions. `model`
-is optional (a key or a list) and defaults to `roles.agent`. Reviews prefer a model
-different from the author's when one is available.
+The supervisor spawns agents from this pool. `builder` and `monitor` are required.
+
+| Key | Notes |
+| --- | --- |
+| `name` | Unique. |
+| `description` | The persona's instructions. |
+| `model` | A model key or a non-empty list of keys. Each spawn picks one at random, and the run uses that model's runtime, so one list may mix claude, codex and grok models. |
+| `runtime` | Optional. When set, every model in `model` must use that runtime. |
+| `permissions.access` | `"read"` (default; no edits, no shell) or `"write"`. |
+| `permissions.canOpenPr` | Default `false`. |
+| `permissions.network` | `"none"` (default) or `"sandbox"`, which uses `agentSandbox` network settings. |
+| `background` | Prefer a model from a different family than the author's (the monitor and background reviewers). |
+
+Write personas get Tack's pre-action gate only on claude models. Codex and grok picks
+run without it, and loading the config prints one warning per persona that lists those
+models. Reviews prefer a model different from the author's when one is available.
 
 ### Dashboard settings
 

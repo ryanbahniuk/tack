@@ -32,10 +32,11 @@ function config(): TackConfig {
       { key: "codex", id: "gpt-6.1-sol", name: "Codex", runtime: "codex", provider: "openai", version: "6" },
     ],
     personas: [
-      { name: "builder", description: "Build things", runtime: "claude", model: ["opus"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } },
-      { name: "reviewer", description: "Find problems", runtime: "claude", model: ["sonnet"], permissions: permission },
-      { name: "observer", description: "Observe", runtime: "claude", model: ["opus", "sonnet"], permissions: permission, background: true },
-      { name: "monitor", description: "Watch", runtime: "codex", model: ["codex"], permissions: permission, background: true },
+      { name: "builder", description: "Build things", runtime: "claude", runtimes: ["claude"], model: ["opus"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } },
+      { name: "reviewer", description: "Find problems", runtime: "claude", runtimes: ["claude"], model: ["sonnet"], permissions: permission },
+      { name: "observer", description: "Observe", runtime: "claude", runtimes: ["claude"], model: ["opus", "sonnet"], permissions: permission, background: true },
+      { name: "monitor", description: "Watch", runtime: "codex", runtimes: ["codex"], model: ["codex"], permissions: permission, background: true },
+      { name: "mixed", description: "Build anywhere", runtimes: ["claude", "codex"], model: ["opus", "codex"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } },
     ],
     roles: { supervisor: ["opus"], summary: ["sonnet"], projection: ["opus"] },
     prWatch: { enabled: false },
@@ -63,16 +64,39 @@ test("spawn requires persona and exposes no model parameter", async () => {
   expect((await call({ project: "app", prompt: "task" })).isError).toBe(true);
 });
 
-test("spawn refuses unknown and invalid write personas before recording an agent", async () => {
+test("spawn refuses unknown, monitor and runtime-mismatched personas before recording an agent", async () => {
   const c = config();
-  c.personas.push({ name: "bad", description: "Bad", runtime: "codex", model: ["codex"], permissions: { access: "write", canOpenPr: false, network: "none" } });
   const { call, session } = await fixture(c);
-  expect(body(await call({ project: "app", prompt: "task", persona: "missing" }))).toContain('Unknown persona "missing". Known: builder, reviewer, observer, monitor, bad');
-  expect(body(await call({ project: "app", prompt: "task", persona: "bad" }))).toContain("write access requires claude");
+  expect(body(await call({ project: "app", prompt: "task", persona: "missing" }))).toContain('Unknown persona "missing". Known: builder, reviewer, observer, monitor, mixed');
   expect(body(await call({ project: "app", prompt: "task", persona: "monitor" }))).toContain("cannot be spawned");
-  c.personas.push({ name: "mismatch", description: "Mismatch", runtime: "claude", model: ["codex"], permissions: permission });
+  c.personas.push({ name: "mismatch", description: "Mismatch", runtime: "claude", runtimes: ["codex"], model: ["codex"], permissions: permission });
   expect(body(await call({ project: "app", prompt: "task", persona: "mismatch" }))).toContain('model "codex" uses runtime "codex", not "claude"');
   expect(listAgents(session.id)).toHaveLength(0);
+});
+
+test("spawn allows a codex-only write persona, which runs without the claude pre-action gate", async () => {
+  const c = config();
+  c.personas.push({ name: "codex-writer", description: "Write with codex", runtime: "codex", runtimes: ["codex"], model: ["codex"], permissions: { access: "write", canOpenPr: false, network: "none" } });
+  const { call } = await fixture(c);
+  const result = await call({ project: "app", prompt: "task", persona: "codex-writer" });
+  expect(result.isError).not.toBe(true);
+  const data = JSON.parse(body(result));
+  expect(data).toMatchObject({ persona: "codex-writer", runtime: "codex" });
+  expect(getAgent(data.agentId)).toMatchObject({ persona: "codex-writer", model: "codex", runtime: "codex" });
+});
+
+test("spawn on a mixed-runtime persona records the chosen model's runtime on the agent and in the response", async () => {
+  const { call } = await fixture();
+  for (const [roll, key, runtime] of [[0, "opus", "claude"], [0.99, "codex", "codex"]] as const) {
+    const rng = spyOn(Math, "random").mockReturnValue(roll);
+    try {
+      const result = await call({ project: "app", prompt: "task", persona: "mixed" });
+      expect(result.isError).not.toBe(true);
+      const data = JSON.parse(body(result));
+      expect(data).toMatchObject({ persona: "mixed", runtime });
+      expect(getAgent(data.agentId)).toMatchObject({ persona: "mixed", model: key, runtime });
+    } finally { rng.mockRestore(); }
+  }
 });
 
 test("spawn chooses the persona model and preserves touches and dependencies", async () => {
@@ -123,12 +147,14 @@ test("review targets may identify an open session PR", async () => {
   expect(getAgent(JSON.parse(body(result)).agentId)).toMatchObject({ persona: "reviewer", session_pr_id: pr.id, reviews_agent_id: null, kind: "review" });
 });
 
-test("supervisor context lists the pool with runtime, permissions and model families", () => {
+test("supervisor context lists the pool with runtime or runtimes, permissions and model families", () => {
   let text = "";
   mocks.push(spyOn(artifacts, "writeContextFile").mockImplementation((_id, _name, content) => { text = content; return "/tmp/context"; }));
   buildSupervisorContext("session", config());
+  expect(text).toContain("builder: Build things; runtime: claude; permissions");
+  expect(text).toContain("monitor: Watch; runtime: codex; permissions");
+  expect(text).toContain("mixed: Build anywhere; runtimes: claude, codex; permissions");
   for (const persona of config().personas) {
-    expect(text).toContain(`${persona.name}: ${persona.description}; runtime: ${persona.runtime}`);
     expect(text).toContain(`access=${persona.permissions.access}, canOpenPr=${persona.permissions.canOpenPr}, network=${persona.permissions.network}`);
   }
   expect(text).toContain("opus (claude-opus)");
