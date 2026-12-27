@@ -63,7 +63,9 @@ src/session/documents.ts session documents: classify/link/unlink (URLs as refs, 
 src/session/refresh.ts   stale detection, refresh guards + supervisor/watcher restart
 src/session/restart.ts user-initiated process restart + agent revive
 src/process/version.ts   memoized identity of the running Tack source or binary
-src/cli/                 dashboard.tsx (Ink dashboard), liveness.ts
+src/cli/                 dashboard.tsx (entry points + re-exported helpers), liveness.ts
+src/cli/views/           one Ink component per dashboard view; actions.tsx (menus, pickers, confirmations), data.ts (snapshot), format.tsx
+src/dashboard/           launcher.ts (attach loop), duties.ts (background polls), handoff*.ts, host.ts (what a view may ask of tmux), layout.ts, state.ts (shared file), tmux-session.ts
 src/artifacts/store.ts   refs → files (the DB only stores paths)
 ```
 
@@ -141,6 +143,15 @@ on the same pending/failing predicates; promotion failures retry next tick. Per-
 `session_prs.pr_fix_enabled` narrows it to one PR (effective = session && PR). Hold/unhold
 touch only the session flag. The dashboard's `p` PR actions menu runs open/copy/poll/
 review/auto-fix on all of a session's PRs or one, and `s` squashes a single PR onto its base.
+
+## Dashboard views
+
+`tack dashboard` is a tmux session whose panes attach to one `tack-view-<name>` session
+per view (SPEC §11). Views are separate processes: share anything another view must see
+through `updateState` (`src/dashboard/state.ts`), never React state. Views reach tmux only
+through `ViewHost`, so tests pass a fake one (`test/dashboard-view.tsx`). Anything that
+takes over the terminal goes through `host.handoff`; periodic work that must run once
+belongs in `duties.ts`, not in a view.
 
 ## Testing & gotchas
 

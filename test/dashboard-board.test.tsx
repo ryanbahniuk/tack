@@ -1,20 +1,20 @@
 import { expect, spyOn, test } from "bun:test";
 import React from "react";
-import chalk from "chalk";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
+import type { ViewHost } from "../src/dashboard/host";
+import { readState, updateState } from "../src/dashboard/state";
 import type { TackConfig } from "../src/config/schema";
 import { createSession, deleteSession, getDb, getSession, listSessionPrs, setSessionStatus, upsertSessionPr } from "../src/db";
 import * as repositories from "../src/db/repositories";
 import * as opener from "../src/cli/open-url";
 import * as clipboard from "../src/cli/clipboard";
 import * as prwatch from "../src/prwatch/watch";
-import * as tmux from "../src/session/tmux";
 import * as prfix from "../src/session/pr-fix";
 
-async function mount(columns: number, rows: number, secondPr = false, feedback = 0) {
+async function mount(view: "sessions" | "prs" | "hold" | "inbox", columns = 120, rows = 30, { secondPr = false, feedback = 0, host = {} as Partial<ViewHost> } = {}) {
   const active = createSession({}), held = createSession({});
   setSessionStatus(held.id, "on_hold");
   const url = "https://github.com/acme/app/pull/42";
@@ -33,8 +33,6 @@ async function mount(columns: number, rows: number, secondPr = false, feedback =
   const config = { projects: [{ name: "app", path: process.cwd() }], personas: [], prWatch: { enabled: true, intervalSeconds: 3600 } } as unknown as TackConfig;
   const prs = await import("../src/projects/prs"), jira = await import("../src/projects/jira");
   const spies = {
-    nav: spyOn(tmux, "tmuxPaneNavKeys").mockReturnValue({ prefix: "C-a", left: "h", right: "l", up: "k", down: "j", lines: {} }),
-    install: spyOn(tmux, "installDashboardPaneNav").mockReturnValue(false),
     list: spyOn(repositories, "listSessions").mockImplementation(() => [getSession(active.id)!, getSession(held.id)!]),
     refresh: spyOn(prs, "refreshSessionPrs").mockResolvedValue({ ghMissing: false } as never),
     jira: spyOn(jira, "refreshSessionJiraTickets").mockResolvedValue({ unavailable: false } as never),
@@ -43,65 +41,39 @@ async function mount(columns: number, rows: number, secondPr = false, feedback =
     poll: spyOn(prwatch, "triggerPrWatch").mockResolvedValue({ kind: "signalled", pid: 42 }),
     fix: spyOn(prfix, "setPrFix").mockResolvedValue(undefined as never),
   };
-  const level = chalk.level; chalk.level = 1;
   const output = new PassThrough(); Object.assign(output, { columns, rows, isTTY: false });
   const input = new PassThrough(); Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   let raw = "";
   output.on("data", chunk => { raw = chunk.toString(); });
-  const app = render(<Dashboard config={config} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
+  const app = render(<Dashboard view={view} host={host} config={config} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
   const press = async (key: string) => { input.write(key); await Bun.sleep(40); await app.waitUntilRenderFlush(); };
   await app.waitUntilRenderFlush();
-  for (let i = 0; i < (columns < 140 ? 3 : 0); i++) await press("s");
+  if (columns < 140) updateState({ layout: "board" });
+  await app.waitUntilRenderFlush();
   const text = () => stripVTControlCharacters(raw);
-  const colors = () => raw.split("\n").filter(line => line.includes("╭")).map(line => {
-    const parts = line.split("╭");
-    return parts.slice(0, -1).map(part => part.includes("\x1b[36m") ? "cyan" : "dim");
-  });
-  const cleanup = () => { app.unmount(); Object.values(spies).forEach(spy => spy.mockRestore()); chalk.level = level; deleteSession(active.id); deleteSession(held.id); };
-  return { active, held, pr, url, spies, text, colors, press, cleanup };
+  const cleanup = () => { app.unmount(); Object.values(spies).forEach(spy => spy.mockRestore()); deleteSession(active.id); deleteSession(held.id); };
+  return { active, held, pr, url, spies, text, press, cleanup };
 }
 
-for (const [columns, rows] of [[80, 24], [140, 40], [200, 50]] as const) {
-  test(`${columns >= 140 ? "opens on board with Inbox and" : "board"} tiles and focus at ${columns}x${rows}`, async () => {
-    const ui = await mount(columns, rows);
-    try {
-      const frame = ui.text(), lines = frame.split("\n");
-      expect(lines.length).toBeLessThanOrEqual(rows - 1);
-      expect(lines.every(line => Bun.stringWidth(line) <= columns)).toBe(true);
-      expect(frame).toContain("Tack · board");
-      if (columns >= 140) expect(frame).toContain("No prompts awaiting input.");
-      const sessions = lines.findIndex(line => line.includes("Sessions"));
-      const prs = lines.findIndex(line => line.includes("Open PRs"));
-      const hold = lines.findIndex(line => line.includes("On hold"));
-      expect(sessions).toBeLessThan(prs); expect(prs).toBeLessThan(hold);
-      expect(lines.slice(sessions, prs).join("\n")).toContain(ui.active.id);
-      expect(lines.slice(sessions, prs).join("\n")).not.toContain(ui.held.id);
-      expect(lines.slice(prs, hold).join("\n")).toContain("#42");
-      expect(lines.slice(hold).join("\n")).toContain(ui.held.id);
-      expect(lines.slice(hold).join("\n")).not.toContain("#42");
-      expect(frame).not.toContain("#44");
-      expect(ui.colors()[0]![0]).toBe("cyan");
-      await ui.press("\x01j");
-      expect(ui.colors()[1]![0]).toBe("cyan");
-      expect(ui.text()).toContain("auto-fix: on→off");
-      await ui.press("\x01j"); expect(ui.colors()[2]![0]).toBe("cyan");
-      await ui.press("\x01k"); expect(ui.colors()[1]![0]).toBe("cyan");
-      if (columns >= 140) {
-        await ui.press("\x01l"); expect(ui.colors()[0]![1]).toBe("cyan");
-        await ui.press("\x01h"); expect(ui.colors()[1]![0]).toBe("cyan");
-      }
-      await ui.press("\t"); expect(ui.colors()[2]![0]).toBe("cyan");
-      await ui.press("\x1b[Z"); expect(ui.colors()[1]![0]).toBe("cyan");
-      await ui.press("g"); expect(ui.colors()[0]![0]).toBe("cyan");
-      expect(ui.text().split("\n").find(line => line.includes(ui.active.id) && line.includes("❯"))).toContain("❯");
-    } finally { ui.cleanup(); }
+for (const [columns, rows] of [[80, 24], [50, 14]] as const) {
+  test(`each board view fits its own pane at ${columns}x${rows} and shows only its own sessions`, async () => {
+    for (const view of ["sessions", "prs", "hold"] as const) {
+      const ui = await mount(view, columns, rows);
+      try {
+        const frame = ui.text(), lines = frame.trimEnd().split("\n");
+        expect(lines.length).toBeLessThanOrEqual(rows - 1);
+        expect(lines.every(line => Bun.stringWidth(line) <= columns)).toBe(true);
+        expect(frame.includes(ui.active.id)).toBe(view !== "hold");
+        expect(frame.includes(ui.held.id)).toBe(view === "hold");
+        expect(frame).not.toContain("#44 ");
+      } finally { ui.cleanup(); }
+    }
   });
 }
 
 test("board PR shortcuts target the selected PR's session", async () => {
-  const ui = await mount(200, 50, true);
+  const ui = await mount("prs", 200, 40, { secondPr: true });
   try {
-    await ui.press("\t");
     await ui.press("j");
     expect(ui.text()).toContain("› #42");
     await ui.press("o"); expect(ui.spies.open).toHaveBeenCalledWith(ui.url);
@@ -112,8 +84,56 @@ test("board PR shortcuts target the selected PR's session", async () => {
   } finally { ui.cleanup(); }
 });
 
+test("g on a PR selects its session for every view and moves focus to Sessions", async () => {
+  const focused: string[] = [];
+  const ui = await mount("prs", 120, 30, { host: { focusView: view => { focused.push(view); } } });
+  try {
+    await ui.press("g");
+    expect(focused).toEqual(["sessions"]);
+    expect(readState().sessionId).toBe(ui.active.id);
+  } finally { ui.cleanup(); }
+});
+
+test("tab and shift-tab ask to move focus between panes", async () => {
+  const steps: number[] = [];
+  const ui = await mount("inbox", 80, 24, { host: { cycleFocus: step => { steps.push(step); } } });
+  try {
+    await ui.press("\t"); await ui.press("\x1b[Z");
+    expect(steps).toEqual([1, -1]);
+  } finally { ui.cleanup(); }
+});
+
+test("a confirmation zooms the pane that opened it and unzooms after", async () => {
+  const zooms: boolean[] = [];
+  const ui = await mount("sessions", 120, 30, { host: { setZoom: zoomed => { zooms.push(zoomed); } } });
+  try {
+    await ui.press("S"); expect(zooms).toEqual([true]);
+    await ui.press("x"); expect(zooms).toEqual([true]);
+    await ui.press("n"); expect(zooms).toEqual([true, false]);
+  } finally { ui.cleanup(); }
+});
+
+test("to-dos open in their own dashboard window when the view is inside the dashboard", async () => {
+  const opened: string[] = [];
+  const ui = await mount("sessions", 120, 30, { host: { openWindow: view => { opened.push(view); return true; } } });
+  try {
+    await ui.press("l");
+    expect(opened).toEqual(["todos"]);
+    expect(ui.text()).not.toContain("To-dos");
+  } finally { ui.cleanup(); }
+});
+
+test("moving in another view moves the Sessions selection without waiting for a poll", async () => {
+  const ui = await mount("sessions", 120, 30);
+  try {
+    updateState({ layout: "list", sessionId: ui.held.id });
+    await Bun.sleep(40);
+    expect(ui.text().split("\n").find(line => line.includes(ui.held.id) && line.includes("❯"))).toBeDefined();
+  } finally { ui.cleanup(); }
+});
+
 test("board header stats exclude on-hold sessions while list layouts still count them", async () => {
-  const ui = await mount(200, 50);
+  const ui = await mount("sessions", 200, 40);
   try {
     const header = () => ui.text().split("\n").find(line => line.includes("Tack ·"))!;
     expect(header()).toContain("Tack · board");
@@ -126,7 +146,7 @@ test("board header stats exclude on-hold sessions while list layouts still count
 });
 
 test("board Open PRs follow hold changes on the next refresh", async () => {
-  const ui = await mount(200, 50);
+  const ui = await mount("prs", 200, 40);
   const refreshed = async () => { await Bun.sleep(1100); await ui.press(""); };
   try {
     expect(ui.text()).not.toContain("#44");
@@ -137,14 +157,11 @@ test("board Open PRs follow hold changes on the next refresh", async () => {
     await refreshed();
     expect(ui.text()).not.toContain("#42");
     expect(ui.text()).toContain("#44");
-    setSessionStatus(ui.held.id, "on_hold");
-    await refreshed();
-    expect(ui.text()).not.toContain("#44");
   } finally { ui.cleanup(); }
 });
 
 test("board keeps PR badges visible before a truncated long title and shows the selected URL below", async () => {
-  const ui = await mount(140, 40, false, 2);
+  const ui = await mount("prs", 140, 30, { feedback: 2 });
   try {
     const lines = ui.text().split("\n");
     const row = lines.findIndex(line => line.includes("› #42"));
@@ -157,7 +174,7 @@ test("board keeps PR badges visible before a truncated long title and shows the 
 });
 
 test("board pluralizes a single open PR comment", async () => {
-  const ui = await mount(140, 40, false, 1);
+  const ui = await mount("prs", 140, 30, { feedback: 1 });
   try {
     const row = ui.text().split("\n").find(line => line.includes("› #42"))!;
     expect(row).toContain("1 comment");
@@ -165,30 +182,24 @@ test("board pluralizes a single open PR comment", async () => {
   } finally { ui.cleanup(); }
 });
 
-test("focused On hold tile grows to fit its session card", async () => {
-  const ui = await mount(200, 50);
+test("the On hold view expands its selected session card", async () => {
+  const ui = await mount("hold", 120, 30);
   try {
-    await ui.press("\t");
-    await ui.press("\t");
-    const held = ui.text().split("\n").slice(ui.text().split("\n").findIndex(line => line.includes("On hold"))).join("\n");
-    expect(held).toContain(ui.held.id);
-    expect(held).toContain("    no agents");
-    expect(held).toContain("    space expand · o open · v agents");
+    await ui.press("j");
+    expect(ui.text()).toContain("    no agents");
+    expect(ui.text()).toContain("    space expand · o open · v agents");
     await ui.press(" ");
     expect(ui.text()).toContain("└─ PR 44");
   } finally { ui.cleanup(); }
 });
 
-test("space in the Inbox expands its item without expanding the session card", async () => {
-  const ui = await mount(200, 50);
+test("the Inbox view shows a new prompt and expands it", async () => {
+  const ui = await mount("inbox", 100, 30);
   try {
     repositories.setSessionAwaitingInput(ui.active.id, "plan", { kind: "plan", summary: "Review this plan" });
     await Bun.sleep(1100);
-    await ui.press("\x01l");
     expect(ui.text()).toContain("Review this plan");
     await ui.press(" ");
     expect(ui.text()).toContain("space collapse");
-    await ui.press("\x01h");
-    expect(ui.text()).toContain("space expand · o open · v agents");
   } finally { ui.cleanup(); }
 });

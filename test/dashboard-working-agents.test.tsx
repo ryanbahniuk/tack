@@ -3,7 +3,7 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { createAgent, createSession, deleteSession, setAgentPid, setAgentStatus } from "../src/db";
 import * as repositories from "../src/db/repositories";
 
@@ -46,7 +46,7 @@ test("dashboard shows working for running agents, ignoring manual and screenshot
   try {
     const row = (i: number) => frame.split("\n").find(line => line.includes(sessions[i]!.id))!;
     const spinner = "[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]";
-    expect(frame.split("\n")[1]).toContain("4 live · 3 working");
+    expect(frame.split("\n")[0]).toContain("4 live · 3 working");
     expect(row(0)).toMatch(new RegExp(`${spinner} working · 1 agent(?!s)`));
     expect(row(1)).not.toContain("working");
     expect(row(2)).toMatch(new RegExp(`${spinner} working 3m · 1 agent(?!s)`));
@@ -59,7 +59,7 @@ test("dashboard shows working for running agents, ignoring manual and screenshot
     for (const agent of running) setAgentStatus(agent.id, "done");
     await Bun.sleep(1100);
     await app.waitUntilRenderFlush();
-    expect(frame.split("\n")[1]).toContain("4 live · 1 working");
+    expect(frame.split("\n")[0]).toContain("4 live · 1 working");
     expect(row(0)).not.toContain("working");
     expect(row(2)).toMatch(new RegExp(`${spinner} working 3m`));
     expect(row(2)).not.toContain("agent");
@@ -68,7 +68,7 @@ test("dashboard shows working for running agents, ignoring manual and screenshot
     rows[2]!.supervisor_turn_started_at = null;
     await Bun.sleep(1100);
     await app.waitUntilRenderFlush();
-    expect(frame.split("\n")[1]).toContain("4 live · 0 working");
+    expect(frame.split("\n")[0]).toContain("4 live · 0 working");
     const idleRenders = renders;
     await Bun.sleep(300);
     await app.waitUntilRenderFlush();
