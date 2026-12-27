@@ -244,7 +244,8 @@ describe("__approve-prompt auto-link", () => {
   Bun.spawnSync(["git", "remote", "add", "origin", "git@github.com:acme/app.git"], { cwd: repo });
   const writeConfig = (autoLinkPrs: boolean) => writeFileSync(CONFIG_PATH, `export default ${JSON.stringify({
     models: [{ key: "m", provider: "t", name: "m", version: "1", runtime: "codex", id: "m" }],
-    roles: { supervisor: "m", agent: "m", summary: "m" },
+    roles: { supervisor: "m", summary: "m" },
+    personas: [{ name: "builder", description: "Build", model: "m", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "m", runtime: "codex", permissions: {} }],
     projects: [{ name: "app", path: repo, description: "The app." }],
     autoLinkPrs,
   })};\n`);

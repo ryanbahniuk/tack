@@ -59,6 +59,7 @@ async function fixture() {
   const config = ConfigSchema.parse({
     models: [model], projects: [{ name: "app", path: dir, description: "Test" }], prWatch: { enabled: false },
     roles: { agent: "test", supervisor: "test", summary: "test" },
+    personas: [{ name: "builder", description: "Build", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["test"], runtime: "codex", permissions: {} }],
   }) as unknown as TackConfig;
   config.roles = { agent: ["test"], supervisor: ["test"], summary: ["test"] };
 
@@ -79,7 +80,7 @@ async function fixture() {
 
   const supervisor = await connect(createSupervisorServer(session.id, config, join(dir, "no-config.ts")));
   await supervisor("set_shared_context", { body: "CONTRACT-V1" });
-  const spawn = async () => JSON.parse(await supervisor("spawn_agent", { project: "app", prompt: "Work" })).agentId as string;
+  const spawn = async () => JSON.parse(await supervisor("spawn_agent", { project: "app", prompt: "Work", persona: "builder" })).agentId as string;
   const agentTools = (agentId: string, waitMs = 0) =>
     connect(createCoordinationServer(session.id, agentId, { amendment: { waitMs, pollMs: 10 } }).server);
   const run = async (agentId: string, inRun?: (opts: RunOptions) => Promise<void>) => {

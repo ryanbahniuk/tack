@@ -13,7 +13,7 @@ import type { TackConfig } from "../src/config/schema";
 test("frontend projects require an inline or recipe boot URL", async () => {
   const dir = mkdtempSync(join(process.cwd(), ".frontend-test-"));
   try {
-    const base = 'models: [{ key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }], roles: { supervisor: "m", agent: "m", summary: "m" }';
+    const base = 'models: [{ key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }], roles: { supervisor: "m", summary: "m" }, personas: [{ name: "builder", description: "Build", model: "m", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "m", runtime: "codex", permissions: {} }]';
     const load = async (name: string, project: string, recipes = "{}") => {
       const file = join(dir, `${name}.ts`);
       writeFileSync(file, `export default { ${base}, bootRecipes: ${recipes}, projects: [{ name: "web", path: "/tmp", description: "web", ${project} }] }`);

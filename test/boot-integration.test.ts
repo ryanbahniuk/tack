@@ -14,7 +14,7 @@ const dir = mkdtempSync(join(tmpdir(), "tack-boot-integration-"));
 
 test("config rejects an unknown recipe", async () => {
   const file = join(dir, "invalid-config.ts");
-  writeFileSync(file, `export default { models: [{ key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }], roles: { supervisor: "m", agent: "m", summary: "m" }, projects: [{ name: "web", path: "/tmp", description: "web", boot: { recipe: "missing" } }] }`);
+  writeFileSync(file, `export default { models: [{ key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }], roles: { supervisor: "m", summary: "m" }, personas: [{ name: "builder", description: "Build", model: "m", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "m", runtime: "codex", permissions: {} }], projects: [{ name: "web", path: "/tmp", description: "web", boot: { recipe: "missing" } }] }`);
   await expect(loadConfig(file)).rejects.toThrow('projects.web.boot.recipe = "missing"');
 });
 

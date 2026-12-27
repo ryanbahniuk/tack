@@ -260,3 +260,15 @@ test("remote review worktree pins merge base and reuses its checkout", () => {
   expect(ensureRemoteReviewWorktree(repo, session.id, "remote-review", "missing", "missing")).toEqual(tree);
   git(repo, "worktree", "remove", "--force", tree.path);
 });
+
+test("supervisor refuses opening PRs for monitor and read personas", async () => {
+  const c = await config([{ name: "reader", description: "Read", model: "a", permissions: { access: "read", canOpenPr: true, network: "none" } }]);
+  c.projects = [{ name: "app", path: "/tmp", description: "App" }];
+  const session = createSession({}); sessions.push(session.id);
+  const reader = createAgent({ sessionId: session.id, projectName: "app", persona: "reader" });
+  const monitor = createAgent({ sessionId: session.id, projectName: "app", persona: "monitor" });
+  mocks.push(spyOn(configLoad, "loadConfig").mockResolvedValue(c));
+  const call = await toolsFor(() => runSupervisorServer(session.id));
+  for (const agent of [reader, monitor])
+    await expect(call("open_pr", { agentId: agent.id, title: "No", body: "No" })).rejects.toThrow("does not have permission to open a PR");
+});
