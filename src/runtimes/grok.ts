@@ -297,7 +297,7 @@ export function grokSandboxToml(
   home: string = TACK_HOME,
 ): string {
   const writes = [...new Set(opts.sandbox?.writePaths ?? [])];
-  const deny = [...CREDENTIAL_DENY.map(expandTilde), ...tackHomeDeny(opts.cwd, home, [...writes, ...(opts.contextFile ? [opts.contextFile] : [])])];
+  const deny = [join(home, "config.ts"), join(home, "state.db"), ...CREDENTIAL_DENY.map(expandTilde), ...tackHomeDeny(opts.cwd, home, [...writes, ...(opts.contextFile ? [opts.contextFile] : [])])];
   return [
     "# Written by Tack for this run; git-excluded. Do not edit.",
     `[profiles.${GROK_SANDBOX_PROFILE}]`,

@@ -45,6 +45,8 @@ export interface RunOptions {
    * never edits code. Adapters translate to their CLI's read-only sandbox/permissions.
    */
   readOnly?: boolean;
+  /** Apply agent-specific sandbox restrictions for a read-only agent run. */
+  agentSandbox?: boolean;
   /** Tools explicitly permitted for a headless read-only run. */
   allowTools?: string[];
   /** Optional writable page-source directories for attended read-only runs.

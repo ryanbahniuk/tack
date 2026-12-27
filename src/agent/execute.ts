@@ -246,6 +246,7 @@ export async function* runAgent(
       // A fresh pr_fix run carries a continuation prompt but no conversation to fork.
       fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
       contextFile,
+      agentSandbox: true,
       mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }],
       logPath,
       ...(agentPersona.permissions.access === "read" ? { readOnly: true, disallowShell: true } : { sandbox: { ...sandbox, ...(agentPersona.permissions.network === "none" ? { allowedDomains: [], allowLocalBinding: false, unsandboxedCommands: [] } : {}) } }),

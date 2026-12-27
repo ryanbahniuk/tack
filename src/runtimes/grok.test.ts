@@ -113,7 +113,10 @@ describe("grok .grok/ files", () => {
   });
 
   test("sandbox profile extends workspace, denies credentials, and restricts network without allowed domains", () => {
-    const out = grokSandboxToml({ cwd: "/w" }, tmp());
+    const home = tmp();
+    const out = grokSandboxToml({ cwd: "/w" }, home);
+    expect(out).toContain(JSON.stringify(join(home, "config.ts")));
+    expect(out).toContain(JSON.stringify(join(home, "state.db")));
     expect(out).toContain("[profiles.tack-agent]");
     expect(out).toContain('extends = "workspace"');
     expect(out).toContain("restrict_network = true");
