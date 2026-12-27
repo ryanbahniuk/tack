@@ -373,6 +373,8 @@ bodies) is a `*_ref` path, never inline text.
 
 ## 8. Runtime adapters
 
+Per-agent capabilities, approval gates and sandboxing are in [GUARDRAILS.md](./GUARDRAILS.md).
+
 Every runtime normalizes to one streaming contract (`src/runtimes/types.ts`):
 
 ```ts
