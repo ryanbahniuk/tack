@@ -9,7 +9,7 @@ test("monitor prefers another model family and warns when it must fall back", ()
     { key: "sonnet", id: "claude-sonnet-5" },
   ];
   const config = { models } as TackConfig;
-  const persona = { name: "monitor", description: "Monitor", model: ["new-opus", "sonnet"] } as ResolvedPersona;
+  const persona = { name: "watcher", description: "Monitor", background: true, model: ["new-opus", "sonnet"] } as ResolvedPersona;
   expect(modelForPersona(config, persona, { avoidKey: "author" }).key).toBe("sonnet");
   const warning = spyOn(console, "warn").mockImplementation(() => {});
   try {

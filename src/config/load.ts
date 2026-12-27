@@ -269,11 +269,11 @@ export function resolvePersona(config: TackConfig, name: string): ResolvedPerson
 export function modelForPersona(config: TackConfig, persona: ResolvedPersona,
   { avoidKey, rng = Math.random }: { avoidKey?: string | null; rng?: () => number } = {}): Model {
   const candidates = persona.model.length ? persona.model : roleModelKeys(config, "agent");
-  if (persona.name === "monitor" && avoidKey) {
+  if (persona.background && avoidKey) {
     const author = resolveModel(config, avoidKey);
     const differentFamily = candidates.filter((key) => modelFamily(resolveModel(config, key).id) !== modelFamily(author.id));
     if (differentFamily.length) return resolveModel(config, differentFamily.length === 1 ? differentFamily[0]! : differentFamily[Math.floor(rng() * differentFamily.length)]!);
-    console.warn(`! Monitor persona has no model in a different family from "${avoidKey}"; using the same family.`);
+    console.warn(`! Background persona "${persona.name}" has no model in a different family from "${avoidKey}"; using the same family.`);
   }
   const different = candidates.filter((key) => key !== avoidKey);
   const keys = different.length ? different : candidates;
