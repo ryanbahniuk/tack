@@ -1,5 +1,5 @@
 import { pendingToolUse } from "../cli/question";
-import type { AwaitingDetail } from "../db/repositories";
+import { clearSessionAwaitingInputFor, getSession, listPendingRunFlags, setSessionAwaitingInputIfFree, type AwaitingDetail } from "../db/repositories";
 
 export function parseAwaitingDetail(raw: string, kind: "plan" | "ask" | "permission"): AwaitingDetail | null {
   try {
@@ -40,4 +40,17 @@ export function turnErrorMessage(raw: string): string {
 
 export function cleanCapture(text: string): string {
   return text.split("\n").filter(line => !/^[\s\u2500-\u257f\-= _|]+$/u.test(line) || !line.trim()).join("\n").replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n").trim();
+}
+
+export function refreshRunFlagInbox(sessionId: string): void {
+  const session = getSession(sessionId);
+  if (!session) return;
+  let owned = false;
+  try { owned = session.awaiting_reason === "error" && JSON.parse(session.awaiting_detail ?? "null")?.message?.startsWith("Run flag review: ") === true; } catch {}
+  if (owned) clearSessionAwaitingInputFor(sessionId, "error");
+  else if (session.awaiting_input_at) return;
+  const flag = listPendingRunFlags(sessionId)[0];
+  if (flag) setSessionAwaitingInputIfFree(sessionId, "error", {
+    kind: "error", message: `Run flag review: ${flag.id} (${flag.severity}) for ${flag.agent_id}\n${flag.reason}`,
+  });
 }

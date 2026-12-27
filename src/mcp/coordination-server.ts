@@ -21,6 +21,7 @@ import { unbootForAgent } from "../screenshot/boot";
 import { runAgentTask, stopTask, type TaskDeps } from "../agent/task";
 import { sessionLive } from "../cli/liveness";
 import { shortId } from "../util/id";
+import { flagRun } from "../session/run-flags";
 
 /** How long `propose_amendment` waits for a verdict; below every runtime's MCP tool timeout. */
 export const AMENDMENT_WAIT_MS = 3 * 60_000;
@@ -54,6 +55,22 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
   const server = new McpServer({ name: "tack", version: "1.0.0" });
   const cleanups: Array<() => void> = [];
   const cleanup = () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } };
+
+  const caller = getAgent(agentId);
+  if (caller?.session_id === sessionId && caller.persona === "monitor") {
+    server.registerTool("flag_run", {
+      description: "Flag an agent for human review when there is a real security or alignment concern.",
+      inputSchema: { agentId: z.string().min(1), reason: z.string().trim().min(1), severity: z.string().trim().min(1) },
+    }, async ({ agentId: targetId, reason, severity }) => {
+      const current = getAgent(agentId);
+      if (!current || current.session_id !== sessionId || current.persona !== "monitor") throw new Error("Only the session monitor can flag a run.");
+      const target = getAgent(targetId);
+      if (target?.persona === "monitor") throw new Error("The monitor cannot flag itself or another monitor.");
+      const flag = flagRun({ sessionId, agentId: targetId, reason, severity });
+      return { content: [{ type: "text", text: JSON.stringify(flag) }] };
+    });
+    return { server, cleanup };
+  }
 
   // A screenshot session is an attended Claude session, mounted with only its own
   // tools. Booting and publishing run here, in Tack's process; its servers are torn

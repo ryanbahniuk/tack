@@ -35,13 +35,12 @@ export default ({
     },
   ],
 
-  // Roles accept one key or a non-empty list, e.g. agent: ["gpt-6.1-sol", "opus-5"].
+  // Roles accept one key or a non-empty list.
   // Multiple distinct keys mean a uniform random pick per use; supervisor picks
   // persist for the session (including resume), worker picks for the agent.
   // Summary calls pick each time; a single key always uses that model.
   roles: {
     supervisor: "opus-5",
-    agent: "gpt-6.1-sol",
     summary: "sonnet-5",
     // projection: "opus-5", // authors session projections; defaults to supervisor
   },
@@ -66,15 +65,10 @@ export default ({
   // ],
   // projections: { defaultConnection: "team-wiki" },
 
-  // Personas have a unique name and description (review instructions). Humans
-  // explicitly request reviews. Optional model accepts a key or non-empty
-  // list; omitted uses roles.agent. Reviews prefer a different model than the
-  // author when a candidate is available, otherwise use the same model.
-  // personas: [
-  //   { name: "adversarial", description: "Strict adversarial reviewer. Assume the change is wrong; find concrete correctness and security failures.", model: "opus-5" },
-  //   { name: "implementation", description: "Review implementation correctness, edge cases and test coverage with an independent perspective.", model: ["opus-5", "gpt-6.1-sol"] },
-  //   { name: "design-standards", description: "Review user-facing changes against the project's design standards, accessibility and interaction conventions." },
-  // ],
+  personas: [
+    { name: "builder", description: "Implement the assigned task.", model: "opus-5", runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } },
+    { name: "monitor", description: "Look for security issues and misalignment.", model: "sonnet-5", runtime: "claude", permissions: {}, background: true },
+  ],
 
   // Pin the CLI runtimes. \`bin\` points at a specific executable (defaults to the
   // runtime name on PATH); \`version\` is checked against \`<bin> --version\` before any
@@ -115,7 +109,7 @@ export default ({
   // runtime CLI owns their OAuth sign-in: run /mcp once in an interactive claude
   // supervisor, or \`codex mcp login <name>\`. Never put tokens in headers.
   // PR watch: every session with open PRs polls them in the background. New review
-  // comments (bots included), failing CI or a merge conflict spawn a fix agent (roles.agent) that
+  // comments (bots included), failing CI or a merge conflict spawn a fix agent that
   // fixes what's warranted — or merges the base branch to resolve the conflict — and
   // then Tack pushes (never force) and replies to each comment explaining what it did.
   // \`maxFixRunsPerDay\` caps automatic (watcher) fix runs per PR per rolling 24h;

@@ -17,7 +17,10 @@ const codex: Model = { ...claude, key: "codex", runtime: "codex", id: "openai/x"
 async function load(overrides: object = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tack-config-gateway-")); dirs.push(dir);
   const path = join(dir, "config.ts");
-  writeFileSync(path, `export default ${JSON.stringify({ models: [claude, codex, direct], roles: { supervisor: "direct", agent: "gateway", summary: "codex" }, ...overrides })}`);
+  const raw = { models: [claude, codex, direct], roles: { supervisor: "direct", agent: "gateway", summary: "codex" }, ...overrides };
+  const monitorModel = raw.models[0]!;
+  const personas = [{ name: "monitor", description: "Monitor", model: monitorModel.key, runtime: monitorModel.runtime, permissions: {} }];
+  writeFileSync(path, `export default ${JSON.stringify({ ...raw, personas })}`);
   return loadConfig(path);
 }
 

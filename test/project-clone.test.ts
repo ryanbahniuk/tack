@@ -158,7 +158,7 @@ describe("project repo field in config", () => {
     ${existing},
   ],
   models: [{ key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }],
-  roles: { supervisor: "m", agent: "m", summary: "m" },
+  roles: { supervisor: "m", summary: "m" }, personas: [{ name: "builder", description: "Build", model: "m", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "m", runtime: "codex", permissions: {} }],
 };
 `);
     await addProjectsToConfig(path, [
@@ -178,7 +178,7 @@ describe("project repo field in config", () => {
     writeFileSync(path, `export default {
   projectsDir: "~/Code",
   models: [{ key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }],
-  roles: { supervisor: "m", agent: "m", summary: "m" },
+  roles: { supervisor: "m", summary: "m" }, personas: [{ name: "builder", description: "Build", model: "m", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "m", runtime: "codex", permissions: {} }],
 };
 `);
     expect((await loadConfig(path)).projectsDir).toBe(join(homedir(), "Code"));

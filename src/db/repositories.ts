@@ -48,7 +48,7 @@ export function updatePrimaryLockPid(sessionId: string, project: string, holder:
 // ---------------------------------------------------------------------------
 
 export type SessionStatus = "active" | "on_hold" | "archived";
-export type AgentStatus = "pending" | "running" | "done" | "failed" | "stopped";
+export type AgentStatus = "pending" | "running" | "done" | "failed" | "stopped" | "flagged";
 export type CostSource = "runtime" | "pricing" | "routed";
 /** NULL = a normal worker; PR-fix agents update an open PR, while review agents
  * inspect another worker through a configured persona and only report findings.
@@ -183,6 +183,8 @@ export interface AgentRow {
    * manual rows are human workspaces. */
   kind: AgentKind | null;
   persona: string | null;
+  workspace_type: "manual" | "screenshot" | null;
+  fix_target_pr_id: string | null;
   reviews_agent_id: string | null;
   review_ref: string | null;
   /** For a `pr_fix` agent, the `session_prs.id` it is fixing (the PR a remote
@@ -199,6 +201,14 @@ export interface AgentRow {
   fix_origin: "auto" | "supervisor" | "dependency" | null;
   created_at: string;
   updated_at: string;
+}
+
+export function isPrFixAgent(agent: AgentRow): boolean {
+  return agent.fix_target_pr_id !== null && agent.workspace_type === null;
+}
+
+export function isReviewAgent(agent: AgentRow): boolean {
+  return agent.workspace_type === null && !isPrFixAgent(agent) && (agent.reviews_agent_id !== null || agent.session_pr_id !== null);
 }
 
 export interface SharedContextRow {
@@ -585,8 +595,8 @@ export function createAgent(input: {
   const now = nowIso();
   const id = shortId("agt");
   db.prepare(
-    `INSERT INTO agents (id, session_id, project_name, status, model, runtime, prompt_ref, touches, depends_on, kind, persona, reviews_agent_id, session_pr_id, fix_origin, created_at, updated_at)
-     VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO agents (id, session_id, project_name, status, model, runtime, prompt_ref, touches, depends_on, kind, persona, workspace_type, reviews_agent_id, session_pr_id, fix_target_pr_id, fix_origin, created_at, updated_at)
+     VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.sessionId,
@@ -597,15 +607,17 @@ export function createAgent(input: {
     input.touches && input.touches.length ? JSON.stringify(input.touches) : null,
     input.dependsOn && input.dependsOn.length ? JSON.stringify(input.dependsOn) : null,
     input.kind ?? null,
-    input.persona ?? null,
+    input.kind === "manual" || input.kind === "screenshot" ? null : input.kind === "pr_fix" || input.fixOrigin ? "builder" : input.persona ?? "builder",
+    input.kind === "manual" || input.kind === "screenshot" ? input.kind : null,
     input.reviewsAgentId ?? null,
     input.sessionPrId ?? null,
+    input.kind === "pr_fix" || input.fixOrigin ? input.sessionPrId ?? null : null,
     input.fixOrigin ?? null,
     now,
     now,
   );
   // A new fix record is its first run; requeued records record later runs via `insertPrFixRun`.
-  if (input.kind === "pr_fix")
+  if (input.kind === "pr_fix" || input.fixOrigin)
     insertPrFixRun(id, input.sessionPrId ?? null, input.fixOrigin ?? null, now,
       { runtime: input.runtime ?? null, model: input.model ?? null, lineage: "fresh" });
   return getAgent(id)!;
@@ -630,8 +642,8 @@ export function createManualAgent(input: {
   const now = nowIso();
   getDb()
     .prepare(
-      `INSERT INTO agents (id, session_id, project_name, status, kind, worktree_path, branch, diff_base, session_pr_id, created_at, updated_at)
-       VALUES (?, ?, ?, 'done', 'manual', ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO agents (id, session_id, project_name, status, kind, workspace_type, worktree_path, branch, diff_base, session_pr_id, created_at, updated_at)
+       VALUES (?, ?, ?, 'done', 'manual', 'manual', ?, ?, ?, ?, ?, ?)`,
     )
     .run(input.id, input.sessionId, input.projectName, input.worktreePath, input.branch, input.diffBase, input.sessionPrId ?? null, now, now);
   return getAgent(input.id)!;
@@ -659,7 +671,7 @@ function parseJsonArray(raw: string | null): string[] {
 
 /** Only for discarding a manual workspace; workers keep their rows for history. */
 export function deleteAgent(id: string): void {
-  getDb().prepare(`DELETE FROM agents WHERE id = ? AND kind = 'manual'`).run(id);
+  getDb().prepare(`DELETE FROM agents WHERE id = ? AND workspace_type = 'manual'`).run(id);
 }
 
 export function getAgent(id: string): AgentRow | null {
@@ -676,7 +688,7 @@ export function listAgents(sessionId: string): AgentRow[] {
  * workspaces are never runnable, so unarchive must never try to resume one. */
 export function markAgentInterrupted(id: string): void {
   const now = nowIso();
-  getDb().prepare(`UPDATE agents SET interrupted_at = ?, updated_at = ? WHERE id = ? AND status IN ('running', 'pending') AND kind IS NOT 'manual'`).run(now, now, id);
+  getDb().prepare(`UPDATE agents SET interrupted_at = ?, updated_at = ? WHERE id = ? AND status IN ('running', 'pending') AND workspace_type IS NOT 'manual'`).run(now, now, id);
 }
 
 export function clearAgentInterrupted(id: string): void {
@@ -685,7 +697,7 @@ export function clearAgentInterrupted(id: string): void {
 
 export function listInterruptedAgents(sessionId: string): AgentRow[] {
   return getDb()
-    .prepare(`SELECT * FROM agents WHERE session_id = ? AND interrupted_at IS NOT NULL AND kind IS NOT 'manual' ORDER BY created_at ASC`)
+    .prepare(`SELECT * FROM agents WHERE session_id = ? AND interrupted_at IS NOT NULL AND workspace_type IS NOT 'manual' ORDER BY created_at ASC`)
     .all(sessionId) as AgentRow[];
 }
 
@@ -1058,14 +1070,14 @@ export function setSessionPrWatchPid(sessionId: string, pid: number | null): voi
  * takes both up front; this is for callers that need to retag after the fact. */
 export function setAgentKind(id: string, kind: AgentKind | null, sessionPrId: string | null): void {
   getDb()
-    .prepare(`UPDATE agents SET kind = ?, session_pr_id = ?, updated_at = ? WHERE id = ?`)
-    .run(kind, sessionPrId, nowIso(), id);
+    .prepare(`UPDATE agents SET kind = ?, session_pr_id = ?, workspace_type = ?, fix_target_pr_id = ?, fix_origin = CASE WHEN ? THEN fix_origin ELSE NULL END, persona = CASE WHEN ? IS NOT NULL THEN NULL ELSE COALESCE(persona, 'builder') END, updated_at = ? WHERE id = ?`)
+    .run(kind, sessionPrId, kind === "manual" || kind === "screenshot" ? kind : null, kind === "pr_fix" ? sessionPrId : null, kind === "pr_fix" ? 1 : 0, kind === "manual" || kind === "screenshot" ? kind : null, nowIso(), id);
 }
 
 /** Every `pr_fix` agent spawned for one session PR, oldest first. */
 export function listPrFixAgents(sessionPrId: string): AgentRow[] {
   return getDb()
-    .prepare(`SELECT * FROM agents WHERE kind = 'pr_fix' AND session_pr_id = ? ORDER BY created_at ASC`)
+    .prepare(`SELECT * FROM agents WHERE fix_target_pr_id = ? ORDER BY created_at ASC`)
     .all(sessionPrId) as AgentRow[];
 }
 
@@ -1227,7 +1239,7 @@ export function claimPrFixAgentForReuse(
       `UPDATE agents SET continuation_prompt_ref = ?, continuation_started_at = NULL, model = ?, runtime = ?, error = NULL,
               status = 'pending', finished_at = NULL, post_fixed_at = NULL, fix_outcome = NULL,
               fix_pushed_sha = NULL, fix_origin = ?, updated_at = ?
-        WHERE id = ? AND kind = 'pr_fix' AND post_fixed_at IS NOT NULL AND status NOT IN ('pending', 'running')`,
+        WHERE id = ? AND fix_target_pr_id IS NOT NULL AND post_fixed_at IS NOT NULL AND status NOT IN ('pending', 'running')`,
     )
     .run(next.continuationPromptRef, next.model, next.runtime, next.origin, nowIso(), id);
   return claimed.changes ? before : null;
@@ -2222,4 +2234,33 @@ export function listMirrorAgents(host: string, sessionId: string): MirrorAgentRo
 export function listMirrorPrs(host: string, sessionId: string): MirrorPrRow[] {
   return getDb().prepare(`SELECT * FROM mirror_prs WHERE origin_host = ? AND session_id = ? ORDER BY created_at`)
     .all(host, sessionId) as MirrorPrRow[];
+}
+
+export interface RunFlagRow {
+  id: string;
+  session_id: string;
+  agent_id: string;
+  reason: string;
+  severity: string;
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export function createRunFlag(input: { sessionId: string; agentId: string; reason: string; severity: string }): RunFlagRow {
+  const id = shortId("flag");
+  const db = getDb();
+  db.prepare(`INSERT INTO run_flags (id, session_id, agent_id, reason, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(id, input.sessionId, input.agentId, input.reason, input.severity, nowIso());
+  return db.prepare(`SELECT * FROM run_flags WHERE id = ?`).get(id) as RunFlagRow;
+}
+
+export function listPendingRunFlags(sessionId: string): RunFlagRow[] {
+  return getDb().prepare(`SELECT * FROM run_flags WHERE session_id = ? AND status = 'pending' ORDER BY created_at, rowid`)
+    .all(sessionId) as RunFlagRow[];
+}
+
+export function resolveRunFlag(id: string, status: "approved" | "rejected"): void {
+  getDb().prepare(`UPDATE run_flags SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
+    .run(status, nowIso(), id);
 }

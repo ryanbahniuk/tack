@@ -8,6 +8,7 @@ import { AgentSandboxSchema, DEFAULT_UNSANDBOXED_COMMANDS, ConfigSchema } from "
 import { agentSandboxSettings, ClaudeRuntime } from "../src/runtimes/claude";
 import { codexSandboxFlags, CodexRuntime } from "../src/runtimes/codex";
 import type { RunOptions } from "../src/runtimes/types";
+import { CONFIG_PATH, DB_PATH } from "../src/paths";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -25,6 +26,7 @@ function configFile(src: string): string {
 const CONFIG = (extra: string) => `export default {
   models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
   roles: { supervisor: "a", agent: "a", summary: "a" },
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
   ${extra}
 };
 `;
@@ -110,7 +112,9 @@ describe("agentSandbox config", () => {
 const GIT = { humanPaths: { readPaths: [], writePaths: [] }, allowedDomains: [], readPaths: ["/repo/.git"], writePaths: ["/repo/.git/worktrees/worker", "/repo/.git/objects", "/repo/.git/refs", "/repo/.git/logs"] };
 
 describe("claude worktree agent sandbox settings", () => {
-  const DEFAULT = '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false},"permissions":{"blockReadsOutsideWorkingDirectories":true}}';
+  const denied = [CONFIG_PATH, DB_PATH];
+  const deniedTools = denied.flatMap((path) => [`Read(/${path})`, `Edit(/${path})`]);
+  const DEFAULT = JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { denyRead: denied, denyWrite: denied } }, permissions: { blockReadsOutsideWorkingDirectories: true, deny: deniedTools } });
 
   test("argv is byte-for-byte the default without allowances", () => {
     const plain = argv(new ClaudeRuntime(), base);
@@ -129,16 +133,17 @@ describe("claude worktree agent sandbox settings", () => {
         filesystem: {
           allowRead: ["/h/.rbenv", "/h/.bundle", "/h/.rbenv/versions", "/h/.gem"],
           allowWrite: ["/h/.rbenv/versions", "/h/.gem"],
-          denyWrite: ["/h/.bundle"],
+          denyRead: denied,
+          denyWrite: [...denied, "/h/.bundle"],
         },
       },
-      permissions: { blockReadsOutsideWorkingDirectories: true, deny: ["Edit(//h/.bundle/**)"] },
+      permissions: { blockReadsOutsideWorkingDirectories: true, deny: [...deniedTools, "Edit(//h/.bundle/**)"] },
     });
   });
 
   test("linked worktree Git paths reach settings without weakening hard gates", () => {
     const settings = settingsArg(argv(new ClaudeRuntime(), { ...base, sandbox: GIT }));
-    expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { allowRead: [...GIT.readPaths, ...GIT.writePaths], allowWrite: GIT.writePaths } });
+    expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { allowRead: [...GIT.readPaths, ...GIT.writePaths], allowWrite: GIT.writePaths, denyRead: denied, denyWrite: denied } });
     expect(settings.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
   });
 
@@ -151,11 +156,11 @@ describe("claude worktree agent sandbox settings", () => {
     const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
     expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual(["/h/.bundle", ...RUBY.writePaths]);
     expect(settingsArg(cmd).sandbox.filesystem.allowRead).toContain(GIT.readPaths[0]);
-    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/.bundle/**)"]);
+    expect(settingsArg(cmd).permissions.deny).toEqual([...deniedTools, "Edit(//h/.bundle/**)"]);
     const gitOnly = argv(new ClaudeRuntime(), { ...base, sandbox: GIT });
     expect(gitOnly).not.toContain("--add-dir");
-    expect(settingsArg(gitOnly).permissions.deny).toBeUndefined();
-    expect(settingsArg(gitOnly).sandbox.filesystem.denyWrite).toBeUndefined();
+    expect(settingsArg(gitOnly).permissions.deny).toEqual(deniedTools);
+    expect(settingsArg(gitOnly).sandbox.filesystem.denyWrite).toEqual(denied);
   });
 
   test("a read-only parent stays allowRead-only while nested write paths and independent read paths become add-dirs", () => {
@@ -163,11 +168,12 @@ describe("claude worktree agent sandbox settings", () => {
     const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
     expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual(["/h/.nvm", "/h/.rbenv/versions"]);
     const settings = settingsArg(cmd);
-    expect(settings.permissions.deny).toEqual(["Edit(//h/.nvm/**)"]);
+    expect(settings.permissions.deny).toEqual([...deniedTools, "Edit(//h/.nvm/**)"]);
     expect(settings.sandbox.filesystem).toEqual({
       allowRead: ["/h/.rbenv", "/h/.nvm", "/h/.rbenv/versions"],
       allowWrite: ["/h/.rbenv/versions"],
-      denyWrite: ["/h/.nvm"],
+      denyRead: denied,
+      denyWrite: [...denied, "/h/.nvm"],
     });
   });
 
@@ -175,27 +181,27 @@ describe("claude worktree agent sandbox settings", () => {
     const sandbox = { allowedDomains: [], readPaths: ["/h/cache/", "/h/cache/nested", "/h/caches"], writePaths: ["/h/cache", "/h/cache/nested/gems"] };
     const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
     expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual([...sandbox.readPaths, ...sandbox.writePaths]);
-    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/caches/**)"]);
-    expect(settingsArg(cmd).sandbox.filesystem.denyWrite).toEqual(["/h/caches"]);
+    expect(settingsArg(cmd).permissions.deny).toEqual([...deniedTools, "Edit(//h/caches/**)"]);
+    expect(settingsArg(cmd).sandbox.filesystem.denyWrite).toEqual([...denied, "/h/caches"]);
   });
 
   test("read-only paths get absolute Edit denies and sandbox denyWrite without allowWrite", () => {
     const sandbox = { allowedDomains: [], readPaths: ["/h/.bundle", "/h/Library/Application Support/tool/"], writePaths: [] };
     const cmd = argv(new ClaudeRuntime(), { ...base, sandbox });
     expect(cmd.filter((_, i) => cmd[i - 1] === "--add-dir")).toEqual(sandbox.readPaths);
-    expect(settingsArg(cmd).permissions.deny).toEqual(["Edit(//h/.bundle/**)", "Edit(//h/Library/Application Support/tool/**)"]);
-    expect(settingsArg(cmd).sandbox.filesystem).toEqual({ allowRead: sandbox.readPaths, denyWrite: sandbox.readPaths });
+    expect(settingsArg(cmd).permissions.deny).toEqual([...deniedTools, "Edit(//h/.bundle/**)", "Edit(//h/Library/Application Support/tool/**)"]);
+    expect(settingsArg(cmd).sandbox.filesystem).toEqual({ allowRead: sandbox.readPaths, denyRead: denied, denyWrite: [...denied, ...sandbox.readPaths] });
   });
 
   test("write paths and reads at or below them receive no write deny", () => {
     const sandbox = { allowedDomains: [], readPaths: ["/h/cache", "/h/cache/gems", "/h/caches"], writePaths: ["/h/cache/", "/h/write-only"] };
     const settings = settingsArg(argv(new ClaudeRuntime(), { ...base, sandbox }));
-    expect(settings.permissions.deny).toEqual(["Edit(//h/caches/**)"]);
-    expect(settings.sandbox.filesystem.denyWrite).toEqual(["/h/caches"]);
+    expect(settings.permissions.deny).toEqual([...deniedTools, "Edit(//h/caches/**)"]);
+    expect(settings.sandbox.filesystem.denyWrite).toEqual([...denied, "/h/caches"]);
     expect(settings.sandbox.filesystem.allowWrite).toEqual(sandbox.writePaths);
     const writableOnly = settingsArg(argv(new ClaudeRuntime(), { ...base, sandbox: { ...sandbox, readPaths: ["/h/cache", "/h/cache/gems"] } }));
-    expect(writableOnly.permissions.deny).toBeUndefined();
-    expect(writableOnly.sandbox.filesystem.denyWrite).toBeUndefined();
+    expect(writableOnly.permissions.deny).toEqual(deniedTools);
+    expect(writableOnly.sandbox.filesystem.denyWrite).toEqual(denied);
   });
 
   test("domains alone add only the network allowlist", () => {
@@ -204,6 +210,7 @@ describe("claude worktree agent sandbox settings", () => {
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       network: { allowedDomains: ["rubygems.org"] },
+      filesystem: { denyRead: denied, denyWrite: denied },
     } as any);
   });
 
@@ -214,6 +221,7 @@ describe("claude worktree agent sandbox settings", () => {
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       network: { allowLocalBinding: true },
+      filesystem: { denyRead: denied, denyWrite: denied },
     } as any);
     expect(agentSandboxSettings({ ...RUBY, allowLocalBinding: true }).sandbox).toMatchObject({
       network: { allowedDomains: RUBY.allowedDomains, allowLocalBinding: true },
@@ -226,6 +234,8 @@ describe("claude worktree agent sandbox settings", () => {
     const cmd = argv(new ClaudeRuntime(), { ...base, readOnly: true, sandbox: RUBY });
     expect(cmd).not.toContain("--settings");
     expect(cmd).not.toContain("--add-dir");
+    const agent = argv(new ClaudeRuntime(), { ...base, readOnly: true, agentSandbox: true });
+    expect(settingsArg(agent).sandbox.filesystem).toEqual({ denyRead: denied, denyWrite: denied });
   });
 });
 
@@ -309,9 +319,11 @@ describe("glob sandbox paths at agent launch", () => {
     expect(settingsArg(claude).sandbox.filesystem).toEqual({
       allowRead: [`${root}/versions/3.2.2`, `${root}/versions/3.3.0`, ...gems],
       allowWrite: gems,
+      denyRead: [CONFIG_PATH, DB_PATH],
+      denyWrite: [CONFIG_PATH, DB_PATH],
     });
     expect(claude.filter((_, i) => claude[i - 1] === "--add-dir")).toEqual(gems);
-    expect(settingsArg(claude).permissions.deny).toBeUndefined();
+    expect(settingsArg(claude).permissions.deny).toEqual([CONFIG_PATH, DB_PATH].flatMap((path) => [`Read(/${path})`, `Edit(/${path})`]));
   });
 });
 

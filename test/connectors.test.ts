@@ -34,7 +34,7 @@ describe("connector configuration", () => {
     const dir = mkdtempSync(join(tmpdir(), "tack-connector-"));
     try {
       const path = join(dir, "config.ts");
-      writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, connections: [{ name: "docs", kind: "mcp", mcpServers: [{ name: "docs" }], tools: [{ name: "get", readOnly: true }, "put"] }] }`);
+      writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", summary: "a" }, personas: [{ name: "builder", description: "Build", model: "a", runtime: "claude", permissions: {} }, { name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }], connections: [{ name: "docs", kind: "mcp", mcpServers: [{ name: "docs" }], tools: [{ name: "get", readOnly: true }, "put"] }] }`);
       expect((await loadConfig(path)).connections?.[0]?.tools).toEqual([{ name: "mcp__docs__get", readOnly: true }, { name: "mcp__docs__put", readOnly: false }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -47,7 +47,7 @@ describe("connector configuration", () => {
     try {
       const config = (extra: string, n: number) => {
         const path = join(dir, `${n}.ts`);
-        writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "codex", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, connections: [${extra}] }`);
+        writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "codex", id: "a" }], roles: { supervisor: "a", summary: "a" }, personas: [{ name: "builder", description: "Build", model: "a", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "a", runtime: "codex", permissions: {} }], connections: [${extra}] }`);
         return path;
       };
       await expect(loadConfig(config(`{ name: "tools", kind: "mcp", mcpServers: [{ name: "one" }, { name: "two" }], tools: ["get"] }`, 1))).rejects.toThrow("fully qualified");
@@ -65,7 +65,7 @@ describe("connector configuration", () => {
     try {
       for (const [i, value] of cases.entries()) {
         const path = join(dir, `config${i}.ts`);
-        writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", agent: "a", summary: "a" }, connections: ${value.replaceAll('{name:"docs",tools:', '{name:"docs",kind:"mcp",mcpServers:[{name:"docs"}],tools:')} }`);
+        writeFileSync(path, `export default { models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }], roles: { supervisor: "a", summary: "a" }, personas: [{ name: "builder", description: "Build", model: "a", runtime: "claude", permissions: {} }, { name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }], connections: ${value.replaceAll('{name:"docs",tools:', '{name:"docs",kind:"mcp",mcpServers:[{name:"docs"}],tools:')} }`);
         await expect(loadConfig(path)).rejects.toThrow("docs");
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }

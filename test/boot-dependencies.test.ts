@@ -12,7 +12,7 @@ import { loadConfig } from "../src/config/load";
 import type { TackConfig } from "../src/config/schema";
 import { dependencyCheckoutPath } from "../src/worktree/worktree";
 
-const MODEL = `models: [{ key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }], roles: { supervisor: "m", agent: "m", summary: "m" }`;
+const MODEL = `models: [{ key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }], roles: { supervisor: "m", summary: "m" }, personas: [{ name: "builder", description: "Build", model: "m", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "m", runtime: "codex", permissions: {} }]`;
 async function loadProjects(projects: object[]) {
   const dir = mkdtempSync(join(tmpdir(), "tack-deps-config-"));
   const file = join(dir, "config.ts");

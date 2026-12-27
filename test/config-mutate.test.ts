@@ -34,6 +34,7 @@ export default {
     { key: "gpt-5.1", provider: "openai", name: "GPT", version: "5.1", runtime: "codex", id: "gpt-5.1", effort: "low" },
   ],
   roles: { supervisor: "a", agent: "gpt-5.1", summary: "a" },
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
   // A comment between blocks, kept.
   projects: [
     { name: "penny", path: "~/penny", description: "Penny.", boot: { up: ["make up"], url: "http://x" } },
@@ -133,19 +134,19 @@ describe("set / unset", () => {
     const path = configFile(BASE);
     await apply(path, [
       { op: "set", path: ["models", "b.2"], value: { key: "b.2", provider: "p", name: "B", version: "2", runtime: "claude", id: "b" } },
-      { op: "set", path: ["personas", "strict"], value: { name: "strict", description: "Be strict.", model: "b.2" } },
+      { op: "set", path: ["personas", "strict"], value: { name: "strict", description: "Be strict.", model: "b.2", runtime: "claude", permissions: {} } },
     ]);
     let src = readFileSync(path, "utf8");
     expect(src).toContain('    { key: "b.2", provider: "p", name: "B", version: "2", runtime: "claude", id: "b" },\n  ],');
-    expect(src).toContain('  personas: [{ name: "strict", description: "Be strict.", model: "b.2" }],\n};');
-    expect((await loadConfig(path)).personas.map((p) => p.name)).toEqual(["strict"]);
+    expect(src).toContain('name: "strict"');
+    expect((await loadConfig(path)).personas.map((p) => p.name).sort()).toEqual(["builder", "monitor", "strict"]);
 
     await apply(path, [
       { op: "unset", path: ["personas", "strict"] },
       { op: "unset", path: ["models", "b.2"] },
     ]);
     src = readFileSync(path, "utf8");
-    expect(src).toContain("  personas: [],\n");
+    expect(src).not.toContain('name: "strict"');
     expect(src).not.toContain("b.2");
   });
 
@@ -174,13 +175,13 @@ describe("text preservation", () => {
   test("comments and untouched blocks survive byte for byte", async () => {
     const starter = await fmt(STARTER_CONFIG);
     const path = configFile(starter);
-    await apply(path, [{ op: "set", path: ["roles", "agent"], value: ["opus-5", "sonnet-5"] }]);
+    await apply(path, [{ op: "set", path: ["roles", "supervisor"], value: ["opus-5", "sonnet-5"] }]);
     const after = readFileSync(path, "utf8");
     const start = starter.indexOf("  roles: {");
     const end = starter.indexOf("}", start) + 1;
     expect(after.slice(0, start)).toBe(starter.slice(0, start));
     expect(after.slice(after.indexOf("}", start) + 1)).toBe(starter.slice(end));
-    expect((await loadConfig(path)).roles.agent).toEqual(["opus-5", "sonnet-5"]);
+    expect((await loadConfig(path)).roles.supervisor).toEqual(["opus-5", "sonnet-5"]);
   });
 
   test("replaceTopLevelProperty ignores nested keys, strings and comments", () => {
@@ -225,10 +226,10 @@ describe("formatted writes", () => {
 
   test("setRoleInConfig writes prettier-formatted output", async () => {
     const path = configFile(UNFORMATTED);
-    await setRoleInConfig(path, "agent", ["a", "gpt-5.1"]);
+    await setRoleInConfig(path, "supervisor", ["a", "gpt-5.1"]);
     const src = readFileSync(path, "utf8");
     expect(src).toBe(await fmt(src));
-    expect((await loadConfig(path)).roles.agent).toEqual(["a", "gpt-5.1"]);
+    expect((await loadConfig(path)).roles.supervisor).toEqual(["a", "gpt-5.1"]);
   });
 
   test("pinRuntimeInConfig writes prettier-formatted output", async () => {
@@ -381,8 +382,8 @@ describe("access settings", () => {
 describe("validation and concurrency", () => {
   test("a change loadConfig rejects leaves the file untouched and cleans up", async () => {
     const path = configFile(BASE);
-    await expect(prepareConfigChange(path, [{ op: "set", path: ["roles", "agent"], value: "missing" }]))
-      .rejects.toThrow('roles.agent = "missing" is not a defined model');
+    await expect(prepareConfigChange(path, [{ op: "set", path: ["roles", "supervisor"], value: "missing" }]))
+      .rejects.toThrow('roles.supervisor = "missing" is not a defined model');
     await expect(prepareConfigChange(path, [{ op: "unset", path: ["models", "a"] }])).rejects.toThrow("nothing was written");
     expect(readFileSync(path, "utf8")).toBe(BASE);
     expect(readdirSync(join(path, ".."))).toEqual(["config.ts"]);

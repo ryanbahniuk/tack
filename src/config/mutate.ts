@@ -81,6 +81,7 @@ function hasComputedValues(source: string): boolean {
 /** Applies one change to `root` in place. */
 function applyChange(root: Record<string, unknown>, change: ConfigChange): void {
   const { op, path } = change;
+  if (path[0] === "roles" && path[1] === "agent" && op === "set") throw new Error("roles.agent was removed; edit the builder persona instead.");
   if (!(path[0]! in ConfigSchema.shape)) {
     throw new Error(`Unknown config setting "${path[0]}". Known: ${Object.keys(ConfigSchema.shape).join(", ")}`);
   }
@@ -167,7 +168,7 @@ function renderTopLevel(key: string, value: unknown, indent: string): string {
     const m = parsed(z.array(ModelSchema));
     if (m) return serializeModels(m, indent);
   } else if (key === "roles") {
-    const r = parsed(RolesSchema);
+    const r = isObject(value) && "agent" in value ? undefined : parsed(RolesSchema);
     if (r) return serializeRoles(r, indent);
   } else if (key === "runtimes") {
     const r = parsed(RuntimesSchema);
@@ -218,7 +219,7 @@ async function writeValidated(configPath: string, src: string): Promise<{ temp: 
  * redacted value, a bad path, a change that leaves the file as it is, or a
  * result `loadConfig` rejects.
  */
-export async function prepareConfigChange(configPath: string, changes: ConfigChange[]): Promise<PreparedConfigChange> {
+export async function prepareConfigChange(configPath: string, changes: ConfigChange[], actor: "human" | "ops" | "supervisor" | "worker" = "human"): Promise<PreparedConfigChange> {
   if (changes.length === 0) throw new Error("No changes given.");
   const before = readFileSync(configPath, "utf8");
   const hash = sha256(before);
@@ -227,6 +228,12 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   for (const change of changes) {
     if (containsRedacted(change.value)) throw new Error("Env/header values in read_config are redacted; set a specific env or header key to its real value, or leave env/headers untouched.");
     applyChange(next, change);
+  }
+
+  if (actor === "supervisor" || actor === "worker") {
+    const monitor = (value: unknown) => Array.isArray(value) ? value.find((p) => isObject(p) && p.name === "monitor") : undefined;
+    if (!isDeepStrictEqual(monitor(original.personas), monitor(next.personas)))
+      throw new Error("Only the human or Ops can edit the monitor persona.");
   }
 
   let after = before;

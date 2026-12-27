@@ -13,7 +13,7 @@ import { commitSubject } from "../worktree/commit-message";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { loadConfig, modelForRole, resolveModel } from "../config/load";
+import { loadConfig, modelForPersona, modelForRole, resolveModel, resolvePersona } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { readConfigView } from "./config-tools";
 import { readDiffPage } from "./diff-pages";
@@ -28,6 +28,8 @@ import {
   clearSessionAwaitingInput,
   clearSessionPlanFeedback,
   getAgent,
+  isReviewAgent,
+  isPrFixAgent,
   releasePrimaryLock,
   type AgentRow,
   latestSharedContext,
@@ -345,8 +347,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
   );
 
   server.registerTool("list_personas", {
-    title: "List reviewer personas",
-    description: "List configured reviewer personas when the human explicitly asks.",
+    title: "List personas",
+    description: "List the configured persona pool.",
     inputSchema: {}, annotations: { readOnlyHint: true },
   }, async () => text((await reloader.get()).personas));
 
@@ -565,7 +567,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Spawn agent",
       description:
-        "Delegate a task to a new agent in the given project. The agent runs autonomously on its own branch in the " +
+        "Delegate a task to a new agent using a persona from the configured pool. The persona supplies the model and permissions. " +
+        "The agent runs autonomously on its own branch in the " +
         "session's shared primary worktree for that project, so agents in one project run one at a time (splitting a " +
         "project across agents serializes them); prefer continue_agent for follow-ups on an existing agent's unit before its PR is open. " +
         "This returns immediately with the agent id. Use wait_for_agents to await completion.\n\n" +
@@ -582,7 +585,9 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       inputSchema: {
         project: z.string().describe("Project name from list_projects"),
         prompt: z.string().describe("The task for the agent, self-contained"),
-        model: z.string().optional().describe("Model key; defaults to roles.agent (picked at random when several are set)"),
+        persona: z.string().min(1).describe("Persona name from the configured pool"),
+        reviews: z.string().optional().describe("Finished worker ID or open session PR ID to review"),
+        sessionPrId: z.string().optional().describe("Open session PR ID to fix using a write-enabled builder; omit touches and dependsOn"),
         touches: z
           .array(z.string())
           .optional()
@@ -593,7 +598,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           .describe("Agent ids that must reach a terminal state before this agent starts"),
       },
     },
-    async ({ project, prompt, model, touches, dependsOn }) => {
+    async ({ project, prompt, persona: personaName, reviews, sessionPrId, touches, dependsOn }) => {
       const config = await reloader.get();
       const session = requireSession();
       // Plan-gate: agents only run once the human has approved the plan (attended
@@ -609,20 +614,44 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         );
       const proj = config.projects.find((p) => p.name === project);
       if (!proj) throw new Error(`Unknown project "${project}"`);
-      const m = model ? resolveModel(config, model) : modelForRole(config, "agent");
+      const persona = resolvePersona(config, personaName);
+      if (persona.name === "monitor") throw new Error("The monitor is managed by Tack and cannot be spawned by the supervisor.");
+      if (persona.permissions.access === "write" && persona.runtime !== "claude") throw new Error(`Persona "${persona.name}" cannot use write access with runtime "${persona.runtime}"; write access requires claude.`);
+      if (reviews && sessionPrId) throw new Error("Specify either reviews or sessionPrId, not both.");
+      if (sessionPrId && persona.name !== "builder") throw new Error("PR fixes require the builder persona.");
+      if (sessionPrId && persona.permissions.access !== "write") throw new Error("PR fixes require a builder persona with write access.");
+      const reviewedAgent = reviews ? getAgent(reviews) : null;
+      const targetPr = sessionPrId || (reviews && !reviewedAgent) ? getSessionPr(sessionPrId ?? reviews!) : null;
+      if (reviews && !reviewedAgent && !targetPr) throw new Error(`Unknown review target "${reviews}".`);
+      if (reviewedAgent && (reviewedAgent.session_id !== session.id || reviewedAgent.project_name !== project)) throw new Error("Reviewed agent must belong to this session and project.");
+      if (reviewedAgent && (reviewedAgent.workspace_type || isReviewAgent(reviewedAgent) || isPrFixAgent(reviewedAgent) || reviewedAgent.status !== "done" || !reviewedAgent.branch || !reviewedAgent.diff_base || !readArtifact(reviewedAgent.diff_ref).trim())) throw new Error("Reviewed agent must be a finished worker with a branch, baseline, and diff.");
+      if ((sessionPrId || (reviews && !reviewedAgent)) && (!targetPr || targetPr.session_id !== session.id || targetPr.project_name !== project)) throw new Error("Target PR must belong to this session and project.");
+      if (targetPr && (!targetPr.head_branch || targetPr.merged_at || ["merged", "closed"].includes(targetPr.state?.toLowerCase() ?? ""))) throw new Error("Target PR must be open and have a head branch.");
+      const author = reviewedAgent ?? (targetPr?.agent_id ? getAgent(targetPr.agent_id) : null);
+      const m = modelForPersona(config, persona, { avoidKey: persona.background ? author?.model : undefined });
+      if (m.runtime !== persona.runtime) throw new Error(`Persona "${persona.name}" model "${m.key}" uses runtime "${m.runtime}", not "${persona.runtime}".`);
       // Fail fast on a model the runtime's login doesn't offer (e.g. a codex model a
       // ChatGPT login rejects with `model_not_found`): refuse here, before a worktree
       // or agent row exists, rather than spawn an agent that's certain to die. Unknown
       // (can't list, lookup failed) never blocks.
-      const offered = checkModelOffered(config, m, { role: model ? undefined : "agent" });
+      const offered = checkModelOffered(config, m);
       if (offered.ok === false) throw new Error(`Refusing to spawn: ${offered.message}`);
 
-      const preflight = computePreflight(config, m, model ? undefined : "agent");
+      const preflight = computePreflight(config, m);
       const siblings = listAgents(session.id);
       // Validate declared dependencies point at real agents in this session.
       const unknownDeps = (dependsOn ?? []).filter((id) => !siblings.some((s) => s.id === id));
       if (unknownDeps.length > 0)
         throw new Error(`Unknown dependsOn agent id(s): ${unknownDeps.join(", ")}`);
+
+      if (sessionPrId) {
+        if (touches?.length || dependsOn?.length) throw new Error("PR fixes cannot declare touches or dependencies; use fix_pr for an existing PR.");
+        const result = await spawnPrFixAgent(session, targetPr!, proj, config, {
+          origin: "supervisor", conflict: targetPr!.mergeable === "CONFLICTING", baseBranch: targetPr!.base_branch,
+          title: targetPr!.title, model: m, guidance: prompt,
+        });
+        return text({ agentId: result.agent.id, project, persona: persona.name, model: m.name, runtime: m.runtime, sessionPrId, lineage: result.lineage });
+      }
 
       // Warn (don't block) when this unit's declared touch-set overlaps a sibling in
       // the same project that hasn't finished — that work belongs to one agent, and the
@@ -634,16 +663,18 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         ? overlapWithSiblings(
             touches,
             siblings
-              .filter((s) => s.kind !== "review" && s.project_name === project && !TERMINAL.includes(s.status))
+              .filter((s) => !isReviewAgent(s) && s.project_name === project && !TERMINAL.includes(s.status))
               .map((s) => ({ id: s.id, touches: agentTouches(s) })),
           )
         : [];
 
-      const agent = prepareAgent({ session, project: proj, model: m, prompt, touches, dependsOn });
+      const agent = prepareAgent({ session, project: proj, model: m, prompt, touches, dependsOn, persona: persona.name,
+        ...(reviews ? { reviewsAgentId: reviewedAgent?.id ?? null, sessionPrId: targetPr?.id ?? null } : {}) });
       spawnAgentRunner(session.id, agent.id, { preflight });
       return text({
         agentId: agent.id,
         project,
+        persona: persona.name,
         model: m.name,
         runtime: m.runtime,
         dependsOn: dependsOn ?? [],
@@ -724,6 +755,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (!a) throw new Error(`Unknown agent ${agentId}`);
       if (a.session_id !== sessionId) throw new Error(`Agent ${agentId} isn't part of this session`);
       if (a.kind === "review") throw new Error("Review agents report findings and cannot open PRs.");
+      if (a.persona && a.persona !== "builder" && !a.workspace_type) {
+        const permissions = resolvePersona(config, a.persona).permissions;
+        if (a.persona === "monitor" || permissions.access === "read") throw new Error(`Persona "${a.persona}" does not have permission to open a PR.`);
+      }
       if (a.kind === "screenshot") throw new Error("Screenshot sessions only capture an existing PR; Tack adds their images to that PR's description.");
       if (a.kind === "manual" && a.session_pr_id) {
         const pr = listSessionPrs(sessionId).find(p => p.id === a!.session_pr_id);

@@ -17,6 +17,7 @@ import { streamJson } from "./proc";
 import { claudeTranscriptPath } from "./claude-paths";
 import { REVIEW_MARKER, PR_FIX_MARKER } from "../supervisor/command-prompt";
 import { APPROVE_PROMPT_MARKER } from "../supervisor/approve-prompt";
+import { CONFIG_PATH, DB_PATH } from "../paths";
 
 const BROWSER_MCP_SERVERS = ["claude-in-chrome", "Claude_Browser"];
 const BROWSER_DENY = BROWSER_MCP_SERVERS.map((server) => `mcp__${server}`);
@@ -61,20 +62,21 @@ export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
   const human = humanSandboxPaths(sandbox);
   const readOnly = [...new Set(human.readPaths)].filter((path) => !human.writePaths.some((write) => pathWithin(path, write)));
   const commands = [...new Set((sandbox?.unsandboxedCommands ?? []).flatMap((c) => /[*?\[\]{}]/.test(c) ? [c] : [c, `${c} *`]))];
-  if (!hasNetwork && !reads.length && !commands.length) return AGENT_SANDBOX_SETTINGS;
+  const protectedPaths = [CONFIG_PATH, DB_PATH];
   return {
     ...AGENT_SANDBOX_SETTINGS,
-    ...(readOnly.length ? { permissions: {
+    permissions: {
       ...AGENT_SANDBOX_SETTINGS.permissions,
-      deny: readOnly.map((path) => `Edit(/${resolve(path).replace(/\/+$/, "")}/**)`),
-    } } : {}),
+      deny: [
+        ...protectedPaths.flatMap((path) => [`Read(/${resolve(path)})`, `Edit(/${resolve(path)})`]),
+        ...readOnly.map((path) => `Edit(/${resolve(path).replace(/\/+$/, "")}/**)`),
+      ],
+    },
     sandbox: {
       ...AGENT_SANDBOX_SETTINGS.sandbox,
       ...(commands.length ? { excludedCommands: commands } : {}),
       ...(hasNetwork ? { network } : {}),
-      ...(reads.length
-        ? { filesystem: { allowRead: reads, ...(writes.length ? { allowWrite: writes } : {}), ...(readOnly.length ? { denyWrite: readOnly } : {}) } }
-        : {}),
+      filesystem: { ...(reads.length ? { allowRead: reads } : {}), ...(writes.length ? { allowWrite: writes } : {}), denyRead: protectedPaths, denyWrite: [...protectedPaths, ...readOnly] },
     },
   };
 }
@@ -424,10 +426,15 @@ export class ClaudeRuntime implements Runtime {
       // write files; plain read-only runs keep Bash for read investigation.
       cmd.push("--disallowedTools", opts.allowTools?.length ? ["Task", "Agent", "Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", ...browserDeny(opts)].join(",") : readOnlyDisallowed(opts));
       for (const tool of opts.allowTools ?? []) cmd.push("--allowedTools", tool);
+      if (opts.agentSandbox) cmd.push("--settings", JSON.stringify(agentSandboxSettings()));
     } else {
       cmd.push(...PERMISSION_ARGS);
       if (!opts.enableChrome) cmd.push("--disallowedTools", BROWSER_DENY.join(","));
-      cmd.push("--settings", JSON.stringify(agentSandboxSettings(opts.sandbox)));
+      const settings = agentSandboxSettings(opts.sandbox);
+      cmd.push("--settings", JSON.stringify({
+        ...settings,
+        ...(opts.gateCheck ? { hooks: { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: shellJoin([opts.gateCheck.command, ...opts.gateCheck.args]) }] }] } } : {}),
+      }));
       const human = humanSandboxPaths(opts.sandbox);
       for (const dir of new Set([...human.readPaths, ...human.writePaths])) cmd.push("--add-dir", dir);
     }

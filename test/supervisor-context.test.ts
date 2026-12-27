@@ -89,7 +89,7 @@ describe("persona contexts", () => {
     expect(written).not.toContain("whenToUse");
     expect(written).not.toContain("skipReview");
     buildSupervisorContext("ses_test", { projects: [], autoOpenPrs: true,
-      personas: [{ name: "strict", description: "Strict review", whenToUse: "Use for code; skip docs", model: [] }] } as unknown as TackConfig);
+      personas: [{ name: "strict", description: "Strict review", model: ["test"], runtime: "claude", permissions: { access: "read", canOpenPr: false, network: "none" } }] } as unknown as TackConfig);
     expect(written).toContain("list_personas");
     expect(written).toContain("review_agent");
     expect(written).not.toContain("whenToUse");

@@ -20,7 +20,8 @@ function configFile(extra: string): string {
   const path = join(dir, "config.ts");
   writeFileSync(path, `export default {
   models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
-  roles: { supervisor: "a", agent: "a", summary: "a" },
+  roles: { supervisor: "a", summary: "a" },
+  personas: [{ name: "builder", description: "Build", model: "a", runtime: "claude", permissions: {} }, { name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
   ${extra}
 };
 `);

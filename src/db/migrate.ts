@@ -624,6 +624,35 @@ const migrations: Migration[] = [
   } },
   { version: 46, name: "remote_request_ids", sql: "", addColumns: [{ table: "sessions", column: "client_request_id", type: "TEXT" }],
     postSql: "CREATE UNIQUE INDEX IF NOT EXISTS sessions_client_request_id ON sessions(client_request_id) WHERE client_request_id IS NOT NULL" },
+  { version: 47, name: "agent_persona_records", sql: "", addColumns: [
+    { table: "agents", column: "persona", type: "TEXT" },
+    { table: "agents", column: "workspace_type", type: "TEXT" },
+  ], postSql: `
+    UPDATE agents SET workspace_type = kind WHERE kind IN ('manual', 'screenshot');
+    UPDATE agents SET persona = 'builder' WHERE kind IS NULL OR kind = 'pr_fix';
+    UPDATE agents SET fix_origin = 'auto' WHERE kind = 'pr_fix' AND fix_origin IS NULL;
+  ` },
+  { version: 48, name: "agent_fix_target", sql: "", addColumns: [
+    { table: "agents", column: "fix_target_pr_id", type: "TEXT" },
+  ], postSql: `
+    UPDATE agents SET fix_target_pr_id = session_pr_id WHERE kind = 'pr_fix';
+    UPDATE agents SET fix_origin = NULL
+      WHERE kind = 'pr_fix' AND fix_origin = 'auto'
+        AND (SELECT origin FROM pr_fix_runs WHERE agent_id = agents.id ORDER BY created_at DESC, rowid DESC LIMIT 1) IS NULL
+        AND EXISTS (SELECT 1 FROM pr_fix_runs WHERE agent_id = agents.id);
+  ` },
+  { version: 49, name: "run_flags", sql: `
+    CREATE TABLE IF NOT EXISTS run_flags (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL,
+      resolved_at TEXT NULL
+    );
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */
@@ -649,12 +678,19 @@ export function migrate(db: Database): void {
   );
   db.transaction(() => {
     for (const m of pending) {
+      const existingPersonas = m.version === 47
+        ? db.prepare("SELECT id, persona FROM agents WHERE kind IS NULL AND persona IS NOT NULL").all() as Array<{ id: string; persona: string }>
+        : [];
       if (m.sql.trim()) db.exec(m.sql);
       for (const c of m.addColumns ?? []) {
         const cols = db.prepare(`PRAGMA table_info(${c.table})`).all() as Array<{ name: string }>;
         if (!cols.some((col) => col.name === c.column)) db.exec(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.type}`);
       }
       if (m.postSql?.trim()) db.exec(m.postSql);
+      if (existingPersonas.length) {
+        const restorePersona = db.prepare("UPDATE agents SET persona = ? WHERE id = ?");
+        for (const row of existingPersonas) restorePersona.run(row.persona, row.id);
+      }
       m.run?.(db);
       record.run(m.version, m.name, nowIso());
     }

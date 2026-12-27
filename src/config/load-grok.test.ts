@@ -21,6 +21,7 @@ function load(roles: string) {
     { key: "grok", provider: "xai", name: "Grok", version: "4.7", runtime: "grok", id: "grok-4.7" },
   ],
   roles: ${roles},
+  personas: [{ name: "monitor", description: "Monitor", model: "opus", runtime: "claude", permissions: {} }],
 };
 `,
   );
@@ -28,8 +29,8 @@ function load(roles: string) {
 }
 
 test("grok is accepted for the headless agent and summary roles", async () => {
-  const config = await load(`{ supervisor: "opus", agent: ["grok", "opus"], summary: "grok" }`);
-  expect(config.roles.agent).toEqual(["grok", "opus"]);
+  const config = await load(`{ supervisor: "opus", agent: "grok", summary: "grok" }`);
+  expect(config.personas.find(p => p.name === "builder")?.model).toEqual(["grok"]);
   expect(config.runtimes.grok).toBeUndefined();
 });
 

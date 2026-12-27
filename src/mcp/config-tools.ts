@@ -85,7 +85,7 @@ export type ConfigPreviews = ReturnType<typeof createConfigPreviews>;
 export async function previewConfigUpdate(previews: ConfigPreviews, changes: ConfigChange[], reason: string, configPath = CONFIG_PATH) {
   let prepared: PreparedConfigChange;
   try {
-    prepared = await prepareConfigChange(configPath, changes);
+    prepared = await prepareConfigChange(configPath, changes, "ops");
   } catch (err) {
     return { error: (err as Error).message, note: "Nothing was written." };
   }

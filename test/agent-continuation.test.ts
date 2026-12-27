@@ -43,7 +43,8 @@ function fixture() {
   approveSessionPlan(session.id);
   const project = { name: "app", path: "/tmp", description: "Test" };
   const config = ConfigSchema.parse({ models: [model, other], projects: [project], roles: { agent: "test", supervisor: "test", summary: "test" } }) as unknown as TackConfig;
-  config.roles = { agent: ["test"], supervisor: ["test"], summary: ["test"] };
+  config.roles = { supervisor: ["test"], summary: ["test"], projection: ["test"] };
+  config.personas = [{ name: "builder", description: "Build", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }];
   const a = prepareAgent({ session, project, model, prompt: "Original assignment" });
   setAgentStatus(a.id, "done");
   setAgentResumeRef(a.id, "conversation");
@@ -95,7 +96,7 @@ for (const refusal of ["session", "pending", "running", "stopped", "pr_fix", "op
     };
     if (refusal === "session") { const s = createSession({}); sessions.push(s.id); approveSessionPlan(s.id); sessionId = s.id; }
     if (["pending", "running", "stopped"].includes(refusal)) setAgentStatus(a.id, refusal as "pending");
-    if (refusal === "pr_fix") getDb().run("UPDATE agents SET kind = 'pr_fix' WHERE id = ?", [a.id]);
+    if (refusal === "pr_fix") getDb().run("UPDATE agents SET fix_origin = 'auto', session_pr_id = ?, fix_target_pr_id = ? WHERE id = ?", [pr.id, pr.id, a.id]);
     if (refusal === "open" || refusal === "draft") getDb().run("UPDATE session_prs SET state = ? WHERE id = ?", [refusal, pr.id]);
     if (refusal === "resume") getDb().run("UPDATE agents SET resume_ref = NULL WHERE id = ?", [a.id]);
     if (refusal === "worktree") setAgentWorktree(a.id, "/missing-continuation-worktree", "branch");

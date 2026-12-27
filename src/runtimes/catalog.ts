@@ -94,7 +94,7 @@ export function versionFromId(id: string): string {
  * one tier compare equal (`gpt-5.6-sol` and `gpt-6.1-sol` → `gpt-sol`,
  * `claude-opus-4-8` → `claude-opus`).
  */
-function modelFamily(id: string): string {
+export function modelFamily(id: string): string {
   return id
     .toLowerCase()
     .split("-")

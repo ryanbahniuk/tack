@@ -68,6 +68,11 @@ function fixture() {
   const project = { name: "app", path: repo, description: "Test" };
   const config = ConfigSchema.parse({ models: [model], projects: [project], roles: { agent: "test", supervisor: "test", summary: "test" } }) as unknown as TackConfig;
   config.roles = { agent: ["test"], supervisor: ["test"], summary: ["test"] };
+  config.personas = [
+    { name: "builder", description: "Build", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } },
+    { name: "monitor", description: "Monitor", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } },
+    { name: "critic", description: "Critic", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } },
+  ];
   const path = primaryWorktreePath(session.id, "app");
   const worker = (kind?: AgentKind, reviews?: string) =>
     prepareAgent({ session, project, model, prompt: "Task", ...(kind ? { kind, reviewsAgentId: reviews, persona: "critic" } : {}) });
@@ -163,7 +168,6 @@ test("a local review sees the reviewed branch tip with the reviewed diff_base", 
   const author = worker();
   mockRuntime(({ cwd }) => { if (!existsSync(join(cwd, "work.txt"))) writeFileSync(join(cwd, "work.txt"), "work\n"); });
   await run(author.id, config);
-  config.personas = [{ name: "critic", description: "Critic" }] as TackConfig["personas"];
   const review = worker("review", author.id);
   await run(review.id, config);
   expect(getAgent(review.id)!.worktree_path).toBe(path);
