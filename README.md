@@ -105,6 +105,8 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
 
 ## Before your first session
 
+[GUARDRAILS.md](./GUARDRAILS.md) lists what each agent can do, what needs your approval and how it is sandboxed.
+
 - **This spends real money.** Every supervisor and agent run is billed to your runtime logins. You can see per-session cost in `tack dashboard` and `tack session list`.
 - **Your own checkouts are never touched.** The supervisor investigates Tack-owned snapshot worktrees of each project's latest default branch; workers, reviewers, PR fixes and verification sessions share a locked primary worktree per project, with workers and reviewers each on their own branch.
 - **PRs open without asking, by default.** With `autoOpenPrs: true`, the supervisor commits, pushes and opens draft PRs on its own. Set `autoOpenPrs: false` and it asks first, then confirms each PR before opening it.
@@ -169,11 +171,19 @@ The dashboard is the primary way to drive Tack.
 tack dashboard
 ```
 
+The dashboard is a tmux session (tmux 3.0 or newer is required) on Tack's private server, `tmux -L tack`, with one pane per view. Every view is also its own session: `tack-view-sessions`, `-prs`, `-hold`, `-inbox`, `-insights`, `-tickets`, `-todos` and `-remote`, so you can attach one by itself, for example `tmux -L tack attach -t tack-view-inbox`. `tack dashboard view <name>` runs a view directly in your terminal.
+
+- `tab` / `shift-tab`, or your tmux prefix with an arrow key, move between panes. Resize panes with tmux as usual. If you launched the dashboard from inside your own tmux, press the prefix twice.
+- `prefix d` detaches and leaves everything running for the next `tack dashboard`. `q` closes the dashboard and all view sessions; in a view attached on its own it closes only that view, or just detaches you if the dashboard is also showing it.
+- Opening a session, editor, shell or pager takes over the whole terminal and returns to the dashboard afterwards.
+- PR and Jira polling, watcher restarts and the base cache run in the `tack dashboard` process, so they pause while it is detached.
+- Sessions are recreated after you update Tack or change the config.
+
 Ops source tools list, search and read the running Tack build; compiled builds embed the source. Run `bun run compile` to build a standalone binary.
 
 Ops has read-only, prompt-free access to all of `TACK_HOME`. The global ops agent answers questions across sessions and about how Tack works using its built-in docs, CLI help, and your config, and can perform lifecycle actions and change config after you confirm the diff. Ops can run read-only SQL against the Tack state DB to answer questions about sessions, agents and PRs. Ops reloads onto new Tack code or config when opened; `tack ops --restart` forces a reload. Its destructive actions require approval; those actions are unavailable when ops uses Codex, which cannot enforce per-tool approval. Session creation requires the selected supervisor model to use Claude so the human can approve its plan.
 
-The dashboard shows a live Session → Agent → PR tree with cost, liveness and PR and ticket status. On terminals at least 140 columns wide it opens in split view, with work on the left and **Insights** on the right.
+The dashboard shows a live Session → Agent → PR tree with cost, liveness and PR and ticket status. On terminals at least 140 columns wide it opens on the board: sessions, open PRs and on-hold sessions stacked on the left, the Inbox on the right.
 
 Each open or draft PR row shows two badges after its state, both refreshed on every PR watch poll. The CI badge is `CI ✔ passing`, `CI ✖ failing`, `CI ◌ pending` or `CI – none` (the head has no checks). The review badge is `✔ approved`, `✖ changes requested`, `◌ review required` or `– no reviews`. A badge is hidden until the PR has been polled. The `p` menu's PR picker shows the same status in compact form.
 
@@ -196,8 +206,10 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | `z` | Show or hide archived sessions |
 | `C` | Edit the Tack config, then reload it and refresh stale sessions |
 | `s` | Cycle layout: inbox (beside the list) → board → split (list + Insights) → list-only → full-screen Insights; opens on board in wide terminals |
+| `tab` / `shift-tab` | Focus the next or previous pane |
+| `l` / `H` | To-dos / remote sessions, each in its own tmux window; `q` or `esc` returns |
 | `[` / `]` | Insights range: 7d · 30d (default) · 90d · 1y · all |
-| `q` | Quit |
+| `q` | Quit the dashboard |
 
 Working supervisors show a spinner and elapsed turn time, a pending plan shows `◆ needs input`, and sessions running older Tack code are marked `stale` (press `S` → `r` to restart).
 
@@ -551,6 +563,8 @@ otherwise. If summarizing fails, the clone stays in place so a re-run reuses it.
 repo if it isn't configured yet.
 
 ### Agent sandbox
+
+For what each kind of agent can do and how it is held back, see [GUARDRAILS.md](./GUARDRAILS.md).
 
 Worktree agents run sandboxed, except for listed app tasks described below: their shell commands can't reach the network or
 read and write outside their worktree. Other commands that need additional hosts or paths can use an opt-in allowlist:

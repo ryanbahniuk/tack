@@ -4,7 +4,7 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { createSession, deleteSession, getSession, listSessionPrs, markSessionPrLinked, upsertSessionPr } from "../src/db";
 import * as repositories from "../src/db/repositories";
 import * as lifecycle from "../src/session/lifecycle";

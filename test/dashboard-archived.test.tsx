@@ -3,15 +3,13 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { createAgent, createSession, getDb, deleteSession, getSession, setAgentStatus, setSessionStatus, upsertSessionPr } from "../src/db";
 import * as repositories from "../src/db/repositories";
 import * as tmux from "../src/session/tmux";
 import type { TackConfig } from "../src/config/schema";
 
-test("many archived sessions keep the window, indicators and background polls bounded", async () => {
-  const prs = await import("../src/projects/prs");
-  const jira = await import("../src/projects/jira");
+test("many archived sessions keep the window, indicators and tmux probes bounded", async () => {
   const active = createSession({ title: "active one" });
   const archived = Array.from({ length: 200 }, (_, i) => createSession({ title: `archived ${i}` }));
   const stamp = (id: string, offset: number) =>
@@ -25,19 +23,9 @@ test("many archived sessions keep the window, indicators and background polls bo
   for (let i = 0; i < 3; i++) setAgentStatus(createAgent({ sessionId: detailed.id, projectName: "p" }).id, "stopped");
   upsertSessionPr({ sessionId: detailed.id, url: "https://example.com/pr/9", state: "merged", number: 9 });
   const ids = [active.id, ...archived.map((s) => s.id)];
-  const prIds: string[][] = [];
-  const jiraIds: string[][] = [];
   const spies = [
     spyOn(repositories, "listSessions").mockImplementation((showArchived) =>
       ids.map((id) => getSession(id)!).filter((s) => showArchived || s.status === "active")),
-    spyOn(prs, "refreshSessionPrs").mockImplementation(async (_config, sessionIds) => {
-      prIds.push([...sessionIds]);
-      return { ghMissing: true } as never;
-    }),
-    spyOn(jira, "refreshSessionJiraTickets").mockImplementation(async (_config, sessionIds) => {
-      jiraIds.push([...sessionIds]);
-      return { unavailable: false } as never;
-    }),
   ];
   const tmuxList = spyOn(tmux, "tmuxListSessions").mockReturnValue(new Set());
   const config = { projects: [], personas: [], prWatch: { intervalSeconds: 1, enabled: false } } as unknown as TackConfig;
@@ -62,7 +50,7 @@ test("many archived sessions keep the window, indicators and background polls bo
   try {
     await app.waitUntilRenderFlush();
     let text = await press("z");
-    expect(text.split("\n")[1]).toContain("(all) · 201 sessions");
+    expect(text.split("\n")[0]).toContain("(all) · 201 sessions");
     expect(text).toContain(`❯ ○ ${active.id}`);
     expect(text).toContain("↓ ");
     expect(text).not.toContain("↑ ");
@@ -90,11 +78,6 @@ test("many archived sessions keep the window, indicators and background polls bo
     expect(above + below + sessionRows(text).length).toBe(201);
     expect(text).not.toContain("stale");
 
-    // Archived sessions never reach the background polls, and an archived-only
-    // stale check never lists tmux.
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    for (const batch of [...prIds, ...jiraIds]) expect(batch).toEqual([active.id]);
-    expect(prIds.length).toBeGreaterThan(1);
     tmuxList.mockClear();
     setSessionStatus(active.id, "archived");
     await new Promise((resolve) => setTimeout(resolve, 1100));

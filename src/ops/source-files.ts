@@ -2,8 +2,8 @@ import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 const areas = ['bin', 'src', 'test'];
-const top = ['package.json', 'README.md', 'SPEC.md', 'AGENTS.md'];
-export const allowedAreas = 'bin/, src/, test/, package.json, README.md, SPEC.md, AGENTS.md';
+const top = ['package.json', 'README.md', 'SPEC.md', 'AGENTS.md', 'GUARDRAILS.md'];
+export const allowedAreas = 'bin/, src/, test/, package.json, README.md, SPEC.md, AGENTS.md, GUARDRAILS.md';
 export function validSourcePath(path: string): boolean {
   const parts = path.split('/');
   return !!path && !isAbsolute(path) && parts.every(p => p && p !== '..' && p !== '.' && !p.startsWith('.') && p !== 'node_modules' && p !== 'dist') && (top.includes(path) || (areas.includes(parts[0]!) && parts.length > 1 && /\.(ts|tsx|js|json|md)$/.test(path)));

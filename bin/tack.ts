@@ -117,7 +117,8 @@ import { generateInboxSummary, spawnInboxSummarizer } from "../src/session/inbox
 import { generateSessionTitle, spawnSessionTitler, titleFromFirstPrompt } from "../src/session/title";
 import { RolesSchema } from "../src/config/schema";
 import type { HostConfig, Model, Project, Roles } from "../src/config/schema";
-import { runDashboard } from "../src/cli/dashboard";
+import { runDashboard, runDashboardView } from "../src/cli/dashboard";
+import { adoptDashboardClient } from "../src/dashboard/attached-env";
 import { formatPruneReport, pruneProjects } from "../src/worktree/prune";
 import { startSpinner } from "../src/cli/spinner";
 import { renderStreamEvent, type Pending } from "../src/cli/render";
@@ -1173,6 +1174,7 @@ const sessionCreate = defineCommand({
     doc: { type: "string", description: "Link a document (URL or local file path) before the supervisor starts (repeatable)" },
   },
   async run({ args, rawArgs }) {
+    adoptDashboardClient();
     if (args.host) {
       if (args.doc || args.background || args["tack-bug-from"] || args["tack-bug-from-ops"] || args["tack-bug-from-env"]) throw new Error("Remote creation does not support document, background, or bug-report options");
       const config = await loadConfig();
@@ -1321,6 +1323,7 @@ const sessionResume = defineCommand({
     background: { type: "boolean", alias: "b", description: "Resume headless & detached instead of interactively" },
   },
   async run({ args }) {
+    adoptDashboardClient();
     const sessionId = args.session ?? (args["from-env"] ? process.env.TACK_ATTACHED_SESSION : undefined);
     if (args["from-env"] && !sessionId) throw new Error("TACK_ATTACHED_SESSION is not set");
     if (!sessionId) throw new Error("Pass a session id or --from-env");
@@ -2265,10 +2268,19 @@ const config = defineCommand({
   default: "path",
 });
 
+const dashboardView = defineCommand({
+  meta: { name: "view", description: "Run one dashboard view in this terminal" },
+  args: { name: { type: "positional", required: true, description: "sessions, prs, hold, inbox, insights, tickets, todos or remote" } },
+  async run({ args }) {
+    await runDashboardView(String(args.name));
+  },
+});
+
 const dashboard = defineCommand({
   meta: { name: "dashboard", description: "Live dashboard of all sessions, agents, and PRs" },
-  async run() {
-    await runDashboard();
+  subCommands: { view: dashboardView },
+  async run({ rawArgs }) {
+    if (rawArgs[0] !== "view") await runDashboard();
   },
 });
 

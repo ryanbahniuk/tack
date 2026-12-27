@@ -8,7 +8,7 @@ import { currentTackSource, diskSource, embeddedSource, listTackSource, readTack
 test('macro embeds allowed source and skips generated and hidden files', () => {
   const payload = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(Buffer.from(embedTackSource(), 'base64'))));
   const paths: string[] = payload.files.map((f: { path: string }) => f.path);
-  expect(paths).toContain('src/ops/source.ts'); expect(paths).toContain('README.md');
+  expect(paths).toContain('src/ops/source.ts'); expect(paths).toContain('README.md'); expect(paths).toContain('GUARDRAILS.md');
   expect(paths.some(p => p.split('/').some(x => ['node_modules', '.git', 'dist'].includes(x)))).toBe(false);
   expect(payload.version).toMatch(/^[a-f0-9]{64}$/);
 });
@@ -18,6 +18,7 @@ test('embedded source lists, searches and reads the running source', async () =>
   expect(listTackSource(src, { dir: 'src/ops' }).files.some(f => f.path === 'src/ops/source.ts')).toBe(true);
   expect(searchTackSource(src, { query: 'TackSource', path: 'src/ops/source.ts' }).hits.length).toBeGreaterThan(0);
   expect(readTackSource(src, { path: 'README.md', endLine: 2 }).text).toContain('1:');
+  expect(readTackSource(src, { path: 'GUARDRAILS.md', endLine: 1 }).text).toContain('Guardrails');
   expect((await currentTackSource('/$bunfs/main')).origin).toBe('embedded');
   expect((await currentTackSource(resolve('bin/tack.ts'))).origin).toBe('disk');
 });

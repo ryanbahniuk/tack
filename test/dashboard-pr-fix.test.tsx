@@ -3,7 +3,8 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { collapsePrFixAgents, Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
+import { collapsePrFixAgents } from "../src/cli/dashboard";
 import {
   createAgent, createSession, deleteSession, getSession, insertPrFixRun, listSessionPrs, setAgentCost, setAgentError,
   setAgentStatus, upsertSessionPr, type AgentRow,

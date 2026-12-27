@@ -373,6 +373,8 @@ bodies) is a `*_ref` path, never inline text.
 
 ## 8. Runtime adapters
 
+Per-agent capabilities, approval gates and sandboxing are in [GUARDRAILS.md](./GUARDRAILS.md).
+
 Every runtime normalizes to one streaming contract (`src/runtimes/types.ts`):
 
 ```ts
@@ -817,13 +819,40 @@ Servers panel labels them "default branch".
 Projects marked `frontend: true` must specify `boot.url` or a URL on their referenced recipe. Use `S` → `w` or `w` to open booted frontend apps; a picker offers individual apps or all when several are running. `tack session servers open <session> [project]` opens them from the CLI.
 
 
-- **`tack dashboard`** — an Ink dashboard: live Session → Agent → PR tree, pid-based
+**Dashboard topology** (`src/dashboard/`, `src/cli/views/`). Everything lives on the
+private `-L tack` server. Each view (sessions, prs, hold, inbox, insights, tickets,
+todos, remote) is a session `tack-view-<name>` running `tack dashboard view <name>` with
+the status bar off. `tack-dashboard` is composed of panes that each attach to a view
+session with `TMUX` unset, because tmux cannot show one pane in two sessions; view
+windows use `window-size latest`. `s` rearranges the panes (`layout.ts`); tickets,
+to-dos and remote open in their own window; a picker or confirmation zooms the pane
+that opened it.
+
+- **Shared state** is `TACK_HOME/dashboard/state.json` (selection, range, archived
+  filter, layout, notices, launcher warnings), written atomically under a lock and
+  watched by every view, with a 1s poll as fallback. A missing or corrupt file reads as
+  empty.
+- **Launcher.** `tack dashboard` requires tmux ≥ 3.0, ensures the sessions, attaches in
+  the foreground and alone runs background duties (PR, Jira and remote polling, watcher
+  restarts, base cache). A view hands off by writing a request for the launcher's client
+  and detaching it; the launcher runs it on the full terminal and reattaches. A view
+  attached on its own runs the hand-off in its own terminal.
+- **Lifecycle.** `q` kills the dashboard and view sessions; `prefix d` leaves them for
+  the next launch. Sessions tagged with another code version, config or `TACK_HOME` are
+  recreated. A view that exits with an error stays on screen until restarted. Views pause
+  polling while no client can see them.
+- **Prefix bindings.** `N`, `B` and `R` pressed in the dashboard run in place of the
+  launcher's client, which then reattaches; `B` and `R` act on the selected session.
+- Pane-navigation bindings saved by older versions in `@tack-dashboard-saved` are
+  restored on launch.
+
+- **`tack dashboard`** — a tmux session of Ink views: live Session → Agent → PR tree, pid-based
   liveness and a change-driven refresh loop. Live supervisors mid-turn show a cyan
   spinner and `working <elapsed>` badge, with a working count beside live in the
   header. Pending prompts show needs-input; finished agent work not yet viewed is shown separately as unread once no agent is pending or live. The spinner ticks only
   while a session is working. Session keys: `j/k enter/o v m O p J c b B x a d z q`.
-  At ≥140 columns it defaults to a 55% session list / 45% **Insights** split.
-  `s` cycles inbox (beside the list) → board → split (list + Insights) → list-only → full-screen Insights. The dashboard opens on board in wide terminals. Inbox lists pending prompts and errors oldest first; waiting screenshot sessions also appear there, and Enter attaches the terminal; wide terminals show it beside the session list, and narrow terminals show it full-width. In the wide inbox split, Tab or the current tmux prefix and left/right pane-navigation keys change focus; the footer shows shortcuts for the focused pane. The keys are read on each dashboard mount. Inside tmux, pane-scoped markers forward those bindings to the dashboard while other panes retain their original behavior. Narrow inboxes always focus the inbox. The inbox can approve plans, send plan feedback, select permission or single-question options, and reply to text through the live session. The `error` awaiting reason records supervisor API failures through Claude Code’s `StopFailure` hook; authentication failures show login and restart guidance with the available source text. Otherwise, the message prefers error details over the last assistant message, prefixes either with the error type when present, and falls back to a generic API error when neither is available. Messages are trimmed, stripped of leading decorative glyphs, and capped at 20,000 characters. A successful Stop, submitted prompt, or restart clears it. Sessions without stored awaiting input also surface recoverable failed agents and orphaned agents after 60 seconds as derived error items, excluding archived and on-hold sessions. Press `r` on an error to restart the session. Stale or offline prompts are refused. Permission prompts and missing details show a captured pane tail.
+  At ≥140 columns it opens on the board layout.
+  `s` cycles inbox (beside the list) → board → split (list + Insights) → list-only → full-screen Insights. The dashboard opens on board in wide terminals. Inbox lists pending prompts and errors oldest first; waiting screenshot sessions also appear there, and Enter attaches the terminal; wide terminals show it beside the session list, and narrow terminals show it full-width. `tab` / `shift-tab` or the tmux prefix with an arrow key move between panes. The inbox can approve plans, send plan feedback, select permission or single-question options, and reply to text through the live session. The `error` awaiting reason records supervisor API failures through Claude Code’s `StopFailure` hook; authentication failures show login and restart guidance with the available source text. Otherwise, the message prefers error details over the last assistant message, prefixes either with the error type when present, and falls back to a generic API error when neither is available. Messages are trimmed, stripped of leading decorative glyphs, and capped at 20,000 characters. A successful Stop, submitted prompt, or restart clears it. Sessions without stored awaiting input also surface recoverable failed agents and orphaned agents after 60 seconds as derived error items, excluding archived and on-hold sessions. Press `r` on an error to restart the session. Stale or offline prompts are refused. Permission prompts and missing details show a captured pane tail.
   Narrow terminals start with
   the list and retain access to full-screen Insights. `[` / `]` select
   7d / 30d / 90d / 1y / all (default 30d). Resizes update the layout.

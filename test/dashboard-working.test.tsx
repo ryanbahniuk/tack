@@ -3,7 +3,7 @@ import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
-import { Dashboard } from "../src/cli/dashboard";
+import { Dashboard } from "./dashboard-view";
 import { createSession, deleteSession } from "../src/db";
 import * as repositories from "../src/db/repositories";
 
@@ -40,7 +40,7 @@ test("dashboard animates working rows with elapsed time and stops repainting whe
   await app.waitUntilRenderFlush();
   try {
     await app.waitUntilRenderFlush();
-    expect(frame.split("\n")[1]).toContain("5 live · 3 working");
+    expect(frame.split("\n")[0]).toContain("5 live · 3 working");
     const row = (id: string) => frame.split("\n").find(line => line.includes(id))!;
     for (const [i, elapsed] of ["12s", "3m", "1h5m"].entries()) {
       expect(row(sessions[i]!.id)).toMatch(new RegExp(`[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] working ${elapsed}`));
@@ -57,7 +57,7 @@ test("dashboard animates working rows with elapsed time and stops repainting whe
     rows = rows.map(session => ({ ...session, supervisor_turn_started_at: null }));
     await new Promise(resolve => setTimeout(resolve, 1100));
     await app.waitUntilRenderFlush();
-    expect(frame.split("\n")[1]).toContain("5 live · 0 working");
+    expect(frame.split("\n")[0]).toContain("5 live · 0 working");
     expect(frame).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] working/);
     const idleRenders = renders;
     await new Promise(resolve => setTimeout(resolve, 300));
