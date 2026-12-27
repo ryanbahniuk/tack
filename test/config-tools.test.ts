@@ -56,7 +56,7 @@ test("read_config redacts MCP server env and reports effective values without a 
   const view = await readConfigView(path);
   expect(JSON.stringify(view)).not.toContain("s3cret");
   expect((view.authored.connections as { mcpServers: { env: unknown }[] }[])[0]!.mcpServers[0]!.env).toEqual({ TOKEN: "<redacted>", SITE: "<redacted>" });
-  expect(view.effective).toMatchObject({ draftPrs: true, roles: { agent: ["gpt-6.1-sol"] }, prWatch: { autoReady: true } });
+  expect(view.effective).toMatchObject({ draftPrs: true, roles: { supervisor: ["opus-5"] }, prWatch: { autoReady: true } });
   expect(view.note).toContain("This session can't change the Tack config");
   expect((await readConfigView(path, { canWrite: true })).note).toContain("preview_config_update");
   expect(view).not.toHaveProperty("denylisted");
@@ -75,6 +75,7 @@ test("read_config reports the resolved agentSandbox, redundant entries and Claud
   const path = configFile(`export default {
   models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
   roles: { supervisor: "a", agent: "a", summary: "a" },
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
   agentSandbox: {
     allowedDomains: ["rubygems.org"],
     readPaths: ["/h/.rbenv/versions/3.4.10/lib/ruby/3.4.0/rubygems/ssl_certs", "/h/.config/gcloud"],
@@ -202,7 +203,7 @@ test("update_config refuses when the file changed since the preview", async () =
 
 test("preview returns validation errors and no previewId", async () => {
   const path = configFile();
-  const invalid = await previewConfigUpdate(createConfigPreviews(), [{ op: "set", path: ["roles", "agent"], value: "nope" }], "why", path);
+  const invalid = await previewConfigUpdate(createConfigPreviews(), [{ op: "set", path: ["roles", "supervisor"], value: "nope" }], "why", path);
   expect(invalid).toEqual({ error: expect.stringContaining("is not a defined model"), note: "Nothing was written." });
   expect(readFileSync(path, "utf8")).toBe(STARTER_CONFIG);
 });
@@ -242,6 +243,7 @@ export default {
   draftPrs: true,
   models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
   roles: { supervisor: "a", agent: "a", summary: "a" },
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
   connections: [{ name: "s", kind: "mcp", mcpServers: [{ name: "s", command: "echo", env: { TOKEN: TOKEN } }] }],
 };
 `);
@@ -254,15 +256,15 @@ test("smoke: a scratch TACK_HOME starter config edited through the engine still 
   const path = configFile();
   const result = await update(client({ action: "accept" }), [
     { op: "set", path: ["projects", "demo"], value: { name: "demo", path: "~/demo", description: "Demo repo." } },
-    { op: "set", path: ["personas", "strict"], value: { name: "strict", description: "Be strict." } },
-    { op: "set", path: ["roles", "agent"], value: ["gpt-6.1-sol", "opus-5"] },
+    { op: "set", path: ["personas", "strict"], value: { name: "strict", description: "Be strict.", model: "opus-5", runtime: "claude", permissions: {} } },
+    { op: "set", path: ["roles", "supervisor"], value: ["gpt-6.1-sol", "opus-5"] },
     { op: "set", path: ["autoOpenPrs"], value: false },
   ], path);
   expect(result.written).toBe(true);
   const config = await loadConfig(path);
   expect(config.projects.map((p) => p.name)).toEqual(["demo"]);
-  expect(config.personas.map((p) => p.name)).toEqual(["strict"]);
-  expect(config.roles.agent).toEqual(["gpt-6.1-sol", "opus-5"]);
+  expect(config.personas.map((p) => p.name)).toEqual(["builder", "monitor", "strict"]);
+  expect(config.roles.supervisor).toEqual(["gpt-6.1-sol", "opus-5"]);
   expect(config.autoOpenPrs).toBe(false);
   // Comments outside the touched blocks survive.
   expect(readFileSync(path, "utf8")).toContain("// Pin the CLI runtimes.");
@@ -296,6 +298,7 @@ test("read_config reports the explicit installer opt-out and project additions",
   const path = configFile(`export default {
     models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
     roles: { supervisor: "a", agent: "a", summary: "a" },
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
     agentSandbox: { unsandboxedCommands: [] },
     projects: [{ name: "p", path: "/p", description: "P", agentSandbox: { unsandboxedCommands: ["npm ci"] } }],
   };`);
@@ -310,6 +313,7 @@ test("read_config reports unreadable PATH directories for each project's effecti
     const path = configFile(`export default {
       models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
       roles: { supervisor: "a", agent: "a", summary: "a" },
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
       projects: [{ name: "p", path: "/p", description: "P", agentSandbox: { readPaths: [${JSON.stringify(dir)}] } }],
     };`);
     const view = await readConfigView(path, { env: { PATH: dir } });

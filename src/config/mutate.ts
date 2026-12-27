@@ -81,6 +81,7 @@ function hasComputedValues(source: string): boolean {
 /** Applies one change to `root` in place. */
 function applyChange(root: Record<string, unknown>, change: ConfigChange): void {
   const { op, path } = change;
+  if (path[0] === "roles" && path[1] === "agent" && op === "set") throw new Error("roles.agent was removed; edit the builder persona instead.");
   if (!(path[0]! in ConfigSchema.shape)) {
     throw new Error(`Unknown config setting "${path[0]}". Known: ${Object.keys(ConfigSchema.shape).join(", ")}`);
   }
@@ -167,7 +168,7 @@ function renderTopLevel(key: string, value: unknown, indent: string): string {
     const m = parsed(z.array(ModelSchema));
     if (m) return serializeModels(m, indent);
   } else if (key === "roles") {
-    const r = parsed(RolesSchema);
+    const r = isObject(value) && "agent" in value ? undefined : parsed(RolesSchema);
     if (r) return serializeRoles(r, indent);
   } else if (key === "runtimes") {
     const r = parsed(RuntimesSchema);

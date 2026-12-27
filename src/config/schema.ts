@@ -143,7 +143,13 @@ export const GatewaysSchema = z.object({
 export const PersonaSchema = z.object({
   name: z.string().min(1),
   description: z.string().min(1),
-  model: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+  model: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
+  runtime: RuntimeKind,
+  permissions: z.object({
+    access: z.enum(["read", "write"]).default("read"),
+    canOpenPr: z.boolean().default(false),
+    network: z.enum(["none", "sandbox"]).default("none"),
+  }),
   background: z.boolean().optional(),
 });
 export type ResolvedPersona = Omit<z.infer<typeof PersonaSchema>, "model"> & { model: string[] };
@@ -151,18 +157,20 @@ export type ResolvedPersona = Omit<z.infer<typeof PersonaSchema>, "model"> & { m
 /**
  * Every functional role names one model key or a non-empty list of keys. Lists
  * are de-duplicated at load; multiple keys mean a uniform random pick per use.
- * `supervisor` plans and coordinates; `agent` is the default worker; `summary` is a cheap model for
+ * `supervisor` plans and coordinates; `summary` is a cheap model for
  * chores like auto-describing a project from its README. All required so a
  * misconfiguration fails loudly at load rather than mid-run.
  */
 export const RolesSchema = z.object({
   supervisor: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
-  agent: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   summary: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   projection: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
 });
 export type Roles = z.infer<typeof RolesSchema>;
 export type ResolvedRoles = Record<keyof Roles, string[]>;
+const LegacyRolesSchema = RolesSchema.extend({
+  agent: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+});
 
 /**
  * How Tack reacts when a runtime's installed `--version` doesn't satisfy its
@@ -343,7 +351,7 @@ export const ConfigSchema = z.object({
   projectsDir: z.string().min(1).optional(),
   bootRecipes: z.record(z.string(), BootRecipeSchema).default({}),
   models: z.array(ModelSchema).default([]),
-  roles: RolesSchema,
+  roles: LegacyRolesSchema,
   /** Named external integrations and publishing destinations. */
   connections: z.array(ConnectionSchema).default([]),
   projections: z.object({ defaultConnection: z.string().min(1).optional() }).optional(),

@@ -13,7 +13,7 @@ const models = ["a", "b", "c"].map((key) => ({
 }));
 const dirs: string[] = [];
 const prefix = "// Preserve this comment.\nexport default {\n  models: " + JSON.stringify(models) + ",\n  ";
-const suffix = ",\n  projects: [], // Preserve this too.\n};\n";
+const suffix = ",\n  personas: [{ name: \"monitor\", description: \"Monitor\", model: \"a\", runtime: \"codex\", permissions: {} }],\n  projects: [], // Preserve this too.\n};\n";
 function configFile(roles: Roles): string {
   const dir = mkdtempSync(join(tmpdir(), "tack-roles-"));
   dirs.push(dir);
@@ -28,7 +28,7 @@ afterEach(() => {
 describe("role config", () => {
   test("normalizes legacy strings for every role", async () => {
     const config = await loadConfig(configFile({ supervisor: "a", agent: "b", summary: "c" }));
-    expect(config.roles).toEqual({ supervisor: ["a"], agent: ["b"], summary: ["c"], projection: ["a"] });
+    expect(config.roles).toEqual({ supervisor: ["a"], summary: ["c"], projection: ["a"] });
     expect(config.draftPrs).toBe(true);
     expect(config.prWatch.autoReady).toBe(true);
     expect(roleModelKeys(config, "agent")).toEqual(["b"]);
@@ -122,7 +122,7 @@ describe("role config", () => {
 
   test("normalizes arrays and removes duplicates in order", async () => {
     const config = await loadConfig(configFile({ supervisor: ["a"], agent: ["b", "a", "b", "c"], summary: ["c", "c"] }));
-    expect(config.roles).toEqual({ supervisor: ["a"], agent: ["b", "a", "c"], summary: ["c"], projection: ["a"] });
+    expect(config.roles).toEqual({ supervisor: ["a"], summary: ["c"], projection: ["a"] });
   });
 
   test("rejects empty lists and empty keys", async () => {
@@ -145,16 +145,14 @@ describe("role config", () => {
   });
 
   test("edits string to array to string and preserves content outside roles", async () => {
-    const path = configFile({ supervisor: ["a"], agent: "a", summary: "c" });
-    expect(await setRoleInConfig(path, "agent", ["b", "c"])).toBe("a");
+    const path = configFile({ supervisor: "a", agent: "a", summary: "c" });
+    expect(await setRoleInConfig(path, "supervisor", ["b", "c"])).toBe("a");
     expect(readFileSync(path, "utf8")).toBe(
-      (await formatConfigSource(prefix + 'roles: {\n    supervisor: "a",\n    agent: ["b", "c"],\n    summary: "c",\n  }' + suffix)).output,
+      (await formatConfigSource(prefix + 'roles: {\n    supervisor: ["b", "c"],\n    summary: "c",\n    agent: "a",\n  }' + suffix)).output,
     );
-    expect((await loadConfig(path)).roles.agent).toEqual(["b", "c"]);
-    expect(await setRoleInConfig(path, "agent", "a")).toEqual(["b", "c"]);
-    expect((await loadConfig(path)).roles.agent).toEqual(["a"]);
-    expect(readFileSync(path, "utf8")).toContain('agent: "a",');
-    await setRoleInConfig(path, "agent", ["b"]);
-    expect(readFileSync(path, "utf8")).toContain('agent: "b",');
+    expect((await loadConfig(path)).roles.supervisor).toEqual(["b", "c"]);
+    expect(await setRoleInConfig(path, "supervisor", "a")).toEqual(["b", "c"]);
+    expect((await loadConfig(path)).roles.supervisor).toEqual(["a"]);
+    expect(readFileSync(path, "utf8")).toContain('supervisor: "a",');
   });
 });

@@ -41,7 +41,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   if (parsed.browser?.chromePath) warnChromePathOnce();
 
   // Normalize once so all consumers see ordered, distinct candidate keys.
-  const { projection: projectionRole, ...requiredRoles } = parsed.roles;
+  const { projection: projectionRole, agent: legacyAgent, ...requiredRoles } = parsed.roles;
   const roles = Object.fromEntries(
     Object.entries({ ...requiredRoles, projection: projectionRole ?? parsed.roles.supervisor }).map(([role, value]) => [role, [...new Set(Array.isArray(value) ? value : [value])]]),
   ) as ResolvedRoles;
@@ -75,14 +75,30 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   const personas = parsed.personas.map((persona) => {
     if (names.has(persona.name)) throw new Error(`Duplicate persona name "${persona.name}".`);
     names.add(persona.name);
-    const model = [...new Set(typeof persona.model === "string" ? [persona.model] : persona.model ?? [])];
+    const model = [...new Set(typeof persona.model === "string" ? [persona.model] : persona.model)];
     for (const key of model) {
       if (!byKey.has(key)) {
         throw new Error(`personas.${persona.name}.model = "${key}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
       }
+      if (byKey.get(key)!.runtime !== persona.runtime) throw new Error(`personas.${persona.name}.model = "${key}" uses runtime "${byKey.get(key)!.runtime}", not persona runtime "${persona.runtime}".`);
     }
+    if (persona.permissions.access === "write" && persona.runtime !== "claude") throw new Error(`personas.${persona.name}: write access requires runtime "claude" (got "${persona.runtime}").`);
     return { ...persona, model };
   });
+  if (!names.has("builder") && legacyAgent) {
+    const model = [...new Set(Array.isArray(legacyAgent) ? legacyAgent : [legacyAgent])];
+    const first = byKey.get(model[0]!);
+    if (!first) throw new Error(`roles.agent = "${model[0]}" is not a defined model.`);
+    for (const key of model) {
+      const candidate = byKey.get(key);
+      if (!candidate) throw new Error(`roles.agent = "${key}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
+      if (candidate.runtime !== first.runtime) throw new Error(`personas.builder.model = "${key}" uses runtime "${candidate.runtime}", not persona runtime "${first.runtime}".`);
+    }
+    personas.push({ name: "builder", description: "Implement the assigned task.", model, runtime: first.runtime, permissions: { access: "read", canOpenPr: false, network: "none" } });
+    names.add("builder");
+    console.warn("! roles.agent is deprecated; configure the builder persona instead.");
+  }
+  for (const name of ["builder", "monitor"]) if (!names.has(name)) throw new Error(`Required persona "${name}" is missing.`);
 
   if (parsed.jira?.watch.model && !byKey.has(parsed.jira.watch.model)) {
     throw new Error(`jira.watch.model = "${parsed.jira.watch.model}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
@@ -248,12 +264,13 @@ export function resolveModel(config: TackConfig, key: string): Model {
 }
 
 /** Returns the distinct candidate keys for a functional role, in config order. */
-export function roleModelKeys(config: TackConfig, role: keyof ResolvedRoles): string[] {
+export function roleModelKeys(config: TackConfig, role: keyof ResolvedRoles | "agent"): string[] {
+  if (role === "agent") return resolvePersona(config, "builder").model;
   return config.roles[role] ?? [];
 }
 
 /** Picks uniformly among a role's models; a single candidate is always used. */
-export function modelForRole(config: TackConfig, role: keyof ResolvedRoles, rng = Math.random): Model {
+export function modelForRole(config: TackConfig, role: keyof ResolvedRoles | "agent", rng = Math.random): Model {
   const keys = roleModelKeys(config, role);
   return resolveModel(config, keys.length === 1 ? keys[0]! : keys[Math.floor(rng() * keys.length)]!);
 }
@@ -268,7 +285,7 @@ export function resolvePersona(config: TackConfig, name: string): ResolvedPerson
 /** Prefer another model's perspective without making a single-model setup unusable. */
 export function modelForPersona(config: TackConfig, persona: ResolvedPersona,
   { avoidKey, rng = Math.random }: { avoidKey?: string | null; rng?: () => number } = {}): Model {
-  const candidates = persona.model.length ? persona.model : roleModelKeys(config, "agent");
+  const candidates = persona.model;
   if (persona.background && avoidKey) {
     const author = resolveModel(config, avoidKey);
     const differentFamily = candidates.filter((key) => modelFamily(resolveModel(config, key).id) !== modelFamily(author.id));
