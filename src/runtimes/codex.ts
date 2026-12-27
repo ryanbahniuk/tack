@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { gatewayCommand, gatewayEnv, checkGatewayLauncher } from "./gateway";
 import { isHttpMcpServer, ModelSchema, type Model } from "../config/schema";
 import { versionFromId } from "./catalog";
@@ -51,7 +51,9 @@ export class CodexRuntime implements Runtime {
 
   async *run(opts: RunOptions): AsyncIterable<AgentEvent> {
     let sawSession = false;
-    let usage: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    let reported: RawCodexUsage = {};
+    // Read before spawning: codex appends this run's totals to the same rollout.
+    const baseline = opts.resume && opts.sessionRef ? readBaselineUsage(opts.sessionRef) : null;
     let sawError = false;
     // Track whether any event we recognized came through and keep the last agent
     // message. The `--json` schema is version-fragile, so a build we can't parse —
@@ -89,10 +91,9 @@ export class CodexRuntime implements Runtime {
 
         const u = findUsage(ev);
         if (u) {
-          // Latest wins. Legacy `total_token_usage` is a running total, and exec runs
-          // one turn per invocation, so the single `turn.completed` is the run's usage
-          // either way. Summing would double-count if a build reports running totals.
-          usage = u;
+          // Latest wins: these are running totals (of the whole thread on a resume),
+          // so summing would double-count.
+          reported = u;
           sawActivity = true;
         }
 
@@ -122,6 +123,7 @@ export class CodexRuntime implements Runtime {
       sawError = true;
     }
 
+    const usage = runUsage(reported, baseline);
     yield {
       type: "usage",
       input: usage.input,
@@ -192,26 +194,14 @@ export class CodexRuntime implements Runtime {
   recoverUsage(opts: RecoverOptions): RecoveredUsage | null {
     const file = this.findRollout(opts.sessionRef);
     if (!file) return null;
-    let usage: RecoveredUsage | null = null;
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      if (!line.includes("total_token_usage")) continue;
-      let ev: any;
-      try {
-        ev = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const info =
-        ev?.payload?.info?.total_token_usage ?? ev?.info?.total_token_usage ?? ev?.total_token_usage;
-      if (!info) continue;
-      usage = {
-        input: info.input_tokens ?? 0,
-        output: info.output_tokens ?? 0,
-        cacheRead: info.cached_input_tokens ?? 0,
-        cacheWrite: info.cache_write_input_tokens ?? 0,
-      };
-    }
-    return usage;
+    const info = lastTotalUsage(file);
+    if (!info) return null;
+    return {
+      input: info.input_tokens ?? 0,
+      output: info.output_tokens ?? 0,
+      cacheRead: info.cached_input_tokens ?? 0,
+      cacheWrite: info.cache_write_input_tokens ?? 0,
+    };
   }
 
   /**
@@ -255,22 +245,14 @@ export class CodexRuntime implements Runtime {
 
   /** The rollout file whose name contains `sessionRef`, or the newest one. */
   private findRollout(sessionRef?: string): string | null {
-    const root = join(homedir(), ".codex", "sessions");
-    if (!existsSync(root)) return null;
+    const exact = sessionRef ? findSessionRollout(sessionRef) : null;
+    if (exact) return exact;
     let best: { path: string; mtime: number } | null = null;
-    const walk = (dir: string) => {
-      for (const e of readdirSync(dir, { withFileTypes: true })) {
-        const p = join(dir, e.name);
-        if (e.isDirectory()) walk(p);
-        else if (e.isFile() && e.name.endsWith(".jsonl")) {
-          if (sessionRef && e.name.includes(sessionRef)) return void (best = { path: p, mtime: Infinity });
-          const mtime = statSync(p).mtimeMs;
-          if (!best || mtime > best.mtime) best = { path: p, mtime };
-        }
-      }
-    };
-    walk(root);
-    return best ? (best as { path: string }).path : null;
+    for (const path of rolloutFiles(sessionsRoot())) {
+      const mtime = statSync(path).mtimeMs;
+      if (!best || mtime > best.mtime) best = { path, mtime };
+    }
+    return best?.path ?? null;
   }
 
   private buildCmd(opts: RunOptions): string[] {
@@ -386,14 +368,74 @@ function findSessionId(ev: any): string | null {
   return typeof id === "string" && id ? id : null;
 }
 
-function findUsage(ev: any): TokenUsage | null {
+const RAW_COUNTERS = ["input_tokens", "cached_input_tokens", "output_tokens", "cache_write_input_tokens"] as const;
+
+/** Token counts as codex reports them: `input_tokens` includes the cached share. */
+export type RawCodexUsage = Partial<Record<(typeof RAW_COUNTERS)[number], number>>;
+
+function findUsage(ev: any): RawCodexUsage | null {
   const info =
     (ev?.type === "turn.completed" ? ev.usage : null) ??
     ev?.info?.total_token_usage ??
     ev?.msg?.info?.total_token_usage ??
     ev?.total_token_usage;
   if (!info || typeof info !== "object") return null;
-  return toTokenUsage(info);
+  return info;
+}
+
+/**
+ * This run's share of codex's reported usage. A resumed thread reports totals that
+ * include `baseline`; a total below it means codex reported this run on its own.
+ */
+export function runUsage(reported: RawCodexUsage, baseline: RawCodexUsage | null): TokenUsage {
+  const present = RAW_COUNTERS.filter((k) => reported[k] !== undefined);
+  if (!baseline || present.some((k) => Number(reported[k]) < Number(baseline[k] ?? 0))) return toTokenUsage(reported);
+  const delta: RawCodexUsage = {};
+  for (const k of present) delta[k] = Math.max(0, Number(reported[k]) - Number(baseline[k] ?? 0));
+  return toTokenUsage(delta);
+}
+
+function sessionsRoot(): string {
+  return join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions");
+}
+
+function rolloutFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) return rolloutFiles(p);
+    return e.isFile() && e.name.endsWith(".jsonl") ? [p] : [];
+  });
+}
+
+export function findSessionRollout(sessionRef: string): string | null {
+  return rolloutFiles(sessionsRoot()).find((p) => basename(p).includes(sessionRef)) ?? null;
+}
+
+/** The last cumulative `total_token_usage` in a rollout transcript. */
+function lastTotalUsage(file: string): RawCodexUsage | null {
+  let total: RawCodexUsage | null = null;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.includes("total_token_usage")) continue;
+    let ev: any;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const info = ev?.payload?.info?.total_token_usage ?? ev?.info?.total_token_usage ?? ev?.total_token_usage;
+    if (info) total = info;
+  }
+  return total;
+}
+
+function readBaselineUsage(sessionRef: string): RawCodexUsage | null {
+  try {
+    const file = findSessionRollout(sessionRef);
+    return file ? lastTotalUsage(file) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -402,7 +444,7 @@ function findUsage(ev: any): TokenUsage | null {
  * and `cacheRead` separately, so the cached share is moved out of `input` rather
  * than charged twice. `output_tokens` already includes reasoning tokens.
  */
-function toTokenUsage(info: any): TokenUsage {
+function toTokenUsage(info: RawCodexUsage): TokenUsage {
   const input = Number(info.input_tokens) || 0;
   const cacheRead = Number(info.cached_input_tokens) || 0;
   return {
