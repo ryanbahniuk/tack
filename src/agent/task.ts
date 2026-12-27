@@ -2,7 +2,7 @@ import { prependPath, resolveNvmNodeBin } from "./node-toolchain";
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, isAbsolute } from "node:path";
-import { effectiveAgentSandbox } from "../config/load";
+import { effectiveAgentSandbox, resolvePersona } from "../config/load";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
 import type { TackConfig } from "../config/schema";
 import { getAgent, getPrimaryLock } from "../db";
@@ -81,6 +81,9 @@ export async function runAgentTask(sessionId: string, agentId: string, command: 
         getPrimaryLock(sessionId, agent.project_name)?.holder_agent_id !== agentId)
       throw new Error("This agent no longer holds its primary worktree lock, so it can't run tasks there.");
     const config = await deps.loadConfig();
+    const permissions = resolvePersona(config, agent.persona ?? "builder").permissions;
+    if (permissions.access !== "write") throw new Error("This persona does not have permission to run tasks that can write.");
+    if (permissions.network === "none") throw new Error("This persona cannot run unsandboxed tasks while network access is disabled.");
     if (cancelled) throw new Error("Task cancelled during shutdown.");
     const { sandbox } = resolveSandboxPaths(effectiveAgentSandbox(config, agent.project_name));
     const argv = validateTaskCommand(command, sandbox?.unsandboxedCommands ?? []);

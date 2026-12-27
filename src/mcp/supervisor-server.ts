@@ -754,6 +754,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       let a = getAgent(agentId);
       if (!a) throw new Error(`Unknown agent ${agentId}`);
       if (a.session_id !== sessionId) throw new Error(`Agent ${agentId} isn't part of this session`);
+      if (!a.workspace_type && !resolvePersona(config, a.persona ?? "builder").permissions.canOpenPr) throw new Error(`Persona "${a.persona ?? "builder"}" does not have permission to open a PR.`);
       if (a.kind === "review") throw new Error("Review agents report findings and cannot open PRs.");
       if (a.kind === "screenshot") throw new Error("Screenshot sessions only capture an existing PR; Tack adds their images to that PR's description.");
       if (a.kind === "manual" && a.session_pr_id) {

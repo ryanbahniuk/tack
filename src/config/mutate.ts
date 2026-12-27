@@ -219,7 +219,7 @@ async function writeValidated(configPath: string, src: string): Promise<{ temp: 
  * redacted value, a bad path, a change that leaves the file as it is, or a
  * result `loadConfig` rejects.
  */
-export async function prepareConfigChange(configPath: string, changes: ConfigChange[]): Promise<PreparedConfigChange> {
+export async function prepareConfigChange(configPath: string, changes: ConfigChange[], actor: "human" | "ops" | "supervisor" | "worker" = "human"): Promise<PreparedConfigChange> {
   if (changes.length === 0) throw new Error("No changes given.");
   const before = readFileSync(configPath, "utf8");
   const hash = sha256(before);
@@ -228,6 +228,12 @@ export async function prepareConfigChange(configPath: string, changes: ConfigCha
   for (const change of changes) {
     if (containsRedacted(change.value)) throw new Error("Env/header values in read_config are redacted; set a specific env or header key to its real value, or leave env/headers untouched.");
     applyChange(next, change);
+  }
+
+  if (actor === "supervisor" || actor === "worker") {
+    const monitor = (value: unknown) => Array.isArray(value) ? value.find((p) => isObject(p) && p.name === "monitor") : undefined;
+    if (!isDeepStrictEqual(monitor(original.personas), monitor(next.personas)))
+      throw new Error("Only the human or Ops can edit the monitor persona.");
   }
 
   let after = before;

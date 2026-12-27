@@ -25,6 +25,7 @@ function configFile(src: string): string {
 const CONFIG = (extra: string) => `export default {
   models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
   roles: { supervisor: "a", agent: "a", summary: "a" },
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
   ${extra}
 };
 `;

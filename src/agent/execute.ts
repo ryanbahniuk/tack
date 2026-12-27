@@ -161,7 +161,8 @@ export async function* runAgent(
     getDb().prepare(isPrFixAgent(agent) && worktree.path === primaryWorktreePath(agent.session_id, project.name)
       ? "UPDATE agents SET diff_base = ? WHERE id = ?" : "UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
     const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
-    const persona = isReviewAgent(agent) ? resolvePersona(config, agent.persona ?? "") : undefined;
+    const agentPersona = resolvePersona(config, agent.persona ?? "builder");
+    const persona = isReviewAgent(agent) ? agentPersona : undefined;
     const shared = latestSharedContext(session.id);
     const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
     const gitPaths = worktreeGitPaths(worktree.path);
@@ -247,7 +248,7 @@ export async function* runAgent(
       contextFile,
       mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }],
       logPath,
-      sandbox,
+      ...(agentPersona.permissions.access === "read" ? { readOnly: true, disallowShell: true } : { sandbox: { ...sandbox, ...(agentPersona.permissions.network === "none" ? { allowedDomains: [], allowLocalBinding: false, unsandboxedCommands: [] } : {}) } }),
       signal: options.signal,
     })) {
       if (firstEvent) { firstEvent = false; setPhase("waiting for first response"); }
