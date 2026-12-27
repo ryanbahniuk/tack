@@ -109,7 +109,8 @@ export async function runAgentToCompletion(agentId: string, config: TackConfig, 
     process.off("SIGHUP", onSignal);
     if (controller.signal.aborted) {
       // A restart may already have handed the row to a successor runner.
-      if (getAgent(agentId)?.pid === process.pid) setAgentStatus(agentId, "stopped");
+      const current = getAgent(agentId);
+      if (current?.pid === process.pid && current.status === "running") setAgentStatus(agentId, "stopped");
       if (getPrimaryLock(agent.session_id, agent.project_name)?.pid === process.pid)
         releasePrimaryLock(agent.session_id, agent.project_name, agentId);
     }

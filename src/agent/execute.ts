@@ -309,8 +309,10 @@ export async function* runAgent(
     setAgentRefs(agent.id, { outputRef, diffRef });
     // On failure, persist a reason so the dashboard can show it inline; a transcript
     // tail is a reasonable fallback when the runtime emitted no explicit error.
-    if (!ok) setAgentError(agent.id, lastError ?? transcript.trim().slice(-500) ?? null);
-    setAgentStatus(agent.id, ok ? "done" : "failed");
+    if (!options.signal?.aborted) {
+      if (!ok) setAgentError(agent.id, lastError ?? transcript.trim().slice(-500) ?? null);
+      setAgentStatus(agent.id, ok ? "done" : "failed");
+    }
     nudgePrWatch(agent, config, options.triggerPrWatch);
 
     return { ok, agent: getAgent(agent.id)! };

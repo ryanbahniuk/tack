@@ -48,7 +48,7 @@ export function updatePrimaryLockPid(sessionId: string, project: string, holder:
 // ---------------------------------------------------------------------------
 
 export type SessionStatus = "active" | "on_hold" | "archived";
-export type AgentStatus = "pending" | "running" | "done" | "failed" | "stopped";
+export type AgentStatus = "pending" | "running" | "done" | "failed" | "stopped" | "flagged";
 export type CostSource = "runtime" | "pricing" | "routed";
 /** NULL = a normal worker; PR-fix agents update an open PR, while review agents
  * inspect another worker through a configured persona and only report findings.
