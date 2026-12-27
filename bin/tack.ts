@@ -2406,14 +2406,14 @@ const host = defineCommand({ meta: { name: "host", description: "Manage remote T
 
 const gateCheckCommand = defineCommand({
   meta: { name: "check", description: "Check a tool call against pending run flags" },
-  args: { sessionId: { type: "positional", required: true }, agentId: { type: "positional", required: true } },
+  args: { sessionId: { type: "positional", required: false }, agentId: { type: "positional", required: false } },
   async run({ args }) {
     try {
       const result = gateCheck(await Bun.stdin.text(), args.sessionId, args.agentId);
       if (result.message) console.error(result.message);
       process.exitCode = result.code;
-    } catch (error) {
-      console.error(`Gate check failed; this action needs human approval: ${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      console.error("gate error: action needs human approval");
       process.exitCode = 2;
     }
   },
