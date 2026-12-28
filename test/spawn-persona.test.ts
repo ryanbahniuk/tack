@@ -130,16 +130,30 @@ test("PR fix targets use the existing fix workflow", async () => {
   const { call, session, c } = await fixture();
   upsertSessionPr({ sessionId: session.id, projectName: "app", number: 4, url: "https://example.invalid/4", state: "open", headBranch: "branch" });
   const pr = listSessionPrs(session.id)[0]!;
-  const fix = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id, fixOrigin: "supervisor" });
+  const fix = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id, fixOrigin: "supervisor" });
   const spy = spyOn(watch, "spawnPrFixAgent").mockResolvedValue({ agent: fix, items: 0, continued: null, lineage: "fresh", requeued: false, reopenedExisting: 0 }); mocks.push(spy);
   const result = await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id });
   expect(result.isError).not.toBe(true);
   expect(JSON.parse(body(result))).toMatchObject({ agentId: fix.id, persona: "builder", sessionPrId: pr.id });
   expect(spy.mock.calls[0]![4]).toMatchObject({ origin: "supervisor", guidance: "fix", model: { key: "opus" } });
   expect(body(await call({ project: "app", prompt: "fix", persona: "reviewer", sessionPrId: pr.id }))).toContain("require the builder persona");
-  expect(body(await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id, touches: ["src/"] }))).toContain("cannot declare touches or dependencies");
   c.personas[0]!.permissions.access = "read";
   expect(body(await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id }))).toContain("require a builder persona with write access");
+});
+
+test("spawn_agent PR fixes pass touches and dependsOn through, warn on overlap and refuse unknown dependencies", async () => {
+  const { call, session } = await fixture();
+  upsertSessionPr({ sessionId: session.id, projectName: "app", number: 4, url: "https://example.invalid/4", state: "open", headBranch: "branch" });
+  const pr = listSessionPrs(session.id)[0]!;
+  const sibling = createAgent({ sessionId: session.id, projectName: "app", touches: ["src/"], model: "opus" });
+  const fix = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id, fixOrigin: "supervisor" });
+  const spy = spyOn(watch, "spawnPrFixAgent").mockResolvedValue({ agent: fix, items: 0, continued: null, lineage: "fresh", requeued: false, reopenedExisting: 0 }); mocks.push(spy);
+  const result = await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id, touches: ["src/a.ts"], dependsOn: [sibling.id] });
+  expect(result.isError).not.toBe(true);
+  expect(JSON.parse(body(result))).toMatchObject({ agentId: fix.id, dependsOn: [sibling.id], warning: expect.stringContaining("overlaps"), overlaps: [{ agentId: sibling.id }] });
+  expect(spy.mock.calls[0]![4]).toMatchObject({ touches: ["src/a.ts"], dependsOn: [sibling.id] });
+  expect(body(await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id, dependsOn: ["agt_missing"] }))).toContain("Unknown dependsOn agent id(s): agt_missing");
+  expect(spy).toHaveBeenCalledTimes(1);
 });
 
 test("review targets may identify an open session PR", async () => {
@@ -148,7 +162,7 @@ test("review targets may identify an open session PR", async () => {
   const pr = listSessionPrs(session.id)[0]!;
   const result = await call({ project: "app", prompt: "review", persona: "reviewer", reviews: pr.id });
   expect(result.isError).not.toBe(true);
-  expect(getAgent(JSON.parse(body(result)).agentId)).toMatchObject({ persona: "reviewer", session_pr_id: pr.id, reviews_agent_id: null, kind: "review" });
+  expect(getAgent(JSON.parse(body(result)).agentId)).toMatchObject({ persona: "reviewer", session_pr_id: pr.id, reviews_agent_id: null, workspace_type: null, fix_target_pr_id: null });
 });
 
 test("supervisor context lists the pool with runtime or runtimes, permissions and model families", () => {

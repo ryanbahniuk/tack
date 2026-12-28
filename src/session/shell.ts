@@ -1,4 +1,5 @@
 import { tmuxAvailable, tmuxEnsureWorkspaceSession, tmuxSetWorkspaceStatusHint, tmuxWorkspaceSessionName, tmuxAttachArgs, tmuxClientEnv, tmuxHasSession, tmuxPrefixKey, insideTmux } from "./tmux";
+import { isManualWorkspace } from "../db";
 import { withoutQuietRuntimeDrift } from "../runtimes/resolve";
 import type { AgentRow, SessionPrRow } from "../db";
 import { collapseHome } from "../paths";
@@ -14,7 +15,7 @@ const livePr = (pr: SessionPrRow) => (pr.state === "open" || pr.state === "draft
 
 /** `PR #N` for a PR workspace, `scratch <id>` for a fresh one, else the agent id. */
 export function workspaceLabel(agent: AgentRow, prs: SessionPrRow[]): string {
-  if (agent.kind !== "manual") return agent.id;
+  if (!isManualWorkspace(agent)) return agent.id;
   const pr = linkedPr(agent, prs);
   return pr ? `PR #${pr.number ?? "?"}` : `scratch ${agent.id}`;
 }
@@ -40,7 +41,7 @@ export function shellPickerOptions(input: {
   markers?: Record<string, string>; collapse?: (p: string) => string;
 }): ShellOption[] {
   const { projects, agents, prs, exists, markers = {}, collapse = collapseHome } = input;
-  const onDisk = agents.filter(a => a.kind === "manual" && !!a.worktree_path && exists(a.worktree_path));
+  const onDisk = agents.filter(a => isManualWorkspace(a) && !!a.worktree_path && exists(a.worktree_path));
   const detail = (a: AgentRow) => [markers[a.id], collapse(a.worktree_path!)].filter(Boolean).join(" · ");
   const prRows: ShellOption[] = prs.filter(pr => livePr(pr) && projects.includes(pr.project_name!)).map(pr => {
     const workspace = onDisk.find(a => a.session_pr_id === pr.id);
@@ -95,7 +96,7 @@ export function shellExitNotice(agent: AgentRow, prs: SessionPrRow[], risk: Work
   if (risk.ahead > 0) parts.push(`ahead ${risk.ahead}`);
   if (risk.changes.length) parts.push("uncommitted changes");
   if (!workspaceAtRisk(risk)) parts.push("clean");
-  if (agent.kind !== "manual") return [...parts, ...(parked ? ["shell parked", "T to reattach"] : [])].join(" · ");
+  if (!isManualWorkspace(agent)) return [...parts, ...(parked ? ["shell parked", "T to reattach"] : [])].join(" · ");
   if (linkedPr(agent, prs)) {
     if (risk.changes.length) parts.push("commit, then git push to update");
     else if (risk.ahead > 0) parts.push("git push to update");
@@ -142,7 +143,7 @@ export function resolveShellTarget(input: {
     if (matches.length !== 1) return { ok: false, message: `No single open session PR #${input.prNumber}.` };
     const pr = matches[0]!;
     if (!pr.head_branch) return { ok: false, message: `PR #${pr.number} has no head branch yet; refresh PR status first.` };
-    const existing = agents.find(a => a.kind === "manual" && a.session_pr_id === pr.id && a.worktree_path && exists(a.worktree_path));
+    const existing = agents.find(a => isManualWorkspace(a) && a.session_pr_id === pr.id && a.worktree_path && exists(a.worktree_path));
     if (existing) return { ok: true, kind: "existing", agent: existing, path: existing.worktree_path! };
     if (!pr.project_name || !projects.includes(pr.project_name)) return { ok: false, message: `PR #${pr.number}'s project "${pr.project_name ?? "?"}" is not configured.` };
     return { ok: true, kind: "create", project: pr.project_name, pr };

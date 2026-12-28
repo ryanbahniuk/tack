@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { agentRole } from "../db";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -61,7 +62,7 @@ function agentView(a: AgentRow): RemoteAgent {
   return {
     id: a.id,
     project_name: a.project_name,
-    kind: a.kind,
+    kind: agentRole(a),
     status: a.status,
     display_status: agentDisplayStatus(a).label,
     model: a.model,

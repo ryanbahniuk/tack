@@ -357,9 +357,13 @@ session_id, ref, model, cost, cost_source, tokens_input, tokens_output, cache_re
 cache_write, ok, created_at, updated_at, UNIQUE(kind, ref) WHERE ref IS NOT NULL)`
 records operational cost (§5); `session_id` is attribution only.
 
-`sessions` also carries `pr_watch_pid`; `agents` carries `kind` (NULL | `pr_fix` |
-`review` | `manual` — see "Worktree editing and manual workspaces" below),
-`session_pr_id`, `post_fixed_at`, `fix_outcome`, `fix_pushed_sha`, and
+`sessions` also carries `pr_watch_pid`. An agent's role is derived from its row, never
+stored as a kind: `workspace_type` (`manual` | `screenshot` — see "Worktree editing and
+manual workspaces" below) marks human and attended rows, `fix_target_pr_id` marks a
+PR-fix agent (`isPrFixAgent`), a `reviews_agent_id` or review `session_pr_id` marks a
+review (`isReviewAgent`), and everything else is a worker carrying its `persona`
+(migration 50 dropped the old `agents.kind` column after backfilling these). `agents`
+also carries `session_pr_id`, `post_fixed_at`, `fix_outcome`, `fix_pushed_sha`, and
 `continues_agent_id` (see §11 PR watch). Continuation prompt refs, start markers,
 and per-fix diff baselines survive detached retries and archive restore. Because a
 PR's `pr_fix` row is reused across fix runs, the agent's `post_fixed_at` /
@@ -595,7 +599,8 @@ user's checkout is stale — and never from a sibling's branch — so ordered wo
 one project must go to a single agent; a same-project `dependsOn` would wait but
 never see its prerequisite's changes. `spawn_agent` takes an optional `touches`
 (the files/dirs a unit will modify) and `dependsOn` (sibling agent ids that must
-finish first, for ordering across projects). An overlapping touch-set in the same
+finish first, for ordering across projects); so do PR fixes (`fix_pr`, or `spawn_agent`
+with `sessionPrId`), for that run only. An overlapping touch-set in the same
 project is reported back as a warning — a sign the split was wrong; a dependent
 agent's detached runner **self-gates** on its prerequisites (polling the shared DB)
 before it starts, so no separate scheduler is needed. `check_conflicts` reports files more than one
@@ -753,8 +758,8 @@ dashboard and `tack session` list show the model a gateway Claude supervisor was
 last routed to (`configured → routed`).
 
 Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
-Tack-launched interactive session and gateway headless run. Summary-role runs start
-as fresh agents from that environment, with current `TACK_*` settings, so they use
+Tack-launched interactive session and gateway headless run. Agent, summary, connector
+and publish runs start as fresh agents from that environment, with current `TACK_*` settings, so they use
 your own authentication rather than the parent session's gateway environment. Tack
 processes inside a session also restore the gateway-affected variables. Without a
 snapshot, your own `ANTHROPIC_*` settings are kept.
@@ -840,6 +845,21 @@ session with `TMUX` unset, because tmux cannot show one pane in two sessions; vi
 windows use `window-size latest`. `s` rearranges the panes (`layout.ts`); tickets,
 to-dos and remote open in their own window; a picker or confirmation zooms the pane
 that opened it.
+
+- **Pane chrome.** Each pane's border carries its title (`@tack-title`); views running in
+  the dashboard render no heading of their own and no key footer. Confirm prompts,
+  remote host lines, notices and modal hints stay in the pane.
+- **Key bar.** `tack-dashboard` has a bottom status bar showing the active pane's keys.
+  Each view publishes its hint once per change to the global `@tack-hint-<view>`;
+  `syncKeyBar` wraps it to the window width into that view's pane options
+  `@tack-keys-0..2`, which the `status-format` lines read, so focus changes need no view
+  involvement. Multi-pane windows append the focus keys once. The bar uses as many lines
+  as the longest hint needs (at most three) and is resynced on publish, relayout and
+  terminal resize.
+- **Resize repaint.** Ink erases its previous frame relative to the cursor, which a
+  resize invalidates (tmux trims rows on a shrink, and Ink's first frame after the event
+  is laid out at the old width). Views clear the screen and repaint the whole frame
+  shortly after each burst of resizes.
 
 - **Shared state** is `TACK_HOME/dashboard/state.json` (selection, range, archived
   filter, layout, notices, launcher warnings), written atomically under a lock and
@@ -1079,7 +1099,7 @@ so an ordinary tool call never starts a Tack process.
 
 ### Frontend verification sessions
 
-The supervisor's plan-gated `verify_pr { pr, prompt, frontend?, model?, replace? }` and CLI `tack session verify <session> --pr <n> --prompt <text> [--frontend <project>] [--model <key>] [--replace]` start an attended Claude in Chrome session. `screenshot_pr` and `tack session screenshot` are aliases. Browser tools are denied in every other Claude session Tack launches. The agent kind remains `screenshot`; it borrows the project's primary worktree.
+The supervisor's plan-gated `verify_pr { pr, prompt, frontend?, model?, replace? }` and CLI `tack session verify <session> --pr <n> --prompt <text> [--frontend <project>] [--model <key>] [--replace]` start an attended Claude in Chrome session. `screenshot_pr` and `tack session screenshot` are aliases. Browser tools are denied in every other Claude session Tack launches. The workspace type remains `screenshot`; it borrows the project's primary worktree.
 
 Before creating a row, start refuses closed or merged PRs, missing head branches, projects without boot, unavailable or non-Claude models, and an active session for the PR unless `replace` is set. An explicit frontend must have `frontend: true` and boot. Otherwise the PR project is selected if it is a frontend, or the unique frontend with boot whose dependency closure includes it. Multiple candidates are refused and listed. If none matches, the PR project is used when its boot or boot recipe has a URL, with a note; otherwise start refuses and explains how to configure a frontend. Tack persists the selection in `verification.json` beside the existing screenshot sidecars.
 
@@ -1162,7 +1182,7 @@ worktree in `$VISUAL` / `$EDITOR` (fallback `vim`, else `vi`), rooted at the tre
 afterwards it prints the branch, Git status and, for an open PR, a push hint. It
 observes only — never commits or pushes. Dashboard `T` → `e` (and `v` → `e`) prints the summary and opens a shell in the worktree; exit returns to the dashboard. Set `dashboard.shellAfterEdit: false` to skip that shell; it does not affect `T` → `enter`.
 
-Internally every human workspace is an `agents` row with `kind = 'manual'`. Users
+Internally every human workspace is an `agents` row with `workspace_type = 'manual'`. Users
 see two names: a **scratch workspace** (no `session_pr_id`, dashboard label
 `scratch`) and a **PR workspace** (`session_pr_id` set, label `PR #N`).
 `--new [project]` creates a scratch workspace (`src/session/manual.ts`): a clean
@@ -1381,13 +1401,16 @@ legacy rows without an outcome keep their original display status. The PR's
 to an open PR: follow-ups the human asks for (passed as `prompt`), a conflict that
 persists, or a fix run that failed (e.g. its model wasn't offered to the login —
 `fix_pr` takes a `model` and runs `checkModelOffered` like `spawn_agent`). Guidance is rendered in the fix prompt as a `## Supervisor guidance`
-section just before `## Rules`. These runs share the `pr_fix` kind and lineage — reusing the PR's fix agent,
+section just before `## Rules`. These runs share the PR-fix record and lineage — reusing the PR's fix agent,
 continuing the lineage in a new row, or forking fresh off its head (`spawnPrFixAgent`,
 shared with the watcher) — the one-at-a-time rule
 (`prFixBusy`: refused while a fix is pending/running or finished but not yet
 post-fixed), and the same watcher post-fix push + replies — `fix_pr` polls the PR
 live, folds in any not-yet-ingested feedback from any author (the allow-list does not apply), spawns the agent, and (re)starts the
-watcher.
+watcher. `fix_pr` takes optional `touches` and `dependsOn` like `spawn_agent`: they are saved
+on the fix row for that run (a requeue replaces them, and watcher runs clear them), the runner
+self-gates on the dependencies while the row stays `pending`, and an overlap with an unfinished
+sibling comes back as a warning. A fix may not depend on its own fix agent.
 
 Naming a `review_thread`, `review` or `issue_comment` by sourceId or URL in `prompt` reopens it
 whatever its state (any handled decision, baselined, resolved thread or blocked), even with

@@ -9,6 +9,7 @@ import { ConfigSchema, type RuntimeKind } from "../src/config/schema";
 import { createAgent, createSession, deleteSession, setAgentWorktree, type AgentRow } from "../src/db";
 import { createCoordinationServer } from "../src/mcp/coordination-server";
 import { LOGS_DIR } from "../src/paths";
+import { createRoleAgent, type TestRole } from "./agent-roles";
 
 const sessions: string[] = [];
 afterEach(() => { for (const id of sessions.splice(0)) deleteSession(id); });
@@ -22,10 +23,10 @@ const config = ConfigSchema.parse({
     { name: "q", path: "/q", description: "Q" },
   ],
 });
-function fixture(projectName = "p", kind: AgentRow["kind"] = null, runtime: RuntimeKind = "claude") {
+function fixture(projectName = "p", role: TestRole = null, runtime: RuntimeKind = "claude") {
   const session = createSession({ title: "installer" });
   sessions.push(session.id);
-  const agent = createAgent({ sessionId: session.id, projectName, kind, runtime, model: "m" });
+  const agent = createRoleAgent({ sessionId: session.id, projectName, runtime, model: "m" }, role);
   setAgentWorktree(agent.id, "/agent/worktree", "feature");
   return { sessionId: session.id, agentId: agent.id };
 }

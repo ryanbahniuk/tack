@@ -208,7 +208,7 @@ describe("amendment loop", () => {
     const f = await fixture();
     const { agentId, id } = await propose(f);
     const add = (status: "pending" | "running" | "done", kind?: "screenshot") => {
-      const a = createAgent({ sessionId: f.session.id, projectName: "app", kind });
+      const a = createAgent({ sessionId: f.session.id, projectName: "app", workspaceType: kind });
       setAgentStatus(a.id, status);
       return a.id;
     };

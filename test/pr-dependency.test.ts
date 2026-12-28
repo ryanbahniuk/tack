@@ -107,7 +107,7 @@ test("merge, release and fixed post-fix transition once and unblock promotion", 
   const rows = listPrFeedback(f.downstream.id);
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ id: dep.feedback_id, source_kind: "dependency_release", source_id: `dep:${dep.id}:1.2` });
-  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id, fixOrigin: "dependency" });
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id, fixOrigin: "dependency" });
   assignPrFeedback([rows[0]!.id], agent.id);
   const ref = writePrFeedbackArtifact(f.session.id, f.downstream.id, rows[0]!.source_id, "reply", "Updated to 1.2.");
   recordPrFeedbackDecision(rows[0]!.id, "fixed", ref);
@@ -131,7 +131,7 @@ for (const verdict of ["failed", "declined"] as const) test(`${verdict} dependen
   const f = dependencyFixture();
   await watchDependencies(f.session, f.config, () => {}, polling("merged", { tag: "v1.0", version: "1.0" }));
   const row = listPrFeedback(f.downstream.id)[0]!;
-  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id, fixOrigin: "dependency" });
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id, fixOrigin: "dependency" });
   assignPrFeedback([row.id], agent.id);
   if (verdict === "declined") recordPrFeedbackDecision(row.id, "declined", writePrFeedbackArtifact(f.session.id, f.downstream.id, row.source_id, "reply", "Unavailable"));
   setAgentStatus(agent.id, verdict === "failed" ? "failed" : "done");
@@ -140,10 +140,10 @@ for (const verdict of ["failed", "declined"] as const) test(`${verdict} dependen
 });
 test("dependency runs do not count towards the auto cap", () => {
   const f = dependencyFixture();
-  createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id, fixOrigin: "dependency" });
+  createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id, fixOrigin: "dependency" });
   expect(countPrFixRunsSince(f.downstream.id, "2000-01-01")).toBe(0);
   expect(prFixCapReached(f.downstream.id, f.config).reached).toBe(false);
-  createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id, fixOrigin: "auto" });
+  createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id, fixOrigin: "auto" });
   expect(prFixCapReached(f.downstream.id, f.config)).toEqual({ reached: true, runs: 1 });
 });
 
@@ -161,7 +161,7 @@ test("queued dependency starts despite the automatic fix cap", async () => {
   config.roles = { supervisor: ["test"], summary: ["test"], projection: ["test"] };
   config.personas = ["builder", "monitor"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }));
   config.prWatch.maxFixRunsPerDay = 1;
-  const prior = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id, fixOrigin: "auto" });
+  const prior = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id, fixOrigin: "auto" });
   setAgentStatus(prior.id, "failed"); markAgentPostFixed(prior.id, "failed");
   await watchDependencies(f.session, f.config, () => {}, polling("merged", { tag: "v1.0", version: "1.0" }));
   const spies = [
@@ -218,7 +218,7 @@ test("report_pr_feedback accepts dependency source IDs", async () => {
   const { runCoordinationServer } = await import("../src/mcp/coordination-server");
   const f = dependencyFixture(); await watchDependencies(f.session, f.config, () => {}, polling("merged", { tag: "v1.0", version: "1.0" }));
   const row = listPrFeedback(f.downstream.id)[0]!;
-  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id });
   assignPrFeedback([row.id], agent.id);
   const connect = spyOn(McpServer.prototype, "connect").mockResolvedValue();
   const register = spyOn(McpServer.prototype, "registerTool");
@@ -239,7 +239,7 @@ test("report_pr_feedback rejects empty dependency replies for every decision wit
   const { runCoordinationServer } = await import("../src/mcp/coordination-server");
   const f = dependencyFixture(); await watchDependencies(f.session, f.config, () => {}, polling("merged", { tag: "v1.0", version: "1.0" }));
   const row = listPrFeedback(f.downstream.id)[0]!;
-  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id });
   assignPrFeedback([row.id], agent.id);
   const connect = spyOn(McpServer.prototype, "connect").mockResolvedValue();
   const register = spyOn(McpServer.prototype, "registerTool");
@@ -263,7 +263,7 @@ test("report_pr_feedback accepts empty declined and not_applicable reviews, but 
   const { runCoordinationServer } = await import("../src/mcp/coordination-server");
   const { insertPrFeedback } = await import("../src/db");
   const f = dependencyFixture();
-  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id });
   const review = insertPrFeedback({ sessionPrId: f.downstream.id, sourceId: "review", sourceKind: "review_thread", bodyRef: "body" });
   const ci = insertPrFeedback({ sessionPrId: f.downstream.id, sourceId: "ci", sourceKind: "ci_check", bodyRef: "body" });
   assignPrFeedback([review.id, ci.id], agent.id);
@@ -293,7 +293,7 @@ test("report_pr_feedback tells an ID from this PR but another run apart from an 
   const { runCoordinationServer } = await import("../src/mcp/coordination-server");
   const { insertPrFeedback } = await import("../src/db");
   const f = dependencyFixture();
-  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id });
   const mine = insertPrFeedback({ sessionPrId: f.downstream.id, sourceId: "mine", sourceKind: "review_thread", bodyRef: "body" });
   insertPrFeedback({ sessionPrId: f.downstream.id, sourceId: "earlier", sourceKind: "review_thread", bodyRef: "body" });
   assignPrFeedback([mine.id], agent.id);
@@ -334,7 +334,7 @@ test("post-fix publishes a useful dependency reply", async () => {
   const f = dependencyFixture();
   await watchDependencies(f.session, f.config, () => {}, polling("merged", { tag: "v1.0", version: "1.0" }));
   const row = listPrFeedback(f.downstream.id)[0]!;
-  const agent = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  const agent = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id });
   assignPrFeedback([row.id], agent.id);
   recordPrFeedbackDecision(row.id, "fixed", writePrFeedbackArtifact(f.session.id, f.downstream.id, row.source_id, "reply", "Updated pkg to 1.0."));
   setAgentStatus(agent.id, "done");
@@ -356,7 +356,7 @@ test("description reporting is available only to fix agents and replaces the pro
   const { runCoordinationServer } = await import("../src/mcp/coordination-server");
   const { readPrDescription } = await import("../src/artifacts/store");
   const f = dependencyFixture();
-  const fix = createAgent({ sessionId: f.session.id, projectName: "down", kind: "pr_fix", sessionPrId: f.downstream.id });
+  const fix = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id });
   const other = createAgent({ sessionId: f.session.id, projectName: "down" });
   const connect = spyOn(McpServer.prototype, "connect").mockResolvedValue();
   const register = spyOn(McpServer.prototype, "registerTool");

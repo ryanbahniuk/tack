@@ -2,11 +2,13 @@ import { isLauncherClient, writeRequest } from "./handoff-request";
 import type { Launch } from "./launch";
 import { readState, updateState } from "./state";
 import {
-  applyLayout, closeViewWindow, cycleFocus, dashboardSessionPanes, detachClient, focusView, openViewWindow, sessionClients, setZoom, teardownDashboard, viewVisible, type Client, type TmuxDeps,
+  applyLayout, closeViewWindow, cycleFocus, dashboardSessionPanes, detachClient, focusView, openViewWindow, publishViewKeys, sessionClients, setZoom, teardownDashboard, viewVisible, type Client, type TmuxDeps,
 } from "./tmux-session";
 import { DASHBOARD_SESSION, viewSessionName, type ViewName, type WindowView } from "./views";
 
 export interface ViewHost {
+  inDashboard: boolean;
+  publishKeys(hint: string): void;
   handoff(launch: Launch): void;
   quit(): void;
   relayout(): void;
@@ -36,7 +38,14 @@ export function createViewHost(view: ViewName, managed: boolean, leave: (exit: V
     return client && isLauncherClient(client.pid) ? client : undefined;
   };
   const isWindow = view === "tickets" || view === "todos" || view === "remote";
+  let published: string | undefined;
   return {
+    inDashboard: managed,
+    publishKeys(hint) {
+      if (!managed || hint === published) return;
+      published = hint;
+      publishViewKeys(view, hint, deps);
+    },
     handoff(launch) {
       const client = origin().kind === "dashboard" ? launcherClient() : undefined;
       if (!client) return leave({ kind: "handoff", launch });

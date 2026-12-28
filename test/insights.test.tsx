@@ -9,6 +9,7 @@ import { compress, stackedBars, heatmap, horizontalBars, pairedBars, sparkline, 
 import { Dashboard } from "./dashboard-view";
 import { updateState } from "../src/dashboard/state";
 import { Insights } from "../src/cli/insights";
+import { REPAINT, REPAINT_DELAY_MS } from "../src/cli/views/hooks";
 
 const now = new Date(2026, 10, 14, 12);
 const at = (day: number) => new Date(2026, 10, day, 10).toISOString();
@@ -20,9 +21,9 @@ function fixture(): Database {
   migrate(db);
   db.query("INSERT INTO sessions (id,status,cost,created_at,updated_at) VALUES (?,?,?,?,?)").run("old", "archived", 2, at(1), at(1));
   db.query("INSERT INTO sessions (id,status,cost,created_at,updated_at) VALUES (?,?,?,?,?)").run("new", "active", 3, at(14), at(14));
-  const agent = db.query("INSERT INTO agents (id,session_id,project_name,status,cost,kind,created_at,updated_at) VALUES (?,'old',?,'failed',?,?,?,?)");
+  const agent = db.query("INSERT INTO agents (id,session_id,project_name,status,cost,fix_target_pr_id,created_at,updated_at) VALUES (?,'old',?,'failed',?,?,?,?)");
   agent.run("a", "alpha", 4, null, at(14), at(14));
-  agent.run("b", "beta", 5, "pr_fix", at(13), at(13));
+  agent.run("b", "beta", 5, "q", at(13), at(13));
   agent.run("c", "alpha", 1, null, at(12), at(12));
   // prFix counts fix runs (a reused fix agent has several), not agent rows.
   db.query("INSERT INTO pr_fix_runs (id,agent_id,origin,created_at) VALUES ('r','b','auto',?)").run(at(13));
@@ -322,6 +323,19 @@ describe("Insights Ink smoke render", () => {
     const empty = await renderFrame(<Insights stats={aggregateInsights([], "7d", now)} width={80} height={70} />, 80);
     expect(empty).toContain("no models in range");
   });
+  test("in a dashboard pane the panel keeps its range line but leaves the Insights title to the border", async () => {
+    const stats = aggregateInsights([], "7d", now);
+    expect(await renderFrame(<Insights stats={stats} width={80} />, 80)).toStartWith("Insights · 7d · all sessions");
+    const output = new PassThrough();
+    Object.assign(output, { columns: 80, rows: 100, isTTY: false });
+    let frame = "";
+    output.on("data", chunk => { frame = Bun.stripANSI(chunk.toString()); });
+    const app = render(<Insights stats={stats} width={80} titled={false} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: new PassThrough() as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
+    await app.waitUntilRenderFlush();
+    const shown = frame;
+    app.unmount();
+    expect(shown).toStartWith("7d · all sessions");
+  });
   test("signed KPI comparisons, dollar scales, dates and explicit empty states", async () => {
     const db = fixture();
     const stats = aggregateInsights(readInsightEvents(db), "7d", now);
@@ -460,9 +474,10 @@ test("insights view on scratch TACK_HOME renders, changes range, resizes and sta
     frame = "";
     output.columns = 80;
     output.emit("resize");
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await new Promise(resolve => setTimeout(resolve, REPAINT_DELAY_MS + 50));
     await app.waitUntilRenderFlush();
     expect(frame).toContain("Insights");
+    expect(frame).toContain(REPAINT);
     // Cross both the 1s session poll and 5s Insights poll: unchanged data must
     // schedule no Ink frame even though both readers continue to run.
     frame = "";

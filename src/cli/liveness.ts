@@ -1,4 +1,5 @@
 import { readArtifact } from "../artifacts/store";
+import { isManualWorkspace, isPrFixAgent, isReviewAgent, isScreenshotAgent } from "../db";
 import { readScreenshotPublish } from "../screenshot/attach";
 import { isAlive } from "../process/self";
 import { tmuxHasSession, tmuxSessionName } from "../session/tmux";
@@ -29,12 +30,12 @@ export function agentLive(a: AgentRow): boolean {
 }
 
 export function workingAgentCount(agents: AgentRow[]): number {
-  return agents.filter((a) => a.kind !== "manual" && a.kind !== "screenshot" && agentLive(a)).length;
+  return agents.filter((a) => !isManualWorkspace(a) && !isScreenshotAgent(a) && agentLive(a)).length;
 }
 
 /** A session has running agents when a non-manual agent is live. */
 export function sessionAgentsRunning(agents: AgentRow[]): boolean {
-  return agents.some((a) => a.kind !== "manual" && agentLive(a));
+  return agents.some((a) => !isManualWorkspace(a) && agentLive(a));
 }
 
 /** A session is active while its supervisor or any agent is live. */
@@ -61,23 +62,23 @@ export function sessionUnread(s: SessionRow, agents: AgentRow[]): boolean {
 export function agentDisplayStatus(a: AgentRow): { label: string; color?: string } {
   // A manual workspace's `done` only means "nothing to run"; the human may still be
   // editing it, so don't present it as finished agent work.
-  if (a.kind === "manual") return { label: "human", color: "blue" };
-  if (a.kind === "review" && a.review_ref) {
+  if (isManualWorkspace(a)) return { label: "human", color: "blue" };
+  if (isReviewAgent(a) && a.review_ref) {
     try {
       const { verdict } = JSON.parse(readArtifact(a.review_ref));
       if (["approve", "changes_requested", "comment"].includes(verdict))
         return { label: verdict, color: verdict === "approve" ? "green" : "yellow" };
     } catch { /* A missing report should not prevent rendering agent status. */ }
   }
-  if (a.kind === "screenshot" && a.status === "done") {
+  if (isScreenshotAgent(a) && a.status === "done") {
     const status = readScreenshotPublish(a.session_id, a.id)?.status;
     if (status === "published") return { label: "published", color: "green" };
     if (status === "failed") return { label: "publish failed", color: "red" };
     if (status === "no_screenshots") return { label: "no screenshots", color: "yellow" };
     if (status === "not_published") return { label: "not published", color: "yellow" };
   }
-  if (a.kind === "screenshot" && a.status === "pending") return { label: "attach", color: "cyan" };
-  if (a.kind === "pr_fix") {
+  if (isScreenshotAgent(a) && a.status === "pending") return { label: "attach", color: "cyan" };
+  if (isPrFixAgent(a)) {
     if (a.status === "done" && !a.post_fixed_at) return { label: a.fix_outcome === "awaiting_signature" ? "awaiting signature" : "pushing", color: "yellow" };
     switch (a.fix_outcome) {
       case "pushed": return { label: "done", color: "green" };

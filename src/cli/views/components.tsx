@@ -1,4 +1,5 @@
 import React from "react";
+import { agentRole } from "../../db";
 import { existsSync } from "node:fs";
 import { Box, Text } from "ink";
 import { collapseHome } from "../../paths";
@@ -68,7 +69,7 @@ export function AgentsPanel({ view, cursor, status, frame, confirmText }: {
             <Text key={a.id}>
               <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
               <Text bold>{a.id}</Text>
-              {a.kind ? <Text color="cyan"> {agentLabel(a, view.prs)}</Text> : null}{" "}
+              {agentRole(a) ? <Text color="cyan"> {agentLabel(a, view.prs)}</Text> : null}{" "}
               <Text color={display.color}>{display.label.padEnd(8)}</Text>
               {a.runtime ? (
                 <Text dimColor>

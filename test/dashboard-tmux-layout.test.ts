@@ -2,14 +2,19 @@ import { describe, expect, test } from "bun:test";
 import type { spawnSync } from "node:child_process";
 import { TACK_HOME } from "../src/paths";
 import { effectiveLayout, layoutPanes, nextFocus } from "../src/dashboard/layout";
-import { applyLayout, ensureDashboard, openViewWindow, paneCommand, setZoom, teardownDashboard, viewCommand, viewVisible, type TmuxDeps } from "../src/dashboard/tmux-session";
-import { DASHBOARD_SESSION, VIEWS, viewSessionName } from "../src/dashboard/views";
+import {
+  applyLayout, ensureDashboard, keyBarLines, keyBarStatus, openViewWindow, paneCommand, publishViewKeys, setZoom, syncKeyBar, teardownDashboard, viewCommand, viewVisible, type TmuxDeps,
+} from "../src/dashboard/tmux-session";
+import { createViewHost } from "../src/dashboard/host";
+import { DASHBOARD_SESSION, VIEW_TITLES, VIEWS, viewSessionName } from "../src/dashboard/views";
+import { KEY_HINT, boardFooterHint } from "../src/cli/dashboard-focus";
 import { tmuxSessionName, tmuxSupportsDashboard } from "../src/session/tmux";
 
-interface FakePane { id: string; view: string; window: string; active: boolean }
+interface FakePane { id: string; view: string; window: string; active: boolean; options: Record<string, string> }
 
 function fakeTmux(width = 200, height = 50) {
   const sessions = new Map<string, Record<string, string>>();
+  const globals: Record<string, string> = {};
   const commands = new Map<string, string[]>();
   let panes: FakePane[] = [];
   let zoomed = false;
@@ -30,7 +35,7 @@ function fakeTmux(width = 200, height = 50) {
         const name = args[args.indexOf("-s") + 1]!;
         sessions.set(name, {});
         commands.set(name, args.slice(args.indexOf("-y") + 2));
-        if (name === DASHBOARD_SESSION) panes = [{ id: `%${next++}`, view: "", window: "main", active: true }];
+        if (name === DASHBOARD_SESSION) panes = [{ id: `%${next++}`, view: "", window: "main", active: true, options: {} }];
         return ok();
       }
       case "kill-session": {
@@ -40,19 +45,31 @@ function fakeTmux(width = 200, height = 50) {
         return ok();
       }
       case "set-option": {
-        if (args[0] === "-p") {
-          const pane = panes.find(p => p.id === target(args)) ?? panes.find(p => p.active)!;
-          pane.view = args.at(-1)!;
-        } else if (args.at(-2) === "@tack-version") sessions.get(named(target(args)))!["@tack-version"] = args.at(-1)!;
+        const unset = args.includes("-u");
+        const rest = args.filter(a => !["-p", "-g", "-u", "-w"].includes(a));
+        const t = rest[0] === "-t" ? rest[1]! : undefined;
+        const [name, value = ""] = rest.slice(t ? 2 : 0);
+        const store = args.includes("-p") ? (panes.find(p => p.id === t) ?? panes.find(p => p.active)!).options
+          : args.includes("-g") ? globals : args.includes("-w") ? {} : sessions.get(named(t!))!;
+        if (unset) delete store[name!]; else store[name!] = value;
+        if (args.includes("-p") && name === "@tack-view") (panes.find(p => p.id === t) ?? panes.find(p => p.active)!).view = value;
         return ok();
       }
       case "show-options": return ok(`${sessions.get(named(target(args)))?.["@tack-version"] ?? ""}\n`);
       case "display-message": return sessions.has(DASHBOARD_SESSION) ? ok(`${width}\t${height}\t${zoomed ? 1 : 0}\n`) : { status: 1, stdout: "" };
-      case "list-panes": return ok(panes.filter(p => args.includes("-s") || p.window === "main").map(p => args.at(-1)!.startsWith("#{pane_tty}") ? `tty${p.id}\t${p.window === "main" ? 1 : 0}\t${zoomed ? 1 : 0}\t${p.active ? 1 : 0}\t1` : `${p.id}\t${p.view}\ttty${p.id}\t${p.active ? 1 : 0}`).join("\n"));
+      case "list-panes": {
+        const shown = panes.filter(p => args.includes("-s") || p.window === "main");
+        const value = (p: FakePane, key: string): string => ({
+          pane_id: p.id, pane_tty: `tty${p.id}`, pane_active: p.active ? "1" : "0", window_active: p.window === "main" ? "1" : "0",
+          window_zoomed_flag: zoomed ? "1" : "0", session_attached: "1", window_width: String(width),
+          window_panes: String(panes.filter(q => q.window === p.window).length),
+        } as Record<string, string>)[key] ?? p.options[key] ?? sessions.get(DASHBOARD_SESSION)?.[key] ?? globals[key] ?? "";
+        return ok(shown.map(p => args.at(-1)!.replace(/#\{([^}]+)\}/g, (_, key: string) => value(p, key))).join("\n"));
+      }
       case "list-clients": { const tty = clients.get(named(target(args))); return ok(tty ? `1\t10\t${tty}\t${tty}\n` : ""); }
       case "kill-pane": panes = panes.filter(p => p.id !== target(args)); return ok();
-      case "split-window": { const id = `%${next++}`; panes.push({ id, view: "", window: "main", active: false }); return ok(`${id}\n`); }
-      case "new-window": { const id = `%${next++}`; panes.push({ id, view: "", window: args[args.indexOf("-n") + 1]!, active: false }); return ok(`${id}\n`); }
+      case "split-window": { const id = `%${next++}`; panes.push({ id, view: "", window: "main", active: false, options: {} }); return ok(`${id}\n`); }
+      case "new-window": { const id = `%${next++}`; panes.push({ id, view: "", window: args[args.indexOf("-n") + 1]!, active: false, options: {} }); return ok(`${id}\n`); }
       case "select-pane": panes.forEach(p => { p.active = p.id === target(args); }); return ok();
       case "resize-pane": zoomed = !zoomed; return ok();
       default: return ok();
@@ -61,7 +78,8 @@ function fakeTmux(width = 200, height = 50) {
   let version = "one";
   const deps: TmuxDeps = { spawn, self: args => ({ command: "tack", args }), env: { PATH: "/bin", TACK_QUIET_RUNTIME_DRIFT: "1", SECRET_TOKEN: "hidden" }, version: () => version };
   return {
-    deps, calls, envs, clients, sessions, commands,
+    deps, calls, envs, clients, sessions, commands, globals,
+    pane: (view: string) => panes.find(p => p.view === view),
     upgrade: () => { version = "two"; },
     shown: () => panes.filter(p => p.window === "main").map(p => p.view),
     isZoomed: () => zoomed,
@@ -204,5 +222,131 @@ describe("dashboard tmux sessions", () => {
     expect(tmuxSupportsDashboard(version("tmux 2.9a\n"))).toBe(false);
     expect(tmuxSupportsDashboard(version("tmux 3.0\n"))).toBe(true);
     expect(tmuxSupportsDashboard(version("tmux next-3.6\n"))).toBe(true);
+  });
+});
+
+describe("pane titles", () => {
+  test("the pane border shows each view's readable title and nothing else", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    expect(tmux.calls).toContainEqual(["set-option", "-w", "-t", `=${DASHBOARD_SESSION}:main`, "pane-border-format", "#{?pane_active,#[fg=cyan bold],} #{@tack-title} "]);
+    for (const view of ["sessions", "prs", "hold", "inbox"]) expect(tmux.pane(view)?.options["@tack-title"]).toBe(VIEW_TITLES[view as keyof typeof VIEW_TITLES]);
+    expect(tmux.pane("prs")?.options["@tack-title"]).toBe("Open PRs");
+    expect(tmux.pane("hold")?.options["@tack-title"]).toBe("On hold");
+  });
+  test("panes added by a layout change and view windows are titled too", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("list", { width: 200, height: 50 }, tmux.deps);
+    applyLayout("split", tmux.deps);
+    expect(tmux.pane("insights")?.options["@tack-title"]).toBe("Insights");
+    openViewWindow("todos", tmux.deps);
+    expect(tmux.pane("todos")?.options["@tack-title"]).toBe("To-dos");
+  });
+});
+
+describe("bottom key bar", () => {
+  const sessionOption = (tmux: ReturnType<typeof fakeTmux>, name: string) => tmux.sessions.get(DASHBOARD_SESSION)?.[name];
+  const keys = (tmux: ReturnType<typeof fakeTmux>, view: string) => [0, 1, 2].map(i => tmux.pane(view)?.options[`@tack-keys-${i}`]).filter(Boolean);
+
+  test("the dashboard session draws a dim bar at the bottom from the active pane's key lines", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    expect(sessionOption(tmux, "status")).toBe("on");
+    expect(sessionOption(tmux, "status-position")).toBe("bottom");
+    expect(sessionOption(tmux, "status-style")).toContain("dim");
+    for (const i of [0, 1, 2]) expect(sessionOption(tmux, `status-format[${i}]`)).toBe(`#[align=left]#{@tack-keys-${i}}`);
+  });
+  test("each view's hint lands on its own pane, with the focus keys shown once at the end", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    publishViewKeys("prs", boardFooterHint("prs", true), tmux.deps);
+    publishViewKeys("sessions", KEY_HINT, tmux.deps);
+    const prs = keys(tmux, "prs").join(" ");
+    expect(prs).toStartWith("j/k move");
+    expect(prs).toContain("f auto-fix: on→off");
+    expect(prs.match(/←↓↑→ focus/g)).toHaveLength(1);
+    expect(keys(tmux, "sessions").join(" ")).toStartWith("s layout · [/] range");
+    expect(keys(tmux, "sessions").every(line => Bun.stringWidth(line) <= 200)).toBe(true);
+    expect(keys(tmux, "hold")).toEqual(["tab or C-b ←↓↑→ focus"]);
+  });
+  test("the bar grows to the lines the widest hint needs, up to three", () => {
+    const tmux = fakeTmux(200);
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    publishViewKeys("sessions", KEY_HINT, tmux.deps);
+    expect(sessionOption(tmux, "status")).toBe("2");
+    const narrow = fakeTmux(60);
+    ensureDashboard("list", { width: 60, height: 30 }, narrow.deps);
+    publishViewKeys("sessions", KEY_HINT, narrow.deps);
+    expect(sessionOption(narrow, "status")).toBe("3");
+    expect(keys(narrow, "sessions")).toHaveLength(3);
+    expect(keys(narrow, "sessions").at(-1)).toEndWith(" …");
+  });
+  test("status line counts and wrapping follow the width", () => {
+    expect(keyBarLines("", 80)).toEqual([]);
+    expect(keyBarLines("a · b", 80)).toEqual(["a · b"]);
+    expect(keyBarLines(KEY_HINT, 400)).toHaveLength(1);
+    expect(keyBarLines(KEY_HINT, 160)).toHaveLength(2);
+    expect(keyBarLines(KEY_HINT, 40)).toHaveLength(3);
+    expect(keyBarLines(KEY_HINT, 40).every(line => Bun.stringWidth(line) <= 40)).toBe(true);
+    expect([0, 1, 2, 3, 7].map(keyBarStatus)).toEqual(["on", "on", "2", "3", "3"]);
+  });
+  test("a single-pane layout leaves out the focus keys", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("list", { width: 200, height: 50 }, tmux.deps);
+    publishViewKeys("sessions", KEY_HINT, tmux.deps);
+    expect(keys(tmux, "sessions").join(" ")).not.toContain("focus");
+  });
+  test("a view window that publishes nothing shows an empty bar, not another pane's hint", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    publishViewKeys("sessions", KEY_HINT, tmux.deps);
+    openViewWindow("tickets", tmux.deps);
+    syncKeyBar(tmux.deps);
+    expect(keys(tmux, "tickets")).toEqual([]);
+  });
+  test("panes recreated by a layout change get their view's hint back without the view republishing", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    publishViewKeys("prs", boardFooterHint("prs", false), tmux.deps);
+    applyLayout("list", tmux.deps);
+    applyLayout("board", tmux.deps);
+    expect(keys(tmux, "prs").join(" ")).toContain("f auto-fix: off→on");
+  });
+  test("resyncing with nothing changed sets no options", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    publishViewKeys("sessions", KEY_HINT, tmux.deps);
+    tmux.calls.length = 0;
+    syncKeyBar(tmux.deps);
+    expect(tmux.calls.map(c => c[0])).toEqual(["list-panes"]);
+  });
+  test("teardown forgets published hints", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    publishViewKeys("sessions", KEY_HINT, tmux.deps);
+    teardownDashboard(tmux.deps);
+    expect(Object.keys(tmux.globals).filter(k => k.startsWith("@tack-hint-"))).toEqual([]);
+  });
+});
+
+describe("view hosts publishing keys", () => {
+  test("a dashboard view publishes a hint once and again only when its text changes", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, tmux.deps);
+    const host = createViewHost("prs", true, () => {}, tmux.deps);
+    const published = () => tmux.calls.filter(c => c[0] === "set-option" && c.includes("@tack-hint-prs")).length;
+    host.publishKeys(boardFooterHint("prs", true));
+    host.publishKeys(boardFooterHint("prs", true));
+    expect(published()).toBe(1);
+    host.publishKeys(boardFooterHint("prs", false));
+    expect(published()).toBe(2);
+    expect(tmux.globals["@tack-hint-prs"]).toContain("f auto-fix: off→on");
+  });
+  test("a view outside the dashboard never touches tmux for its hint", () => {
+    const tmux = fakeTmux();
+    const host = createViewHost("prs", false, () => {}, tmux.deps);
+    expect(host.inDashboard).toBe(false);
+    host.publishKeys(KEY_HINT);
+    expect(tmux.calls).toEqual([]);
   });
 });

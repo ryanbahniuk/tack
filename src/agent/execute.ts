@@ -29,7 +29,6 @@ import {
   getSessionPr,
   getPrimaryLock,
   releasePrimaryLock,
-  type AgentKind,
   type AgentRow,
   type SessionRow,
 } from "../db";
@@ -40,6 +39,7 @@ import { TASK_TIMEOUT_MS } from "./task";
 import { acquirePrimaryForBranch, acquirePrimaryWorktree, ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, localReviewStart, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath, remoteReviewStart, resolveStartPoint, sessionWorktreesRoot, worktreeDiff, type StartPoint, type Worktree } from "../worktree/worktree";
 import { routedPricing, resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
+import { freshAgentEnv } from "../runtimes/gateway";
 import { selfCommand } from "../process/self";
 import { uuid } from "../util/id";
 import { worktreeGitPaths } from "../worktree/git-paths";
@@ -58,8 +58,9 @@ export function prepareAgent(input: {
   touches?: string[];
   /** Sibling agent ids that must finish before this agent starts. */
   dependsOn?: string[];
-  /** Specialized agents fork from the PR head or the reviewed worker's local head. */
-  kind?: AgentKind | null;
+  /** PR fixes and reviews fork from the PR head or the reviewed worker's local head. */
+  prFix?: boolean;
+  workspaceType?: "screenshot" | null;
   persona?: string | null;
   reviewsAgentId?: string | null;
   /** The session PR a `pr_fix` agent is fixing. */
@@ -74,7 +75,8 @@ export function prepareAgent(input: {
     runtime: input.model.runtime,
     touches: input.touches ?? null,
     dependsOn: input.dependsOn ?? null,
-    kind: input.kind ?? (input.fixOrigin ? "pr_fix" : input.reviewsAgentId || input.sessionPrId ? "review" : null),
+    prFix: input.prFix,
+    workspaceType: input.workspaceType ?? null,
     persona: input.persona,
     reviewsAgentId: input.reviewsAgentId,
     sessionPrId: input.sessionPrId ?? null,
@@ -190,7 +192,8 @@ export async function* runAgent(
       tlsTrustBlocked: model.runtime === "claude" ? blockedTlsTrust(denies) : [],
       runtime: model.runtime,
       sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
-      kind: isReviewAgent(agent) ? "review" : isPrFixAgent(agent) ? "pr_fix" : null,
+      review: isReviewAgent(agent),
+      prFix: isPrFixAgent(agent),
       persona,
       reviewedPr: isReviewAgent(agent) && !reviewed && agent.session_pr_id ? (() => {
         const pr = getSessionPr(agent.session_pr_id!);
@@ -237,6 +240,7 @@ export async function* runAgent(
       routedPricing: (id) => routedPricing(id, config.models),
       prompt,
       cwd: worktree.path,
+      baseEnv: freshAgentEnv(),
       ...(env ? { env } : {}),
       model,
       bin: resolved.bin,

@@ -131,7 +131,7 @@ test("a database that applied the mirror migration as 44 still gains the supervi
     migrate(db);
     expect(db.query("SELECT supervisor_routed_model FROM sessions").all()).toEqual([]);
     expect(db.query("SELECT version, name FROM _migrations WHERE version >= 44 ORDER BY version").all()).toEqual([
-      { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" },
+      { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" }, { version: 50, name: "drop_agent_kind" },
     ]);
   } finally { db.close(); }
 });

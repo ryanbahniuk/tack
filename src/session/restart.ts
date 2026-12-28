@@ -1,4 +1,5 @@
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
+import { isManualWorkspace, isPrFixAgent, isScreenshotAgent } from "../db";
 import { hasUnresolvedDependencies, isSessionOpen } from "../db";
 import type { TackConfig } from "../config/schema";
 import { clearSessionAwaitingInputFor, getSession, listAgents, listSessionPrs, listSessions, resetAgentAttempt, setAgentError, setAgentStatus, setSessionPrWatchPid, type AgentRow, type SessionRow } from "../db";
@@ -36,7 +37,7 @@ export { RESTART_MESSAGE } from "./refresh-message";
  */
 export function selectAgentsToRevive(agents: AgentRow[], probes: { alive: (pid: number | null | undefined) => boolean } = { alive: isAlive }): AgentRow[] {
   return agents.filter(a => {
-    if (a.kind === "manual" || a.kind === "pr_fix" || a.kind === "screenshot") return false;
+    if (isManualWorkspace(a) || isPrFixAgent(a) || isScreenshotAgent(a)) return false;
     if (a.status === "running" || a.status === "pending") return !probes.alive(a.pid);
     if (a.status === "failed") return isTransientError(a.error);
     return false;

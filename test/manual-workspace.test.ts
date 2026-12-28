@@ -258,7 +258,7 @@ describe("createManualWorkspace", () => {
     const { repo, session, config } = sessionFixture();
     const m = createManualWorkspace(config, session.id, "app");
     expect(m).toMatchObject({
-      kind: "manual", status: "done", runtime: null, model: null, pid: null, resume_ref: null,
+      workspace_type: "manual", persona: null, status: "done", runtime: null, model: null, pid: null, resume_ref: null,
       prompt_ref: null, output_ref: null, cost: 0, finished_at: null, project_name: "app",
       branch: `tack/${session.id}/${m.id}`,
     });
@@ -340,7 +340,7 @@ describe("manual rows are never executed", () => {
 describe("edit target with manual rows", () => {
   const base = createAgent({ sessionId: createSession({}).id, projectName: "test" });
   const manual = (overrides: Partial<AgentRow> = {}): AgentRow =>
-    ({ ...base, id: "agt_manual", kind: "manual", status: "done", worktree_path: "/tree", branch: "b", ...overrides });
+    ({ ...base, id: "agt_manual", workspace_type: "manual", status: "done", worktree_path: "/tree", branch: "b", ...overrides });
   const exists = (p: string) => p === "/tree";
   test("reopens by id and auto-picks a sole manual workspace", () => {
     const m = manual();
@@ -352,7 +352,7 @@ describe("edit target with manual rows", () => {
     expect(resolveEditTarget([m], m.id, exists)).toMatchObject({ ok: true });
   });
   test("counts toward ambiguity like any worktree", () => {
-    expect(resolveEditTarget([manual(), manual({ id: "agt_other", kind: null })], undefined, exists))
+    expect(resolveEditTarget([manual(), manual({ id: "agt_other", workspace_type: null })], undefined, exists))
       .toMatchObject({ ok: false, reason: "ambiguous" });
   });
 });
@@ -367,7 +367,7 @@ test("editor fallback prefers vim, else vi, after $VISUAL/$EDITOR", () => {
 
 describe("shell picker options", () => {
   const base = createAgent({ sessionId: createSession({}).id, projectName: "app" });
-  const row = (o: Partial<AgentRow>): AgentRow => ({ ...base, kind: "manual", status: "done", branch: "b", ...o });
+  const row = (o: Partial<AgentRow>): AgentRow => ({ ...base, workspace_type: "manual", status: "done", branch: "b", ...o });
   const pr = (o: Partial<SessionPrRow>): SessionPrRow =>
     ({ id: "pr_1", session_id: base.session_id, project_name: "app", number: 12, title: "Fix", state: "open", head_branch: "feature", agent_id: null, ...o }) as SessionPrRow;
   const exists = (p: string) => p.startsWith("/live");
@@ -376,7 +376,7 @@ describe("shell picker options", () => {
     const linked = row({ id: "agt_pr", worktree_path: "/live/pr", session_pr_id: "pr_1" });
     const scratchRow = row({ id: "agt_s", worktree_path: "/live/s" });
     const gone = row({ id: "agt_gone", worktree_path: "/dead" });
-    const worker = row({ id: "agt_w", kind: null, project_name: "web", worktree_path: "/live/w" });
+    const worker = row({ id: "agt_w", workspace_type: null, project_name: "web", worktree_path: "/live/w" });
     const options = shellPickerOptions({
       projects: ["app", "web"], agents: [linked, scratchRow, gone, worker], exists, collapse,
       prs: [pr({}), pr({ id: "pr_2", number: 13, title: "New", state: "draft" }), pr({ id: "pr_3", number: 14, state: "merged" }),
@@ -416,7 +416,7 @@ describe("session shell target resolution", () => {
     resolveShellTarget({ projects: ["app", "web"], agents: [], prs: [pr], exists, ...o });
   test("--pr alone creates the PR workspace, or reuses a live one", () => {
     expect(resolve({ prNumber: "12" })).toEqual({ ok: true, kind: "create", project: "app", pr });
-    const ws = row({ id: "agt_ws", kind: "manual", session_pr_id: "pr_1" });
+    const ws = row({ id: "agt_ws", workspace_type: "manual", session_pr_id: "pr_1" });
     expect(resolve({ prNumber: "12", agents: [ws] })).toEqual({ ok: true, kind: "existing", agent: ws, path: "/tree" });
   });
   test("--pr refuses unknown or closed PRs and a stray agent argument", () => {
@@ -731,9 +731,9 @@ describe("discardManualWorkspace", () => {
     const workerRow: AgentRow = { ...worker, status: "done", worktree_path: wt.path, branch: wt.branch };
     const m = createManualWorkspace(config, session.id, "app");
     writeFileSync(join(m.worktree_path!, "shared.txt"), "human\n");
-    expect(sessionFileCollisions([workerRow, ...listAgents(session.id).filter(a => a.kind === "manual")], config)).toHaveLength(1);
+    expect(sessionFileCollisions([workerRow, ...listAgents(session.id).filter(a => a.workspace_type === "manual")], config)).toHaveLength(1);
     expect(discardManualWorkspace(config, session.id, m.id, { force: true })).toMatchObject({ ok: true });
-    expect(sessionFileCollisions([workerRow, ...listAgents(session.id).filter(a => a.kind === "manual")], config)).toEqual([]);
+    expect(sessionFileCollisions([workerRow, ...listAgents(session.id).filter(a => a.workspace_type === "manual")], config)).toEqual([]);
     const { call } = await supervisorTools(session.id, config);
     expect(JSON.stringify(await call("check_conflicts"))).not.toContain(m.id);
   });

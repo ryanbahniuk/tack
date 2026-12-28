@@ -1,4 +1,5 @@
 import type { TackConfig } from "../config/schema";
+import { isPrFixAgent } from "../db";
 import { getAgent, getPrimaryLock, getProjection, listSessionPrs, releasePrimaryLock } from "../db";
 import { CONFIG_PATH, collapseHome } from "../paths";
 import { ensureConfigExists } from "../config/ensure";
@@ -79,7 +80,7 @@ export async function runHandoff(launch: Launch, config: TackConfig | null): Pro
 
   if (launch.kind === "shell" || launch.kind === "edit") {
     const agent = getAgent(launch.agentId);
-    const ran = agent?.kind === null || agent?.kind === "review";
+    const ran = !!agent && !agent.workspace_type && !isPrFixAgent(agent);
     // A worker's own lock must not admit the editor: closing it would release the running agent's lock.
     if (agent && launch.path === primaryWorktreePath(agent.session_id, agent.project_name) && (ran || getPrimaryLock(agent.session_id, agent.project_name)?.holder_agent_id !== agent.id)) {
       try {

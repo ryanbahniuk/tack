@@ -1,4 +1,5 @@
 import { tmuxKillWorkspaceSession } from "./tmux";
+import { isManualWorkspace, isPrFixAgent } from "../db";
 import { spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import type { TackConfig } from "../config/schema";
@@ -8,7 +9,7 @@ import { shortId } from "../util/id";
 
 /**
  * Manual workspaces: a clean, session-scoped worktree a human edits by hand. Each
- * one is an `agents` row with `kind = "manual"` so it shows up wherever workers do
+ * one is an `agents` row with `workspace_type = "manual"` so it shows up wherever workers do
  * (check_agents, check_conflicts, open_pr, the dashboard), but it has no runtime
  * conversation — runners, resume and continue_agent all refuse it.
  */
@@ -68,7 +69,7 @@ export function createManualWorkspace(config: TackConfig, sessionId: string, pro
   if (!project) throw new Error(`Unknown project "${projectName}"`);
   if (pr) {
     if (pr.session_id !== sessionId || pr.project_name !== projectName || !pr.head_branch || !["open", "draft"].includes(pr.state ?? "")) throw new Error("PR is not an open session PR with a head branch");
-    const existing = listAgents(sessionId).find(a => a.kind === "manual" && a.session_pr_id === pr.id && a.worktree_path && a.worktree_path !== primaryWorktreePath(sessionId, projectName) && existsSync(a.worktree_path));
+    const existing = listAgents(sessionId).find(a => isManualWorkspace(a) && a.session_pr_id === pr.id && a.worktree_path && a.worktree_path !== primaryWorktreePath(sessionId, projectName) && existsSync(a.worktree_path));
     if (existing) return existing;
   }
   const id = shortId("agt");
@@ -82,7 +83,7 @@ export function openManualPrimary(config: TackConfig, sessionId: string, project
   if (!project) throw new Error(`Unknown project "${projectName}"`);
   const path = primaryWorktreePath(sessionId, projectName);
   const id = shortId("agt");
-  const agentBranch = target && (target.kind === null || target.kind === "review") ? target.branch : null;
+  const agentBranch = target && !target.workspace_type && !isPrFixAgent(target) ? target.branch : null;
   let wt;
   if (pr) {
     if (pr.session_id !== sessionId || pr.project_name !== projectName || !pr.head_branch || !["open", "draft"].includes(pr.state ?? "")) throw new Error("PR is not an open session PR with a head branch");
@@ -143,7 +144,7 @@ export function describeWorkspaceRisk(risk: WorkspaceRisk): string[] {
 
 /** The session PR a PR workspace tracks, if any. */
 export const linkedPr = (agent: AgentRow, prs: SessionPrRow[]) =>
-  agent.kind === "manual" && agent.session_pr_id ? prs.find(p => p.id === agent.session_pr_id) : undefined;
+  isManualWorkspace(agent) && agent.session_pr_id ? prs.find(p => p.id === agent.session_pr_id) : undefined;
 
 function tryGit(args: string[], cwd: string): string | null {
   const r = spawnSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -185,7 +186,7 @@ export function discardManualWorkspace(
   if (!agent) return { ok: false, reason: "not_found", message: `${agentId} is not in session ${sessionId}.` };
   if (agent.worktree_path === primaryWorktreePath(sessionId, agent.project_name))
     return { ok: false, reason: "not_manual", message: `${agentId} uses a primary worktree; primary worktrees cannot be discarded.` };
-  if (agent.kind !== "manual") return { ok: false, reason: "not_manual", message: `${agentId} is not a workspace; only workspaces can be discarded.` };
+  if (!isManualWorkspace(agent)) return { ok: false, reason: "not_manual", message: `${agentId} is not a workspace; only workspaces can be discarded.` };
   const prs = listSessionPrs(sessionId);
   const authored = prs.find(p => p.agent_id === agent.id && (p.state === "open" || p.state === "draft"));
   if (authored) return { ok: false, reason: "open_pr", message: `PR #${authored.number ?? "?"} was opened from ${agentId} and is still ${authored.state}; close it first.` };

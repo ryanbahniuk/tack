@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { isManualWorkspace } from "../db";
 import { listPrFixAgents, type AgentRow, type SessionPrRow } from "../db";
 import { baseRef, primaryWorktreePath, remoteDefaultBranch } from "../worktree/worktree";
 import { linkedPr } from "./manual";
@@ -12,7 +13,7 @@ export function editWorkspaceCandidates(agents: AgentRow[], exists: (path: strin
   for (const agent of agents) {
     const path = agent.worktree_path;
     if (!path || !exists(path)) continue;
-    if (path === primaryWorktreePath(agent.session_id, agent.project_name) || (agent.kind === "manual" && !agent.session_pr_id)) paths.set(path, agent);
+    if (path === primaryWorktreePath(agent.session_id, agent.project_name) || (isManualWorkspace(agent) && !agent.session_pr_id)) paths.set(path, agent);
   }
   return [...paths.values()];
 }
@@ -49,7 +50,7 @@ export function resolveEditTarget(
     if (candidates.length > 1) return { ok: false, reason: "ambiguous", candidates, message: "Several agent worktrees exist. Pass an agent id." };
     agent = candidates[0]!;
   }
-  if (!opts.force && agent.kind !== "manual" && (agent.status === "pending" || agent.status === "running"))
+  if (!opts.force && !isManualWorkspace(agent) && (agent.status === "pending" || agent.status === "running"))
     return { ok: false, reason: "running", message: `Agent ${agent.id} is still running. Use --force to edit its worktree anyway.` };
   return { ok: true, agent, path: agent.worktree_path! };
 }
@@ -117,7 +118,7 @@ export function worktreeEditSummary(agent: AgentRow, prs: SessionPrRow[], path: 
   const git = (...args: string[]) => execFileSync("git", ["-C", path, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trimEnd();
   const branch = git("branch", "--show-current") || agent.branch || "detached HEAD";
   const status = git("status", "--short");
-  const linked = agent.kind === "manual" ? prs.find(pr => pr.id === agent.session_pr_id) : undefined;
+  const linked = isManualWorkspace(agent) ? prs.find(pr => pr.id === agent.session_pr_id) : undefined;
   const lines = [`Branch: ${branch}${linked ? ` (tracks PR #${linked.number})` : ""}`, status || "no uncommitted changes", ...workspaceBaseLines(agent, prs, path)];
   if (linked) {
     try {
@@ -134,7 +135,7 @@ export function worktreeEditSummary(agent: AgentRow, prs: SessionPrRow[], path: 
     lines.push("These edits aren't on the PR yet.");
     if (pr.head_branch) lines.push(`git -C ${shellArg(path)} commit -am "…" && git -C ${shellArg(path)} push origin ${shellArg(`HEAD:${pr.head_branch}`)}`);
     else lines.push("PR head branch is unavailable; refresh PR status before pushing.");
-  } else if (!pr && agent.kind === "manual") {
+  } else if (!pr && isManualWorkspace(agent)) {
     lines.push(`Scratch workspace — ask the supervisor to open a PR to keep it, or discard it (dashboard T → D, or tack session discard ${agent.session_id} ${agent.id}).`);
   } else if (!pr) {
     lines.push("The supervisor's open_pr commits leftover changes when it opens the PR.");

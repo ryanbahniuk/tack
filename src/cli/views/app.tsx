@@ -2,7 +2,7 @@ import React from "react";
 import { useInput } from "ink";
 import type { ViewName } from "../../dashboard/views";
 import type { ViewProps } from "./common";
-import { useShared } from "./hooks";
+import { useRepaintOnResize, useShared } from "./hooks";
 import { InboxView } from "./inbox-view";
 import { InsightsView } from "./insights-view";
 import { PrsView } from "./prs";
@@ -13,6 +13,7 @@ import { TodosView } from "./todos-view";
 
 export function ViewApp({ view, ...props }: ViewProps & { view: ViewName }) {
   const [state] = useShared();
+  useRepaintOnResize();
   const key = state.opened?.[view] ?? 0;
   const windowed = view === "tickets" || view === "todos" || view === "remote";
   useInput((input, key) => { if (key.ctrl && input === "c") props.host.quit(); }, { isActive: windowed });
