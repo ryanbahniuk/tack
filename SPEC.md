@@ -1752,6 +1752,8 @@ the dashboard offers host selection and confirms remote stop and continue action
 reports configured projects and whether writes are enabled. The mirror reconciles immediately
 after a write, retains last-known rows for unreachable hosts, and never deletes orphaned rows.
 
+`create_session` also carries optional `project_sources` (name, GitHub `repo`, description, metadata, `frontend`, `prWatch`; never `boot`, `agentSandbox` or paths). Sources not already on the host (matched by GitHub owner/repo) become that session's pending projects and are cloned and added to the host config only when the session first uses them; existing host projects always win. A fresh box needs only `tack host serve`, which scaffolds the starter config.
+
 Interactive attach uses the user's SSH login and `tack session resume <id> --host <name>`.
 It runs the remote Tack's own `session resume` with a terminal, independent of `remoteWrites`;
 SSH authentication prompts remain available. The dashboard opens selected remote sessions the

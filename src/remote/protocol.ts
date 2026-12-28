@@ -1,5 +1,7 @@
 import { z } from "zod";
 import pkg from "../../package.json";
+import { parseGitHubRepo } from "../projects/clone";
+import { ProjectMetadataSchema, ProjectSchema } from "../config/schema";
 
 export const REMOTE_PROTOCOL_VERSION = 2;
 export const TACK_VERSION: string = pkg.version;
@@ -18,7 +20,23 @@ export const REMOTE_TOOLS = [
 export const REMOTE_WRITE_TOOLS = ["create_session", "continue_agent", "stop_agent", "stop_session"] as const;
 export type RemoteWriteTool = (typeof REMOTE_WRITE_TOOLS)[number];
 
-export const CreateSessionInputSchema = z.object({ problem: z.string().trim().min(1), client_request_id: z.string().min(1), projects: z.array(z.string().min(1)).optional() });
+export const MAX_PROJECT_SOURCES = 500;
+export const ProjectSourceSchema = z.object({
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/),
+  repo: z.string().refine((r) => parseGitHubRepo(r) !== null, "repo must be a github.com repository"),
+  description: z.string().min(1).max(4000),
+  metadata: ProjectMetadataSchema.optional(),
+  frontend: z.boolean().optional(),
+  prWatch: ProjectSchema.shape.prWatch,
+}).strict();
+export type ProjectSource = z.infer<typeof ProjectSourceSchema>;
+
+export const CreateSessionInputSchema = z.object({
+  problem: z.string().trim().min(1),
+  client_request_id: z.string().min(1),
+  projects: z.array(z.string().min(1)).optional(),
+  project_sources: z.array(ProjectSourceSchema).max(MAX_PROJECT_SOURCES).optional(),
+});
 export const ContinueAgentInputSchema = z.object({ session_id: z.string().min(1), agent_id: z.string().min(1), prompt: z.string().optional() });
 export const StopAgentInputSchema = z.object({ session_id: z.string().min(1), agent_id: z.string().min(1) });
 export const StopSessionInputSchema = z.object({ session_id: z.string().min(1) });

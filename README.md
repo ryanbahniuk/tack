@@ -533,6 +533,15 @@ Nothing listens on a port.
 | `tack session create --host <name> "<problem>"` | Laptop | Create a session on the box (needs `remoteWrites`). |
 | `tack session resume <id> --host <name>` | Laptop | Attach to a box's session over `ssh -t`. |
 
+A fresh box needs only an installed Tack and `tack host serve`; `serve` scaffolds the
+starter config when none exists, so `tack init` is optional there. Projects come with the
+sessions you send: `tack session create --host <name>` sends each local project that has a
+`repo` (name, repo, description, metadata, `frontend` and `prWatch` only; `boot`,
+`agentSandbox` and local paths are never copied). The box clones a project, with `gh repo clone`
+(falling back to `git clone`), only when that session first uses it, for example through
+`sync_projects` or `spawn_agent`, and adds it to its config. Existing box projects are never
+overwritten, and nothing is cloned on `tack host add`, `tack host check` or mirror polling.
+
 ### Set up the box
 
 1. Follow [Linux setup](#linux-setup-ubuntudebian), then Quickstart steps 3 to 6 on the box:

@@ -4,6 +4,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { loadConfig, modelForRole } from "../config/load";
+import { ensureStarterConfig } from "../config/ensure";
 import type { TackConfig } from "../config/schema";
 import { createSupervisorSession, superviseInteractive, writeSupervisorPrompt } from "../supervisor/supervise";
 import { spawnSessionTitler } from "../session/title";
@@ -29,6 +30,7 @@ import {
   type SessionRow,
 } from "../db";
 import { TACK_HOME } from "../paths";
+import { mergePending, pendingSources, writePending } from "./pending";
 import { tmuxListSessions } from "../session/tmux";
 import {
   CreateSessionInputSchema, ContinueAgentInputSchema, StopAgentInputSchema, StopSessionInputSchema,
@@ -186,15 +188,18 @@ export function createRemoteServer(options: { config?: TackConfig; startSession?
     if (!config || !writes) throw new Error("Remote writes are disabled on this host");
     return config;
   };
-  write("create_session", CreateSessionInputSchema.shape, async ({ problem, client_request_id, projects }) => {
+  write("create_session", CreateSessionInputSchema.shape, async ({ problem, client_request_id, projects, project_sources }) => {
     const box = requiredConfig();
     const prior = getDb().query("SELECT id FROM sessions WHERE client_request_id = ?").get(client_request_id) as { id: string } | null;
     if (prior) return sessionView(requireSession(prior.id), tmuxListSessions());
-    if (!box.projects.length) throw new Error("No projects configured on this host");
+    const pending = pendingSources(box, project_sources ?? []);
+    const available = mergePending(box, pending);
+    if (!available.projects.length) throw new Error("No projects configured on this host");
     for (const project of projects ?? []) {
-      if (!box.projects.some((p) => p.name === project)) throw new Error(`Unknown project ${project} on this host`);
+      if (!available.projects.some((p) => p.name === project)) throw new Error(`Unknown project ${project} on this host`);
     }
-    const selected = projects?.length ? { ...box, projects: box.projects.filter((p) => projects.includes(p.name)) } : box;
+    const selectedPending = projects?.length ? pending.filter((p) => projects.includes(p.name)) : pending;
+    const selected = projects?.length ? { ...available, projects: available.projects.filter((p) => projects.includes(p.name)) } : available;
     const db = getDb();
     const create = db.transaction(() => {
       const existing = db.query("SELECT id FROM sessions WHERE client_request_id = ?").get(client_request_id) as { id: string } | null;
@@ -204,6 +209,7 @@ export function createRemoteServer(options: { config?: TackConfig; startSession?
     });
     const { session, created } = create.immediate();
     if (created) {
+      writePending(session.id, selectedPending);
       writeSupervisorPrompt(session.id, problem);
       (options.startTitler ?? spawnSessionTitler)(session.id);
       const started = await (options.startSession ?? superviseInteractive)({ session, prompt: problem, resume: false, config: selected, park: true });
@@ -261,6 +267,7 @@ export function createRemoteServer(options: { config?: TackConfig; startSession?
 export async function runRemoteServer(): Promise<void> {
   // stdout carries MCP frames only.
   console.log = console.info = console.debug = (...args: unknown[]) => console.error(...args);
+  ensureStarterConfig();
   const config = await loadConfig().catch(() => undefined);
   await createRemoteServer({ config }).connect(new StdioServerTransport());
 }
