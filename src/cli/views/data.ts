@@ -35,7 +35,7 @@ export interface View {
   shownAgents: AgentRow[];
   /** Total fix runs per session PR id, across all of that PR's fix records. */
   fixRuns: Record<string, number>;
-  /** Total cost per session PR id, across all of that PR's fix records. */
+  /** Total cost per session PR id, across that PR's fix records that reported a cost; absent when none has. */
   fixCosts: Record<string, number>;
   boots: string[];
   servers: SessionServer[];
@@ -173,7 +173,7 @@ export function collapsePrFixAgents(agents: readonly AgentRow[]): AgentRow[] {
 
 export function prFixCosts(agents: readonly AgentRow[]): Record<string, number> {
   const costs: Record<string, number> = {};
-  for (const a of agents) if (isPrFixAgent(a) && a.session_pr_id) costs[a.session_pr_id] = (costs[a.session_pr_id] ?? 0) + a.cost;
+  for (const a of agents) if (isPrFixAgent(a) && a.session_pr_id && a.cost_source != null) costs[a.session_pr_id] = (costs[a.session_pr_id] ?? 0) + a.cost;
   return costs;
 }
 

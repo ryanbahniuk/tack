@@ -88,14 +88,19 @@ export function fixRunCount(a: AgentRow, v: Pick<View, "fixRuns">): number {
 }
 
 export function displayedAgentCost(a: AgentRow, v: Pick<View, "fixCosts">): number | null {
-  if (a.cost_source == null) return null;
-  return isPrFixAgent(a) && a.session_pr_id ? v.fixCosts[a.session_pr_id] ?? a.cost : a.cost;
+  if (isPrFixAgent(a) && a.session_pr_id) return v.fixCosts[a.session_pr_id] ?? null;
+  return a.cost_source == null ? null : a.cost;
 }
 
-export function AgentCost({ agent, view }: { agent: AgentRow; view: Pick<View, "fixCosts"> }) {
+function routedCost(a: AgentRow, v: Pick<View, "agents">): boolean {
+  if (!isPrFixAgent(a) || !a.session_pr_id) return a.cost_source === "routed";
+  return v.agents.some(x => isPrFixAgent(x) && x.session_pr_id === a.session_pr_id && x.cost_source === "routed");
+}
+
+export function AgentCost({ agent, view }: { agent: AgentRow; view: Pick<View, "fixCosts" | "agents"> }) {
   const cost = displayedAgentCost(agent, view);
   if (cost == null) return null;
-  return <Text color="green"> {usd(cost)}{agent.cost_source === "routed" ? <Text dimColor> (routed rates)</Text> : null}</Text>;
+  return <Text color="green"> {usd(cost)}{routedCost(agent, view) ? <Text dimColor> (routed rates)</Text> : null}</Text>;
 }
 
 export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {

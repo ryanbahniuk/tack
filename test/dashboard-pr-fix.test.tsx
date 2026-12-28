@@ -199,3 +199,40 @@ test("supervisor, connections and displayed agent-row costs add up to the sessio
     expect(v.supervisorCost + v.connectorCost + rows).toBeCloseTo(v.cost);
   } finally { deleteSession(session.id); }
 });
+
+test("a collapsed pr-fix row whose newest fix record hasn't reported yet still shows its PR's reported fix cost", async () => {
+  const session = createSession({ title: "Fix in progress", runtime: "claude", supervisorModel: "opus" });
+  setSessionCost(session.id, 1);
+  const worker = createAgent({ sessionId: session.id, projectName: "app" });
+  setAgentStatus(worker.id, "done");
+  setAgentCost(worker.id, 0.25, "claude");
+  upsertSessionPr({ sessionId: session.id, agentId: worker.id, projectName: "app", number: 182,
+    url: "https://example.com/pull/182", state: "open", headBranch: "pr-182" });
+  const pr = listSessionPrs(session.id).find(p => p.head_branch === "pr-182")!;
+  const older = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id, model: "gpt-6.1-terra", runtime: "codex" });
+  setAgentStatus(older.id, "done");
+  setAgentCost(older.id, 2, "pricing");
+  const newest = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id, model: "gpt-6.1-terra", runtime: "codex" });
+  setAgentStatus(newest.id, "running");
+  const v = viewOf(session.id);
+  expect(v.shownAgents.find(a => a.session_pr_id === pr.id)!.id).toBe(newest.id);
+  const rows = v.shownAgents.reduce((sum, a) => sum + (displayedAgentCost(a, v) ?? 0), 0);
+  expect(v.supervisorCost + v.connectorCost + rows).toBeCloseTo(v.cost);
+  const ui = await mount(session.id);
+  try {
+    await ui.press(" ");
+    expect(ui.lines().filter(l => l.includes("pr-fix #182"))).toEqual([expect.stringContaining("$2.0000")]);
+  } finally {
+    ui.cleanup();
+    deleteSession(session.id);
+  }
+});
+
+test("a collapsed pr-fix row shows no cost while none of its PR's fix records has reported", () => {
+  const { session, newest } = legacySession();
+  try {
+    const v = viewOf(session.id);
+    const other = v.shownAgents.find(a => a.session_pr_id && a.session_pr_id !== newest.session_pr_id)!;
+    expect(displayedAgentCost(other, v)).toBeNull();
+  } finally { deleteSession(session.id); }
+});
