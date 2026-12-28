@@ -97,7 +97,7 @@ test("session row hides never-booted servers while the servers picker still offe
   const app = render(<Dashboard config={config} onLaunch={() => {}} />, { stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream, debug: true, patchConsole: false, exitOnCtrlC: false });
   const press = async (key: string) => { frame = ""; input.write(key); await Bun.sleep(30); await app.waitUntilRenderFlush(); };
   try {
-    await app.waitUntilRenderFlush(); await press("s"); await press(" "); expect(frame).toContain("Agent pending"); expect(frame).not.toContain("SRV web");
+    await app.waitUntilRenderFlush(); await press("s"); await press(" "); expect(frame).toContain("builder pending"); expect(frame).not.toContain("SRV web");
     await press("S"); await press("b"); expect(frame).toContain("Servers ·"); expect(frame).toContain("web"); expect(frame).toContain("stopped");
   } finally { app.unmount(); for (const spy of spies) spy.mockRestore(); deleteSession(session.id); rmSync(dir, { recursive: true, force: true }); }
 });
