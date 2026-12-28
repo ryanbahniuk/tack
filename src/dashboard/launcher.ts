@@ -6,7 +6,7 @@ import { loadConfig } from "../config/load";
 import { LOGS_DIR } from "../paths";
 import { quietRuntimeDriftWarnings } from "../runtimes/resolve";
 import { insideTmux, restoreLegacyPaneNav, tmuxAttachArgs, tmuxBindNewSessionKey, tmuxClientEnv, tmuxHasSession, tmuxPrefixKey, tmuxSupportsDashboard } from "../session/tmux";
-import { startDashboardDuties } from "./duties";
+import { startExclusiveDuties } from "../duties/lock";
 import { runHandoff } from "./handoff";
 import { registerLauncherClient, takeRequest, unregisterLauncherClient, type DashboardRequest } from "./handoff-request";
 import { DEFAULT_PANES, WIDE_COLUMNS, defaultLayout, type PaneSizes } from "./layout";
@@ -19,7 +19,7 @@ export interface LauncherDeps {
   attach: () => Promise<{ request?: DashboardRequest; reattach: boolean; code: number }>;
   handoff: typeof runHandoff;
   teardown: () => void;
-  duties: typeof startDashboardDuties;
+  duties: (config: TackConfig | null) => () => Promise<void>;
 }
 
 const configuredPanes = (config: TackConfig | null): PaneSizes => config?.dashboard?.panes ?? DEFAULT_PANES;
@@ -121,7 +121,8 @@ export async function runDashboard(): Promise<void> {
       },
       handoff: runHandoff,
       teardown: () => teardownDashboard(),
-      duties: startDashboardDuties,
+      // While `tack serve` holds the duties lock this waits quietly and takes over if it frees.
+      duties: (current) => current ? startExclusiveDuties(current, "dashboard").stop : async () => {},
     });
   } catch (err) {
     console.error((err as Error).message);

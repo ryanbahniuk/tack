@@ -34,7 +34,9 @@ collisions (SPEC §7).
 ```
 bin/tack.ts              CLI entry (citty) + hidden __mcp / __supervisor-mcp / __run-agent
 src/config/              schema, load, starter template
-src/remote/              remote hosts over SSH: protocol (allowlist, version check), mcp-server (`__remote-mcp`, read-only), client (one per host, backoff), mirror (read-only cache), preflight (`tack host add|check`)
+src/remote/              remote hosts over SSH: protocol (allowlist, version check), mcp-server (`__remote-mcp`, read-only), client (one per host, backoff), mirror (read-only cache), preflight (`tack host add|check`, shared readiness rule `preflightOk`)
+src/serve/               `tack serve`: local readiness report (`--check`) and the foreground duties loop (signals, lifecycle logs)
+src/duties/              index.ts (background duties: PR/Jira refresh + watcher restarts, monitors, base cache, remote mirror polling), lock.ts (`duties.lock` pid lock, `startExclusiveDuties`)
 src/boot/                session worktree boot recipes, execution, locks, and `boot.dependsOn` closure (dependencies.ts; dependency checkouts of the default branch under `<worktrees>/<session>/deps/<project>`)
 src/db/                  connection, migrate (schema), repositories, index
 src/runtimes/            types (Runtime/AgentEvent), claude.ts, codex.ts, grok.ts, proc.ts, pricing.ts, pricing-sync.ts (models.dev), resolve.ts, install.ts
@@ -67,7 +69,7 @@ src/session/restart.ts user-initiated process restart + agent revive
 src/process/version.ts   memoized identity of the running Tack source or binary
 src/cli/                 dashboard.tsx (entry points + re-exported helpers), liveness.ts
 src/cli/views/           one Ink component per dashboard view; actions.tsx (menus, pickers, confirmations), data.ts (snapshot), format.tsx
-src/dashboard/           launcher.ts (attach loop), duties.ts (background polls), handoff*.ts, host.ts (what a view may ask of tmux), layout.ts, state.ts (shared file), tmux-session.ts
+src/dashboard/           launcher.ts (attach loop; runs duties via the lock), handoff*.ts, host.ts (what a view may ask of tmux), layout.ts, state.ts (shared file), tmux-session.ts
 src/artifacts/store.ts   refs → files (the DB only stores paths)
 ```
 
@@ -155,7 +157,7 @@ per view (SPEC §11). Views are separate processes: share anything another view 
 through `updateState` (`src/dashboard/state.ts`), never React state. Views reach tmux only
 through `ViewHost`, so tests pass a fake one (`test/dashboard-view.tsx`). Anything that
 takes over the terminal goes through `host.handoff`; periodic work that must run once
-belongs in `duties.ts`, not in a view.
+belongs in `src/duties/index.ts`, not in a view.
 
 ## Testing & gotchas
 
@@ -211,6 +213,14 @@ Creates use durable client request IDs. Mirrors live in `mirror_*` tables keyed 
 `(origin_host, id)`, never in the local session tables. Read tools use the
 `REMOTE_TOOLS` allowlist; bump `REMOTE_PROTOCOL_VERSION` when a response shape changes
 incompatibly. Interactive attach runs the remote Tack’s `session resume` over `ssh -t`, independent of remote writes; a marker adjusts only the nested tmux status hint. Tests inject the transport and ssh runner; never run real ssh.
+
+`tack serve` (`src/serve/`) is how a headless box runs its background duties: it prints
+a readiness report (same rule as preflight, via `preflightOk`) and runs duties in the
+foreground until SIGINT/SIGTERM; SIGHUP reloads config. It opens no port and leaves the
+protocol alone. Periodic work stays in the shared starter (`src/duties/index.ts`) and
+runs only in the holder of `TACK_HOME/duties.lock` (`startExclusiveDuties`): a second
+serve refuses, serve waits out a dashboard holder, a dashboard skips duties while serve
+holds the lock. Tests inject the lock path, pid liveness, duties starter and signals.
 
 ## Boot worktree selection
 

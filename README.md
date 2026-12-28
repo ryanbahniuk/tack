@@ -12,9 +12,13 @@ Tack is built on top of tmux and vim to give a terminal native environment.
 
 ### 1. Prerequisites
 
+On macOS:
+
 ```bash
 brew install oven-sh/bun/bun gh tmux
 ```
+
+On Linux (Ubuntu/Debian), see [Linux setup](#linux-setup-ubuntudebian) below for steps 1 and 2, then continue at step 3.
 
 | Tool | Required? | What it enables |
 | --- | --- | --- |
@@ -38,6 +42,57 @@ bun install
 bun link        # links `tack` into bun's global bin
 which tack
 ```
+
+#### Linux setup (Ubuntu/Debian)
+
+Install the system packages. tmux must be 3.0 or newer (`tmux -V`). `bubblewrap` and
+`socat` are what Claude Code's sandbox needs on Linux. If your release's apt has no `gh`,
+add GitHub's apt repository first ([cli.github.com](https://cli.github.com)).
+
+```bash
+sudo apt update
+sudo apt install -y git tmux unzip gh bubblewrap socat
+tmux -V
+```
+
+Install Bun from its GitHub release zip into `~/.bun/bin` (use `bun-linux-aarch64.zip`
+on ARM):
+
+```bash
+cd "$(mktemp -d)"
+curl -fLO https://github.com/oven-sh/bun/releases/latest/download/bun-linux-x64.zip
+unzip bun-linux-x64.zip
+mkdir -p ~/.bun/bin && mv bun-linux-x64/bun ~/.bun/bin/
+cd ~
+```
+
+Put Bun on PATH at the **top** of `~/.bashrc`, not the end. Ubuntu's `~/.bashrc` returns
+early for non-interactive shells, and `tack` is a `#!/usr/bin/env bun` script, so bun has
+to be on the PATH that `ssh <box> tack …` sees. `~/.bun/bin` is also bun's global bin,
+where `bun link` puts `tack` and `tack runtimes install` puts claude and codex.
+
+```bash
+sed -i '1i export PATH="$HOME/.bun/bin:$PATH"' ~/.bashrc
+source ~/.bashrc
+bun --version
+```
+
+Log in to GitHub, let git push over HTTPS with that login (no SSH agent needed), then
+install Tack:
+
+```bash
+gh auth login
+gh auth setup-git
+gh repo clone ryanbahniuk/tack ~/tack
+cd ~/tack
+bun install
+bun link
+which tack      # ~/.bun/bin/tack
+```
+
+Desktop tools are optional and only matter on a machine with a display: `wl-copy`
+(`wl-clipboard`), `xclip` or `xsel` for copying links, and `xdg-open` (`xdg-utils`) for
+opening URLs. [`agentSandbox.allowLocalBinding`](#agent-sandbox) has no effect on Linux.
 
 ### 3. Create the config
 
@@ -176,7 +231,7 @@ The dashboard is a tmux session (tmux 3.0 or newer is required) on Tack's privat
 - `tab` / `shift-tab`, or your tmux prefix with an arrow key, move between panes. Resize panes with tmux as usual. If you launched the dashboard from inside your own tmux, press the prefix twice.
 - `prefix d` detaches and leaves everything running for the next `tack dashboard`. `q` closes the dashboard and all view sessions; in a view attached on its own it closes only that view, or just detaches you if the dashboard is also showing it.
 - Opening a session, editor, shell or pager takes over the whole terminal and returns to the dashboard afterwards.
-- PR and Jira polling, watcher restarts and the base cache run in the `tack dashboard` process, so they pause while it is detached.
+- PR and Jira polling, watcher restarts and the base cache run in the `tack dashboard` process, so they pause while it is detached. On a box running [`tack serve`](#remote-hosts), serve runs them instead and the dashboard leaves them alone.
 - Sessions are recreated after you update Tack or change the config.
 
 Ops source tools list, search and read the running Tack build; compiled builds embed the source. Run `bun run compile` to build a standalone binary.
@@ -456,6 +511,156 @@ branch and rewrites only the marked PR description block, never the PR branch. W
 If you exit before finishing, nothing is published and the run shows `not published`.
 Running it again for the same PR carries checks and attachments over. If the Claude in Chrome
 tools are missing, run `/chrome` in the session to connect the extension.
+
+## Remote hosts
+
+Tack can run on another machine, typically a headless Linux box, and show its sessions on
+your laptop. Each box owns its sessions, worktrees, credentials and processes. The laptop
+mirrors them over MCP on SSH stdio (`ssh <alias> tack __remote-mcp`), started on demand.
+Nothing listens on a port.
+
+| Command | Where | What it does |
+| --- | --- | --- |
+| `tack serve` | Box | Print a readiness report, then run the box's background duties in the foreground until stopped. |
+| `tack serve --check` | Box | Print the readiness report and exit (status 1 when not ready). |
+| `tack host add <name> [--ssh <alias>] [--remote-tack-bin <path>] [--remote-tack-home <path>]` | Laptop | Add the box to your config and check it over SSH. |
+| `tack host check <name>` | Laptop | Check the box over SSH: tack, claude/codex, git, gh auth, `TACK_HOME`, remote MCP, projects and writes. Installs nothing. |
+| `tack session create --host <name> "<problem>"` | Laptop | Create a session on the box (needs `remoteWrites`). |
+| `tack session resume <id> --host <name>` | Laptop | Attach to a box's session over `ssh -t`. |
+
+### Set up the box
+
+1. Follow [Linux setup](#linux-setup-ubuntudebian), then Quickstart steps 3 to 6 on the box:
+
+   ```bash
+   tack init
+   tack runtimes install
+   claude              # type /login; open the printed URL in your laptop's browser and paste the code back
+   codex login         # see below if the browser callback can't reach the box
+   gh auth login       # pick the device-code flow
+   tack models sync
+   tack projects add https://github.com/owner/repo
+   ```
+
+   `codex login` waits for a browser callback on the box's `localhost:1455`. On a
+   headless box, either forward it (`ssh -L 1455:localhost:1455 <alias>`, then run
+   `codex login` in that SSH session) or log in with an API key
+   (`codex login --with-api-key`, which reads the key on stdin).
+
+2. Optionally allow writes from your laptop. Set `remoteWrites: true` in the box's config
+   (`tack config edit` on the box). This lets the laptop create sessions and continue or
+   stop agents on the box, which starts paid runs and executes code there. It is off by
+   default and only the box owner can turn it on. Reading and `tack session resume --host`
+   work without it.
+
+3. Check the box, then run `tack serve`:
+
+   ```bash
+   tack serve --check
+   ```
+
+   It prints the Tack version, hostname, `TACK_HOME`, configured projects, claude and codex,
+   git, `gh auth status` and whether writes are enabled. Ready means git, gh logged in, a
+   writable `TACK_HOME` and at least one of claude or codex, the same rule `tack host check`
+   applies from the laptop.
+
+`tack serve` runs the background work a laptop's `tack dashboard` normally runs: PR watch
+(polling PRs and restarting PR watchers), Jira watch, session monitors and the base cache.
+Without it, nothing on a headless box restarts those. It opens no port and writes only short
+timestamped lifecycle lines. `SIGINT` or `SIGTERM` stops it; `SIGHUP` reloads the config.
+
+Only one process per `TACK_HOME` runs these duties, tracked by `TACK_HOME/duties.lock`. If
+you also open `tack dashboard` on the box, it leaves the duties to serve and takes them
+over if serve stops. `tack serve` started while a dashboard holds them waits and takes
+over when the dashboard exits. A second `tack serve` refuses to start.
+
+Run it in tmux:
+
+```bash
+tmux new -d -s tack-serve 'tack serve'
+tmux attach -t tack-serve      # see its log; prefix d to detach
+```
+
+Or as a systemd user service that starts at boot. Create
+`~/.config/systemd/user/tack.service`:
+
+```ini
+[Unit]
+Description=Tack background duties (tack serve)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.bun/bin/tack serve
+ExecReload=/bin/kill -HUP $MAINPID
+Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+# Environment=TACK_HOME=%h/.tack
+Restart=on-failure
+RestartSec=10
+# Watchers and agents that serve starts are detached; stopping serve must not kill them.
+KillMode=process
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now tack
+loginctl enable-linger $USER         # keep user services running while you're logged out
+systemctl --user reload tack         # reload the config (sends SIGHUP to serve only)
+journalctl --user -u tack -f         # follow the log
+```
+
+Use `reload` rather than `systemctl --user kill -s HUP tack`: `kill` signals every process
+in the service, including the watchers serve started, unless you add `--kill-whom=main`.
+
+### Set up the laptop
+
+Tack runs ssh with `BatchMode=yes`, so password and host-key prompts fail instead of
+asking. Give the box an alias with key authentication in `~/.ssh/config`:
+
+```
+Host devbox
+  HostName devbox.example.com
+  User me
+  IdentityFile ~/.ssh/id_ed25519
+```
+
+SSH in once by hand to accept the host key, and confirm `tack` is on the non-interactive
+PATH:
+
+```bash
+ssh devbox 'command -v tack'
+```
+
+Then add and check the host:
+
+```bash
+tack host add devbox --ssh devbox
+tack host check devbox
+```
+
+Pass `--remote-tack-bin <path>` if `tack` isn't on the box's non-interactive PATH, and
+`--remote-tack-home <path>` if the box uses a non-default `TACK_HOME`.
+
+### Daily use
+
+- Press `H` in `tack dashboard` for the remote sessions view. Remote stop and continue
+  actions ask first.
+- `tack session create --host devbox "Fix the flaky login test"` creates a session on the
+  box (requires `remoteWrites: true` there).
+- `tack session resume <id> --host devbox` attaches to a box's session over SSH, with or
+  without `remoteWrites`. Detaching returns you to the laptop.
+
+### Remote troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `tack host check` says tack is not found on the non-interactive PATH | Put the PATH export at the **top** of the box's `~/.bashrc` (see [Linux setup](#linux-setup-ubuntudebian)), or `tack host add … --remote-tack-bin /home/me/.bun/bin/tack`. |
+| `version-mismatch` | Update Tack on both machines (`git pull && bun install` in each checkout). |
+| Remote create, continue or stop says writes are disabled | Set `remoteWrites: true` in the box's config with `tack config edit` on the box. |
+| `tack serve` says another tack serve already runs duties | One is already running (tmux or systemd). Stop it, or leave it running; only one is needed. |
+| `Permission denied (publickey)` or `Host key verification failed` | Set up key auth in `~/.ssh/config` and SSH in by hand once to accept the host key. |
 
 ---
 
@@ -970,6 +1175,10 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | `Config has errors` | `tack config edit`; the message names the failing key. |
 | Detached and lost the supervisor | `tack session list`, then `tack session resume <session>`. |
 | Editor won't open | Set `$VISUAL` or `$EDITOR`. |
+| `tack host check` says tack is not found on the non-interactive PATH | PATH export at the top of the box's `~/.bashrc`, or `--remote-tack-bin` (see [Remote hosts](#remote-hosts)). |
+| Remote host reports `version-mismatch` | Update Tack on both machines. |
+| Remote writes are disabled | `remoteWrites: true` in the box's config (`tack config edit` on the box). |
+| `tack serve` refuses: another serve holds the duties lock | One is already running for that `TACK_HOME`; stop it or keep it. |
 
 ---
 
