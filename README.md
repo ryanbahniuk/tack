@@ -529,8 +529,8 @@ Nothing listens on a port.
 | `tack host serve reload` | Box | Reload the config (SIGHUP). |
 | `tack host serve logs [-n N] [-f]` | Box | Tail `TACK_HOME/logs/serve.log`. |
 | `tack host add <name> [--ssh <alias>] [--remote-tack-bin <path>] [--remote-tack-home <path>]` | Laptop | Add the box to your config and check it over SSH. |
-| `tack host check <name>` | Laptop | Check the box over SSH: tack, claude/codex, git, gh auth, `TACK_HOME`, remote MCP, projects and writes. Installs nothing. |
-| `tack session create --host <name> "<problem>"` | Laptop | Create a session on the box (needs `remoteWrites`). |
+| `tack host check <name>` | Laptop | Check the box over SSH: tack, claude/codex, git, gh auth, `TACK_HOME`, remote MCP, and projects. Installs nothing. |
+| `tack session create --host <name> "<problem>"` | Laptop | Create a session on the box. |
 | `tack session resume <id> --host <name>` | Laptop | Attach to a box's session over `ssh -t`. |
 
 ### Set up the box
@@ -552,11 +552,9 @@ Nothing listens on a port.
    `codex login` in that SSH session) or log in with an API key
    (`codex login --with-api-key`, which reads the key on stdin).
 
-2. Optionally allow writes from your laptop. Set `remoteWrites: true` in the box's config
-   (`tack config edit` on the box). This lets the laptop create sessions and continue or
-   stop agents on the box, which starts paid runs and executes code there. It is off by
-   default and only the box owner can turn it on. Reading and `tack session resume --host`
-   work without it.
+2. Know what the laptop can do: a laptop with `hosts` configured can create sessions and
+   continue or stop agents on the box. These actions start paid runs and execute code there,
+   so give SSH access only to people you trust with that access.
 
 3. Check the box, then run `tack host serve`:
 
@@ -565,7 +563,7 @@ Nothing listens on a port.
    ```
 
    It prints the Tack version, hostname, `TACK_HOME`, configured projects, claude and codex,
-   git, `gh auth status` and whether writes are enabled. Ready means git, gh logged in, a
+   git and `gh auth status`. Ready means git, gh logged in, a
    writable `TACK_HOME` and at least one of claude or codex, the same rule `tack host check`
    applies from the laptop.
 
@@ -666,9 +664,9 @@ Pass `--remote-tack-bin <path>` if `tack` isn't on the box's non-interactive PAT
 - Press `H` in `tack dashboard` for the remote sessions view. Remote stop and continue
   actions ask first.
 - `tack session create --host devbox "Fix the flaky login test"` creates a session on the
-  box (requires `remoteWrites: true` there).
-- `tack session resume <id> --host devbox` attaches to a box's session over SSH, with or
-  without `remoteWrites`. Detaching returns you to the laptop.
+  box.
+- `tack session resume <id> --host devbox` attaches to a box's session over SSH.
+  Detaching returns you to the laptop.
 
 ### Remote troubleshooting
 
@@ -676,7 +674,6 @@ Pass `--remote-tack-bin <path>` if `tack` isn't on the box's non-interactive PAT
 | --- | --- |
 | `tack host check` says tack is not found on the non-interactive PATH | Put the PATH export at the **top** of the box's `~/.bashrc` (see [Linux setup](#linux-setup-ubuntudebian)), or `tack host add … --remote-tack-bin /home/me/.bun/bin/tack`. |
 | `version-mismatch` | Update Tack on both machines (`git pull && bun install` in each checkout). |
-| Remote create, continue or stop says writes are disabled | Set `remoteWrites: true` in the box's config with `tack config edit` on the box. |
 | `tack host serve` says it is already running, or another tack host serve is running | Run `tack host serve status` to see it, and `tack host serve stop` to stop it; only one is needed. |
 | `Permission denied (publickey)` or `Host key verification failed` | Set up key auth in `~/.ssh/config` and SSH in by hand once to accept the host key. |
 
@@ -1196,7 +1193,6 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | Editor won't open | Set `$VISUAL` or `$EDITOR`. |
 | `tack host check` says tack is not found on the non-interactive PATH | PATH export at the top of the box's `~/.bashrc`, or `--remote-tack-bin` (see [Remote hosts](#remote-hosts)). |
 | Remote host reports `version-mismatch` | Update Tack on both machines. |
-| Remote writes are disabled | `remoteWrites: true` in the box's config (`tack config edit` on the box). |
 | `tack host serve` refuses: another serve is running | One is already running for that `TACK_HOME`; see it with `tack host serve status`, stop it with `tack host serve stop`, or keep it. |
 
 ---

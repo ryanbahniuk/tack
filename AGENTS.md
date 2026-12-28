@@ -204,10 +204,8 @@ Session projections (`src/projection/`, SPEC "Projections") publish a session's 
 ## Remote hosts
 
 `hosts` entries are other machines running their own Tack, mirrored read-only over
-`ssh <alias> tack __remote-mcp` (SPEC "Remote hosts"). Protocol v2 requires box-owner
-opt-in (`remoteWrites: true`) for remote writes. The exact write allowlist is
-`create_session`, `continue_agent`, `stop_agent`, and `stop_session`. Writes default
-off, are never enabled by the client, and stops preserve history and worktrees.
+`ssh <alias> tack __remote-mcp` (SPEC "Remote hosts"). Protocol v2 supports remote writes. The exact write allowlist is `create_session`,
+`continue_agent`, `stop_agent`, and `stop_session`. Stops preserve history and worktrees.
 Creates use durable client request IDs. Mirrors live in `mirror_*` tables keyed by
 `(origin_host, id)`, never in the local session tables. Read tools use the
 `REMOTE_TOOLS` allowlist; bump `REMOTE_PROTOCOL_VERSION` when a response shape changes

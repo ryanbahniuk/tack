@@ -173,7 +173,6 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
 
   return {
     bootRecipes: parsed.bootRecipes,
-    remoteWrites: parsed.remoteWrites,
     hosts: parsed.hosts,
     projects: parsed.projects.map((p) => ({
       ...p,

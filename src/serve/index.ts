@@ -29,7 +29,6 @@ export interface ReadinessReport {
   hostname: string;
   checks: PreflightCheck[];
   projects: string[];
-  writes: boolean;
 }
 
 export function homeState(path: string): HomeState {
@@ -102,7 +101,6 @@ export function serveReadiness(config: TackConfig, probes: ReadinessProbes = def
     hostname: probes.hostname(),
     checks,
     projects: config.projects.map((p) => p.name),
-    writes: config.remoteWrites === true,
   };
 }
 
@@ -111,7 +109,6 @@ export function formatReadiness(report: ReadinessReport): string[] {
     pc.bold(`tack host serve on ${report.hostname}`),
     ...report.checks.map((c) => `  ${c.ok ? pc.green("✔") : pc.red("✘")} ${c.label.padEnd(10)} ${c.detail}`),
     `    ${"projects".padEnd(10)} ${report.projects.join(", ") || "none configured (tack projects add …)"}`,
-    `    ${"writes".padEnd(10)} ${report.writes ? "enabled (remoteWrites: true)" : "disabled (set remoteWrites: true with tack config edit to allow them)"}`,
     "",
     report.ok
       ? pc.green("Ready to host.")

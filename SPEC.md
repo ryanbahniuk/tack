@@ -1741,19 +1741,17 @@ Protocol version 2 retains the read allowlist: `get_server_info`, `list_sessions
 other hosts continue to reconcile independently. Artifact resources expose agent diff, output,
 prompt and shared-context versions through path-free `tack://` URIs, capped at 1 MiB.
 
-Remote writes start paid runs and execute code on the host. They are disabled by default and
-must be enabled by the box owner with `remoteWrites: true` in that box's config. The client
-cannot enable them. When enabled the exact write allowlist is `create_session`,
-`continue_agent`, `stop_agent`, and `stop_session`; when disabled those tools are absent from
-listing and calls are refused. Stops preserve worktrees and history. Creates carry a unique
-client request ID so a timeout retry returns the same session. Agent and session actions are
-scoped to the owning host. `tack session create --host <name> "<problem>"` creates remotely;
-the dashboard offers host selection and confirms remote stop and continue actions. Preflight
-reports configured projects and whether writes are enabled. The mirror reconciles immediately
-after a write, retains last-known rows for unreachable hosts, and never deletes orphaned rows.
+Remote writes start paid runs and execute code on the host. An SSH-authenticated laptop
+can use the exact write allowlist: `create_session`, `continue_agent`, `stop_agent`, and
+`stop_session`. Stops preserve worktrees and history. Creates carry a unique client request
+ID so a timeout retry returns the same session. Agent and session actions are scoped to the
+owning host. `tack session create --host <name> "<problem>"` creates remotely; the dashboard
+offers host selection and confirms remote stop and continue actions. Preflight reports
+configured projects. The mirror reconciles immediately after a write, retains last-known rows
+for unreachable hosts, and never deletes orphaned rows.
 
 Interactive attach uses the user's SSH login and `tack session resume <id> --host <name>`.
-It runs the remote Tack's own `session resume` with a terminal, independent of `remoteWrites`;
+It runs the remote Tack's own `session resume` with a terminal;
 SSH authentication prompts remain available. The dashboard opens selected remote sessions the
 same way, and interactive remote creation attaches after the session is created. When the local
 terminal is inside tmux, an environment marker makes the remote status hint show the doubled
@@ -1762,7 +1760,7 @@ prefix. Detaching returns to the local terminal or dashboard.
 `tack host serve` is the entry point for hosting on a box, typically headless Linux. It requires a
 config and prints a readiness report: Tack version, hostname, `TACK_HOME`, configured
 projects, claude and codex (resolved the way runs resolve them, or any managed install),
-git, `gh auth status` and whether `remoteWrites` is on, then the laptop-side
+git and `gh auth status`, then the laptop-side
 `tack host add` / `tack host check` hint. Ready means the preflight rule: git, gh logged
 in, a writable or creatable `TACK_HOME`, and at least one of claude or codex.
 `tack host serve --check` prints the report and exits 1 when not ready; it takes no lock and

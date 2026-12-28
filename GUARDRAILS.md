@@ -403,9 +403,9 @@ Sources: `src/remote/protocol.ts`, `src/remote/mcp-server.ts`.
 | Path | Guardrail |
 | --- | --- |
 | Mirror | Read tools only (`REMOTE_TOOLS`). Views omit pids, worktree paths and resume handles. Artifact resources also expose agent diffs, output, prompts and shared contracts, capped at 1 MiB. |
-| Writes | Off unless the box owner sets `remoteWrites: true` in that box's config. Otherwise the tools are disabled. |
+| Writes | Always available to an SSH-authenticated laptop. |
 | Write allowlist | `create_session`, `continue_agent`, `stop_agent`, `stop_session` (`REMOTE_WRITE_TOOLS`). |
-| Interactive attach | `ssh -t … tack session resume`. It uses your SSH login and **does not depend on `remoteWrites`** (`src/remote/attach.ts:attachRemote`). |
+| Interactive attach | `ssh -t … tack session resume`. It uses your SSH login (`src/remote/attach.ts:attachRemote`). |
 
 Runs on a remote host follow that host's config and the rules above. A remote
 `create_session` with a claude supervisor waits for plan approval. With a codex supervisor
@@ -478,5 +478,4 @@ An agent asked to edit `CLAUDE.md` or `AGENTS.md` as its task can do so.
 | Commands that run outside the sandbox | `agentSandbox.unsandboxedCommands` |
 | PR automation | `autoOpenPrs`, `draftPrs`, `prWatch.*` |
 | Connector writes | `connections[].tools` |
-| Remote control of a box | `remoteWrites` on that box |
 | Any of the above | Ask `tack ops` (it shows the diff to Accept or Decline), or `tack config edit` |
