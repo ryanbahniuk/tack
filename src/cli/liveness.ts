@@ -2,7 +2,7 @@ import { readArtifact } from "../artifacts/store";
 import { readScreenshotPublish } from "../screenshot/attach";
 import { isAlive } from "../process/self";
 import { tmuxHasSession, tmuxSessionName } from "../session/tmux";
-import type { AgentRow, SessionRow } from "../db";
+import { isMonitorAgent, type AgentRow, type SessionRow } from "../db/repositories";
 
 /** A session is live while its supervisor runs: the launching pid, or the tmux session
  * that keeps the TUI alive after that client detaches or the session is parked. Callers
@@ -29,12 +29,12 @@ export function agentLive(a: AgentRow): boolean {
 }
 
 export function workingAgentCount(agents: AgentRow[]): number {
-  return agents.filter((a) => a.kind !== "manual" && a.kind !== "screenshot" && agentLive(a)).length;
+  return agents.filter((a) => a.kind !== "manual" && a.kind !== "screenshot" && !isMonitorAgent(a) && agentLive(a)).length;
 }
 
 /** A session has running agents when a non-manual agent is live. */
 export function sessionAgentsRunning(agents: AgentRow[]): boolean {
-  return agents.some((a) => a.kind !== "manual" && agentLive(a));
+  return agents.some((a) => a.kind !== "manual" && !isMonitorAgent(a) && agentLive(a));
 }
 
 /** A session is active while its supervisor or any agent is live. */
@@ -47,7 +47,8 @@ export function sessionNeedsInput(s: SessionRow): boolean {
 }
 
 /** Finished work is unread until the session is viewed, provided no agent is pending or live. */
-export function sessionUnread(s: SessionRow, agents: AgentRow[]): boolean {
+export function sessionUnread(s: SessionRow, allAgents: AgentRow[]): boolean {
+  const agents = allAgents.filter((a) => !isMonitorAgent(a));
   if (agents.some((a) => a.status === "pending" || agentLive(a))) return false;
   return agents.some(
     (a) =>

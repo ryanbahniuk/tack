@@ -26,6 +26,15 @@ import { costReport } from '../ops/cost';
 import { queryTackDb, tackDbSchema } from '../ops/sql';
 import { promoteTodo, reconcileTodos, resolveTodoRef } from '../todo/todos';
 import { todoSessionStatus } from '../todo/status';
+import { recordSessionEvent, recordToolCalls } from '../session/events';
+
+const OPS_SESSION_WRITES = new Set(['create_session', 'hold_session', 'unhold_session', 'unarchive_session', 'start_review', 'set_pr_fix', 'poll_prs', 'archive_session', 'stop_session', 'restart_session', 'delete_session']);
+
+function opsTargetSession(tool: string, args: unknown, result: unknown): string | null {
+  if (typeof (args as { sessionId?: unknown } | null)?.sessionId === 'string') return (args as { sessionId: string }).sessionId;
+  if (tool !== 'create_session') return null;
+  try { return JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text).id ?? null; } catch { return null; }
+}
 
 export const OPS_MCP_NAME = 'tack-ops';
 export const OPS_APPROVAL_TOOLS = ['archive_session', 'stop_session', 'restart_session', 'delete_session', 'complete_todo', 'promote_todo'].map(name => `mcp__${OPS_MCP_NAME}__${name}`);
@@ -63,6 +72,11 @@ async function cliHelp(cli: CommandDef | undefined, path: string[]): Promise<str
 }
 export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<void> {
   const server = new McpServer({ name: OPS_MCP_NAME, version: '1.0.0' });
+  recordToolCalls(server, ({ tool, args, ok, summary, result }) => {
+    if (!OPS_SESSION_WRITES.has(tool)) return;
+    const sessionId = opsTargetSession(tool, args, result);
+    if (sessionId) recordSessionEvent({ sessionId, source: 'ops', type: 'tool_call', summary: `ops ${tool}${ok ? '' : ' failed'}${summary ? `: ${summary}` : ''}`, body: { tool, args: args ?? null, ok, result: summary } });
+  });
   server.registerTool('tack_docs_index', { description: 'List built-in Tack documentation sections.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => result(docsIndex()));
   server.registerTool('read_tack_docs', { description: 'Read a built-in Tack documentation section.', inputSchema: { doc: z.enum(['readme', 'spec', 'guardrails']), section: sid, tailChars: tail }, annotations: { readOnlyHint: true } }, async ({ doc, section, tailChars }) => result(reportExcerpt(findSection(doc, section).text, tailChars ?? 50000, tailChars !== undefined)));
   server.registerTool('search_tack_docs', { description: 'Search built-in Tack documentation.', inputSchema: { query: sid, limit: z.number().int().min(1).max(25).optional() }, annotations: { readOnlyHint: true } }, async ({ query, limit }) => result(searchDocs(query, limit ?? 8)));
@@ -104,7 +118,7 @@ export async function runOpsServer(opts: { cli?: CommandDef } = {}): Promise<voi
   server.registerTool('create_session', { description: 'Create and park a session for human plan approval.', inputSchema: { problem: sid } }, async ({ problem }) => { const config = await loadConfig(); const model = modelForRole(config, 'supervisor'); if (model.runtime !== 'claude') throw new Error('Session creation requires a supervisor runtime that supports human plan approval.'); const session = createSupervisorSession(problem, config, model); writeSupervisorPrompt(session.id, problem); spawnSessionTitler(session.id); const r = await superviseInteractive({ session, prompt: problem, resume: false, config, park: true }); return result({ id: session.id, parked: r.detached }); });
   server.registerTool('hold_session', { description: 'Hold a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { holdSession(sessionId); return result('ok'); });
   server.registerTool('unhold_session', { description: 'Unhold a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => { await unholdSession(sessionId, await loadConfig()); return result('ok'); });
-  server.registerTool('unarchive_session', { description: 'Unarchive a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => result(unarchiveSession(sessionId)));
+  server.registerTool('unarchive_session', { description: 'Unarchive a session.', inputSchema: { sessionId: sid } }, async ({ sessionId }) => result(unarchiveSession(sessionId, await loadConfig().catch(() => null))));
   server.registerTool('start_review', { description: 'Start a requested review.', inputSchema: { sessionId: sid, persona: sid, prompt: z.string().optional(), prId: z.string().optional() } }, async ({ sessionId, persona, prompt, prId }) => result(startRemoteReview(await loadConfig(), sessionId, { persona, prompt, prId })));
   server.registerTool('set_pr_fix', { description: 'Set automatic PR fixes.', inputSchema: { sessionId: sid, enabled: z.boolean(), prId: z.string().optional() } }, async ({ sessionId, enabled, prId }) => { await setPrFix(sessionId, enabled, await loadConfig(), { prId }); return result('ok'); });
   server.registerTool('poll_prs', { description: 'Poll PRs.', inputSchema: { sessionId: sid, prId: z.string().optional() } }, async ({ sessionId, prId }) => result(await triggerPrWatch(sessionId, await loadConfig(), undefined, { prId })));

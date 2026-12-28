@@ -1,6 +1,7 @@
 import { runConnector } from "../connectors/run";
 import type { PublishRunner } from "../publish/connector";
-import { failInterruptedConnectorRuns, setSessionPlanRef } from "../db";
+import { failInterruptedConnectorRuns, isMonitorAgent, setSessionPlanRef } from "../db";
+import { recordSessionEvent, recordToolCalls } from "../session/events";
 import { writeSessionPlan } from "../artifacts/store";
 import { triggerJiraWatch } from "../jirawatch/watch";
 import { jiraTicketChecks } from "../jirawatch/completion";
@@ -304,6 +305,11 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
   failInterruptedConnectorRuns(sessionId);
   const reloader = createConfigReloader(configPath, config);
   const server = new McpServer({ name: "tack-supervisor", version: "1.0.0" });
+  recordToolCalls(server, ({ tool, args, ok, summary }) => recordSessionEvent({
+    sessionId, source: "supervisor", type: "tool_call",
+    summary: `${tool}${ok ? "" : " failed"}: ${summary || JSON.stringify(args ?? {})}`,
+    body: { tool, args: args ?? null, ok, result: summary },
+  }));
 
   const requireSession = () => {
     const s = getSession(sessionId);
@@ -360,6 +366,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     const config = await reloader.get();
     const session = requireSession();
     if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before review_agent.");
+    const target = getAgent(agentId);
+    if (target && isMonitorAgent(target)) throw new Error("The session monitor cannot be reviewed.");
     return text(startPersonaReview(config, sessionId, { agentId, persona: name, prompt, model }));
   });
 
@@ -528,6 +536,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const version = ((latestVersion(sessionId) ?? 0) + 1);
       const ref = writeSharedContext(sessionId, version, body);
       addSharedContext({ sessionId, bodyRef: ref, authoredBy: "supervisor" });
+      recordSessionEvent({ sessionId, source: "shared_context", type: "message", summary: `shared contract v${version} set: ${body}`, body });
       // The first contract is the best summary of what the session is about — title
       // (or retitle, after the seed or first human prompt) from it. Detached and silent,
       // so it neither blocks this tool call nor touches the MCP stdout.
@@ -623,7 +632,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const targetPr = sessionPrId || (reviews && !reviewedAgent) ? getSessionPr(sessionPrId ?? reviews!) : null;
       if (reviews && !reviewedAgent && !targetPr) throw new Error(`Unknown review target "${reviews}".`);
       if (reviewedAgent && (reviewedAgent.session_id !== session.id || reviewedAgent.project_name !== project)) throw new Error("Reviewed agent must belong to this session and project.");
-      if (reviewedAgent && (reviewedAgent.workspace_type || isReviewAgent(reviewedAgent) || isPrFixAgent(reviewedAgent) || reviewedAgent.status !== "done" || !reviewedAgent.branch || !reviewedAgent.diff_base || !readArtifact(reviewedAgent.diff_ref).trim())) throw new Error("Reviewed agent must be a finished worker with a branch, baseline, and diff.");
+      if (reviewedAgent && (reviewedAgent.workspace_type || isMonitorAgent(reviewedAgent) || isReviewAgent(reviewedAgent) || isPrFixAgent(reviewedAgent) || reviewedAgent.status !== "done" || !reviewedAgent.branch || !reviewedAgent.diff_base || !readArtifact(reviewedAgent.diff_ref).trim())) throw new Error("Reviewed agent must be a finished worker with a branch, baseline, and diff.");
       if ((sessionPrId || (reviews && !reviewedAgent)) && (!targetPr || targetPr.session_id !== session.id || targetPr.project_name !== project)) throw new Error("Target PR must belong to this session and project.");
       if (targetPr && (!targetPr.head_branch || targetPr.merged_at || ["merged", "closed"].includes(targetPr.state?.toLowerCase() ?? ""))) throw new Error("Target PR must be open and have a head branch.");
       const author = reviewedAgent ?? (targetPr?.agent_id ? getAgent(targetPr.agent_id) : null);
@@ -639,7 +648,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const preflight = computePreflight(config, m);
       const siblings = listAgents(session.id);
       // Validate declared dependencies point at real agents in this session.
-      const unknownDeps = (dependsOn ?? []).filter((id) => !siblings.some((s) => s.id === id));
+      const unknownDeps = (dependsOn ?? []).filter((id) => !siblings.some((s) => s.id === id && !isMonitorAgent(s)));
       if (unknownDeps.length > 0)
         throw new Error(`Unknown dependsOn agent id(s): ${unknownDeps.join(", ")}`);
 
@@ -662,7 +671,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         ? overlapWithSiblings(
             touches,
             siblings
-              .filter((s) => !isReviewAgent(s) && s.project_name === project && !TERMINAL.includes(s.status))
+              .filter((s) => !isReviewAgent(s) && !isMonitorAgent(s) && s.project_name === project && !TERMINAL.includes(s.status))
               .map((s) => ({ id: s.id, touches: agentTouches(s) })),
           )
         : [];
@@ -709,6 +718,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     },
     async ({ agentId, prompt, model }) => {
       const config = await reloader.get();
+      const target = getAgent(agentId);
+      if (target && isMonitorAgent(target)) throw new Error("The session monitor is managed by Tack and cannot be continued.");
       const agent = prepareContinuation(sessionId, agentId, prompt, config, model);
       let preflight;
       try { preflight = computePreflight(config, resolveModel(config, agent.model!)); } catch { /* runner reports the failure */ }
@@ -753,6 +764,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       let a = getAgent(agentId);
       if (!a) throw new Error(`Unknown agent ${agentId}`);
       if (a.session_id !== sessionId) throw new Error(`Agent ${agentId} isn't part of this session`);
+      if (isMonitorAgent(a)) throw new Error(`Persona "${a.persona}" does not have permission to open a PR.`);
       if (a.kind === "review") throw new Error("Review agents report findings and cannot open PRs.");
       if (a.persona && a.persona !== "builder" && !a.workspace_type) {
         const permissions = resolvePersona(config, a.persona).permissions;
@@ -1581,7 +1593,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
               "(revise the shared context if you accept), then call wait_for_agents again to keep waiting.",
           });
         }
-        const agents = listAgents(sessionId).filter((a) => !agentIds || agentIds.includes(a.id));
+        const agents = listAgents(sessionId).filter((a) => agentIds ? agentIds.includes(a.id) : !isMonitorAgent(a));
         const config = await reloader.get();
         if (agents.length > 0 && agents.every((a) => agentWaitTerminal(a, config.prWatch.enabled))) {
           return text({ done: true, agents: agents.map(agentSummary) });
@@ -1651,7 +1663,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     },
     async () => {
       const config = await reloader.get();
-      const collisions = sessionFileCollisions(listAgents(sessionId), config);
+      const collisions = sessionFileCollisions(listAgents(sessionId).filter((a) => !isMonitorAgent(a)), config);
       return text({
         clean: collisions.length === 0,
         collisions,
@@ -1710,6 +1722,12 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         addSharedContext({ sessionId, bodyRef: writeSharedContext(sessionId, next, newContext), authoredBy: "supervisor" });
         return { next, proposedBy: amendment.proposed_by };
       }).immediate();
+      recordSessionEvent({
+        sessionId, source: "amendment", type: "message",
+        summary: `amendment ${id} ${decision === "accept" ? "accepted" : "rejected"}${version ? ` (contract v${version.next})` : ""}${note ? `: ${note}` : ""}`,
+        body: { id, decision, note: note ?? null, newContext: version ? newContext : null },
+      });
+      if (version && newContext) recordSessionEvent({ sessionId, source: "shared_context", type: "message", summary: `shared contract v${version.next} set: ${newContext}`, body: newContext });
       if (!version) return text({ ok: true, decision });
       const staleAgents = listAgents(sessionId)
         .filter((a) => a.status === "running" && a.id !== version.proposedBy && a.kind !== "screenshot")

@@ -1,6 +1,7 @@
 import { waitUntilGone } from "../process/wait";
 export { waitUntilGone } from "../process/wait";
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
+import { ensureSessionMonitorQuietly } from "../monitor/runner";
 import { isSessionOpen } from "../db";
 import { hasUnresolvedDependencies } from "../db";
 import type { TackConfig } from "../config/schema";
@@ -109,6 +110,7 @@ export async function refreshSession(id: string, config: TackConfig, opts: { for
     if (!await waitUntilGone(() => isAlive(session.jira_watch_pid))) throw new Error(`Jira watcher ${id} did not exit`);
     if (!jiraWatchFinished(id, config)) spawnJiraWatcher(id, config);
   }
+  ensureSessionMonitorQuietly(id, config);
   return { ...stale, refreshed: true, blocked: null };
 }
 

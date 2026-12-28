@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { TackConfig } from "../config/schema";
 import { resolveModel } from "../config/load";
-import { getAgent, isPrFixAgent, getDb, getSession, listSessionPrs } from "../db";
+import { getAgent, isMonitorAgent, isPrFixAgent, getDb, getSession, listSessionPrs, type AgentStatus } from "../db";
 import { writeContinuationPrompt } from "../artifacts/store";
 import { checkModelOffered } from "../runtimes/availability";
 import { uuid } from "../util/id";
@@ -18,6 +18,7 @@ export function prepareContinuation(sessionId: string, agentId: string, prompt: 
   if (agent.workspace_type === "manual")
     throw new Error("Manual workspaces are the human's own edits with no agent conversation, so they can't be continued. " +
       "Open its PR with open_pr when the human asks, or spawn_agent for new agent work.");
+  if (isMonitorAgent(agent)) throw new Error("The session monitor is managed by Tack and cannot be continued.");
   // Review agents may answer follow-up questions in the same conversation.
   if (isPrFixAgent(agent)) throw new Error("PR-fix agents cannot be continued directly; use fix_pr.");
   if (agent.workspace_type === "screenshot") throw new Error("Screenshot agents cannot be continued; run screenshot_pr again.");
@@ -33,12 +34,18 @@ export function prepareContinuation(sessionId: string, agentId: string, prompt: 
     throw new Error("Conversations cannot cross runtimes; use spawn_agent.");
   const offered = checkModelOffered(config, model);
   if (!offered.ok) throw new Error(`Refusing to continue: ${offered.message}`);
+  if (!queueContinuation(sessionId, agentId, prompt, model.key, ["done", "failed"]))
+    throw new Error("Agent is already queued; use wait_for_agents before continue_agent.");
+  return getAgent(agentId)!;
+}
+
+/** Writes an immutable follow-up prompt and requeues the row on its own
+ * conversation, but only from one of `from`, so concurrent callers cannot both win. */
+export function queueContinuation(sessionId: string, agentId: string, prompt: string, modelKey: string, from: readonly AgentStatus[]): boolean {
   const ref = writeContinuationPrompt(sessionId, agentId, uuid(), prompt);
-  const queued = getDb().prepare(`
+  return getDb().prepare(`
     UPDATE agents SET continuation_prompt_ref = ?, continuation_started_at = NULL,
       model = ?, error = NULL, status = 'pending', finished_at = NULL, updated_at = ?
-    WHERE id = ? AND status IN ('done', 'failed')
-  `).run(ref, model.key, new Date().toISOString(), agentId);
-  if (!queued.changes) throw new Error("Agent is already queued; use wait_for_agents before continue_agent.");
-  return getAgent(agentId)!;
+    WHERE id = ? AND status IN (${from.map(() => "?").join(", ")})
+  `).run(ref, modelKey, new Date().toISOString(), agentId, ...from).changes > 0;
 }

@@ -3,7 +3,8 @@ import React from "react";
 import { Box, Text } from "ink";
 import { selectAgentsToRevive } from "../session/restart";
 import { SCREENSHOT_WAITING_FOR_ATTACH } from "../screenshot/activity";
-import type { AgentRow, AwaitingDetail, SessionPrRow, SessionRow } from "../db/repositories";
+import { readArtifact } from "../artifacts/store";
+import { SUPERVISOR_FLAG_TARGET, type AgentRow, type AwaitingDetail, type RunFlagRow, type SessionPrRow, type SessionRow } from "../db/repositories";
 
 export type Layout = "board" | "split" | "inbox" | "list" | "insights";
 export function nextLayout(layout: Layout): Layout {
@@ -16,32 +17,55 @@ export function waitingScreenshot(row: { agents?: AgentRow[]; prs?: SessionPrRow
   const agent = (row.agents ?? []).filter(screenshotAwaitingAttach).sort((a, b) => a.created_at.localeCompare(b.created_at))[0];
   return agent ? { agentId: agent.id, prNumber: row.prs?.find(pr => pr.id === agent.session_pr_id)?.number ?? null } : undefined;
 }
-export function inboxItems<T extends { session: SessionRow; agents?: AgentRow[]; prs?: SessionPrRow[] }>(rows: T[], now = Date.now()): T[] {
-  return rows.flatMap(row => {
-    const session = row.session;
-    if (session.status === "archived" || session.status === "on_hold") return [];
-    if (session.awaiting_input_at) return [row];
-    const screenshots = (row.agents ?? []).filter(screenshotAwaitingAttach).sort((a, b) => a.created_at.localeCompare(b.created_at));
-    if (screenshots.length) {
-      const target = waitingScreenshot(row)!;
-      const message = screenshots.map(agent => {
-        const number = row.prs?.find(pr => pr.id === agent.session_pr_id)?.number;
-        return `Verification session for PR #${number ?? "?"} is waiting for you to attach (${agent.id}).`;
-      }).join("\n");
-      return [{ ...row, session: { ...session, awaiting_input_at: screenshots[0]!.created_at, awaiting_reason: "screenshot", awaiting_detail: JSON.stringify({ kind: "screenshot", ...target, message }), awaiting_summary: null } }];
-    }
-    const agents = selectAgentsToRevive(row.agents ?? []).filter(agent => agent.status === "failed" || now - Date.parse(agent.updated_at) >= 60000);
-    if (!agents.length) return [];
-    const time = agents.map(agent => agent.finished_at ?? agent.updated_at).sort()[0]!;
-    const message = `Agents stopped by a lost connection:\n${agents.map(agent => `${agent.id}: ${agent.error?.split("\n")[0] || "runner stopped"}`).join("\n")}`;
-    return [{ ...row, session: { ...session, awaiting_input_at: time, awaiting_reason: "error", awaiting_detail: JSON.stringify({ kind: "error", message }), awaiting_summary: null } }];
-  }).sort((a, b) => a.session.awaiting_input_at!.localeCompare(b.session.awaiting_input_at!));
+export function flagInboxMessage(flag: RunFlagRow): string {
+  const target = flag.agent_id === SUPERVISOR_FLAG_TARGET ? "the supervisor" : flag.agent_id;
+  const excerpt = readArtifact(flag.excerpt_ref).trim();
+  return `Monitor flagged ${target} (${flag.severity}): ${flag.reason}${excerpt ? `\n\nRecent events:\n${excerpt}` : ""}`;
+}
+
+/** Each pending monitor flag is its own item, independent of the session's
+ * awaiting slot, so a plan or question never hides it. */
+function flagItems<T extends { session: SessionRow; flags?: RunFlagRow[] }>(row: T): Array<T & { flag: RunFlagRow }> {
+  if (row.session.status === "archived") return [];
+  return (row.flags ?? []).filter(flag => flag.status === "pending").map(flag => ({
+    ...row, flag,
+    session: { ...row.session, awaiting_input_at: flag.created_at, awaiting_reason: "flag", awaiting_detail: JSON.stringify({ kind: "flag", flagId: flag.id, agentId: flag.agent_id, message: flagInboxMessage(flag) }), awaiting_summary: null },
+  }));
+}
+
+export function inboxKey(item: { session: Pick<SessionRow, "id">; flag?: Pick<RunFlagRow, "id"> }): string {
+  return item.flag ? `flag:${item.flag.id}` : item.session.id;
+}
+
+export function inboxItems<T extends { session: SessionRow; agents?: AgentRow[]; prs?: SessionPrRow[]; flags?: RunFlagRow[] }>(rows: T[], now = Date.now()): Array<T & { flag?: RunFlagRow }> {
+  return rows.flatMap((row): Array<T & { flag?: RunFlagRow }> => [...sessionItems(row, now), ...flagItems(row)])
+    .sort((a, b) => a.session.awaiting_input_at!.localeCompare(b.session.awaiting_input_at!));
+}
+
+function sessionItems<T extends { session: SessionRow; agents?: AgentRow[]; prs?: SessionPrRow[] }>(row: T, now: number): T[] {
+  const session = row.session;
+  if (session.status === "archived" || session.status === "on_hold") return [];
+  if (session.awaiting_input_at) return [row];
+  const screenshots = (row.agents ?? []).filter(screenshotAwaitingAttach).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  if (screenshots.length) {
+    const target = waitingScreenshot(row)!;
+    const message = screenshots.map(agent => {
+      const number = row.prs?.find(pr => pr.id === agent.session_pr_id)?.number;
+      return `Verification session for PR #${number ?? "?"} is waiting for you to attach (${agent.id}).`;
+    }).join("\n");
+    return [{ ...row, session: { ...session, awaiting_input_at: screenshots[0]!.created_at, awaiting_reason: "screenshot", awaiting_detail: JSON.stringify({ kind: "screenshot", ...target, message }), awaiting_summary: null } }];
+  }
+  const agents = selectAgentsToRevive(row.agents ?? []).filter(agent => agent.status === "failed" || now - Date.parse(agent.updated_at) >= 60000);
+  if (!agents.length) return [];
+  const time = agents.map(agent => agent.finished_at ?? agent.updated_at).sort()[0]!;
+  const message = `Agents stopped by a lost connection:\n${agents.map(agent => `${agent.id}: ${agent.error?.split("\n")[0] || "runner stopped"}`).join("\n")}`;
+  return [{ ...row, session: { ...session, awaiting_input_at: time, awaiting_reason: "error", awaiting_detail: JSON.stringify({ kind: "error", message }), awaiting_summary: null } }];
 }
 export function inboxDetail(session: SessionRow): AwaitingDetail | null {
   try { return session.awaiting_detail ? JSON.parse(session.awaiting_detail) : null; } catch { return null; }
 }
 
-const REASON_LABELS: Record<string, string> = { plan: "plan approval", question: "question", permission: "permission", error: "error", screenshot: "screenshot" };
+const REASON_LABELS: Record<string, string> = { plan: "plan approval", question: "question", permission: "permission", error: "error", screenshot: "screenshot", flag: "monitor flag" };
 export function inboxReasonLabel(reason: string | null): string {
   return reason ? REASON_LABELS[reason] ?? reason : "input";
 }
@@ -49,6 +73,7 @@ export function inboxReasonLabel(reason: string | null): string {
 export function inboxHint(reason: string | null, detail: AwaitingDetail | null, expanded = false, screenshot?: { prNumber: number | null }): string {
   const toggle = `space ${expanded ? "collapse" : "expand"}`;
   if (reason === "screenshot" || detail?.kind === "screenshot") return `enter/a attach · ${toggle}`;
+  if (detail?.kind === "flag") return detail.agentId === SUPERVISOR_FLAG_TARGET ? `d dismiss · ${toggle} · o open` : `y approve · x stop · ${toggle} · o open`;
   const suffix = screenshot ? ` · a screenshot #${screenshot.prNumber ?? "?"}` : "";
   return inboxPromptHint(reason, detail, expanded, toggle) + suffix;
 }
@@ -106,7 +131,7 @@ const BODY_INDENT = "  ";
 
 function bodyText(detail: AwaitingDetail | null): string {
   if (detail?.kind === "plan") return detail.summary;
-  if (detail?.kind === "text" || detail?.kind === "permission" || detail?.kind === "error" || detail?.kind === "screenshot") return detail.message;
+  if (detail?.kind === "text" || detail?.kind === "permission" || detail?.kind === "error" || detail?.kind === "screenshot" || detail?.kind === "flag") return detail.message;
   if (detail?.kind === "ask") return detail.questions.map(q => `${q.question}\n${q.options.map((o, i) => `${i + 1}. ${o.label}${o.description ? ` — ${o.description}` : ""}`).join("\n")}`).join("\n");
   return "";
 }
@@ -166,9 +191,10 @@ export function pruneInboxAnswered(answered: InboxAnswered, sessions: AwaitingSe
 
 const NO_ANSWERED: ReadonlySet<string> = new Set();
 
-export function Inbox({ items, selectedId, width, height, capture, scroll, status, typing, expanded = false, answeredIds = NO_ANSWERED, screenshot }: { items: SessionRow[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null; expanded?: boolean; answeredIds?: ReadonlySet<string>; screenshot?: { prNumber: number | null } }) {
+export function Inbox({ items, keys, selectedId, width, height, capture, scroll, status, typing, expanded = false, answeredIds = NO_ANSWERED, screenshot }: { items: SessionRow[]; keys?: string[]; selectedId: string | null; width: number; height: number; capture: string; scroll: number; status: string; typing: string | null; expanded?: boolean; answeredIds?: ReadonlySet<string>; screenshot?: { prNumber: number | null } }) {
   const inner = Math.max(1, width - 2);
-  const selectedIndex = items.findIndex(session => session.id === selectedId);
+  const keyOf = (session: SessionRow, i: number) => keys?.[i] ?? session.id;
+  const selectedIndex = items.findIndex((session, i) => keyOf(session, i) === selectedId);
   const details = items.map(inboxDetail);
   const previews = items.map((session, i) => expanded && i !== selectedIndex ? [] : inboxPreview(details[i]!, i === selectedIndex ? capture : "", inner, session.awaiting_summary));
   const counts = previews.map((preview, i) => inboxItemRows(preview, i === selectedIndex, status, typing));
@@ -197,9 +223,9 @@ export function Inbox({ items, selectedId, width, height, capture, scroll, statu
       const lines = selected && expanded ? inboxBody(detail, capture, inner, bodyRows, scroll)
         : selected && previews[i]!.length > bodyRows ? (session.awaiting_summary ? previews[i]!.slice(0, bodyRows) : inboxBody(detail, capture, inner, bodyRows, 0))
         : previews[i]!;
-      const borderColor = inboxBorderColor(selected, answeredIds.has(session.id));
-      return <Box key={session.id} flexDirection="column" flexShrink={0} borderStyle="round" borderColor={borderColor} borderDimColor={borderColor === "gray"}>
-        <Text color={selected ? "cyan" : undefined} wrap="truncate">{selected ? "›" : " "} <Text color={session.awaiting_reason === "error" ? "red" : session.awaiting_reason === "screenshot" ? "cyan" : undefined}>{inboxReasonLabel(session.awaiting_reason)}</Text>{header}</Text>
+      const borderColor = inboxBorderColor(selected, answeredIds.has(keyOf(session, i)));
+      return <Box key={keyOf(session, i)} flexDirection="column" flexShrink={0} borderStyle="round" borderColor={borderColor} borderDimColor={borderColor === "gray"}>
+        <Text color={selected ? "cyan" : undefined} wrap="truncate">{selected ? "›" : " "} <Text color={session.awaiting_reason === "error" || session.awaiting_reason === "flag" ? "red" : session.awaiting_reason === "screenshot" ? "cyan" : undefined}>{inboxReasonLabel(session.awaiting_reason)}</Text>{header}</Text>
         {lines.map((line, j) => <Text key={j} wrap="truncate">{BODY_INDENT}{line}</Text>)}
         {selected && <>
           <Text dimColor wrap="truncate">{BODY_INDENT}{inboxHint(session.awaiting_reason, detail, expanded, screenshot)}</Text>

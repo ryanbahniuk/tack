@@ -167,3 +167,19 @@ export function writeScreenshotArtifact(sessionId: string, agentId: string, kind
 export function writeTodoBody(id: string, body: string): string {
   return write(join(ARTIFACTS_DIR, "todos", `${id}.md`), body);
 }
+
+/** Full payload of one session feed event; the row keeps only a short summary. */
+export function writeSessionEventBody(sessionId: string, name: string, body: string): string {
+  return write(join(ARTIFACTS_DIR, sessionId, "events", `${name}.txt`), body);
+}
+
+export function writeRunFlagExcerpt(sessionId: string, flagId: string, body: string): string {
+  return write(join(ARTIFACTS_DIR, sessionId, "flags", `${flagId}.md`), body);
+}
+
+/** Tack-owned working directory for the session monitor; never a project worktree. */
+export function monitorWorkDir(sessionId: string): string {
+  const dir = join(CONTEXT_DIR, sessionId, "monitor");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}

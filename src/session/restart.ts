@@ -1,5 +1,5 @@
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
-import { hasUnresolvedDependencies, isSessionOpen } from "../db";
+import { hasUnresolvedDependencies, isMonitorAgent, isSessionOpen } from "../db";
 import type { TackConfig } from "../config/schema";
 import { clearSessionAwaitingInputFor, getSession, listAgents, listSessionPrs, listSessions, resetAgentAttempt, setAgentError, setAgentStatus, setSessionPrWatchPid, type AgentRow, type SessionRow } from "../db";
 import { isTransientError, spawnAgentRunner } from "../agent/detached";
@@ -8,6 +8,7 @@ import { isWatchablePr, spawnPrWatcher } from "../prwatch/watch";
 import { superviseInteractive } from "../supervisor/supervise";
 import { isSessionStale, stopSupervisorProcess, waitUntilGone } from "./refresh";
 import { RESTART_MESSAGE } from "./refresh-message";
+import { ensureSessionMonitorQuietly } from "../monitor/runner";
 import { tmuxAvailable } from "./tmux";
 
 export { RESTART_MESSAGE } from "./refresh-message";
@@ -19,7 +20,7 @@ export { RESTART_MESSAGE } from "./refresh-message";
  * transient retries are already spent, so the agent sits `failed` with a network
  * error. Genuine failures, finished work and stopped agents stay as they are.
  *
- * Excluded kinds:
+ * Excluded kinds (the session monitor is excluded too; its own runner keeps it alive):
  * - `manual` rows are human workspaces and are never runnable.
  * - `pr_fix` rows belong to the PR watcher. Each tick it fails a fix whose runner
  *   died and immediately runs `postFix`, which latches `post_fixed_at` and marks
@@ -36,7 +37,7 @@ export { RESTART_MESSAGE } from "./refresh-message";
  */
 export function selectAgentsToRevive(agents: AgentRow[], probes: { alive: (pid: number | null | undefined) => boolean } = { alive: isAlive }): AgentRow[] {
   return agents.filter(a => {
-    if (a.kind === "manual" || a.kind === "pr_fix" || a.kind === "screenshot") return false;
+    if (a.kind === "manual" || a.kind === "pr_fix" || a.kind === "screenshot" || isMonitorAgent(a)) return false;
     if (a.status === "running" || a.status === "pending") return !probes.alive(a.pid);
     if (a.status === "failed") return isTransientError(a.error);
     return false;
@@ -109,6 +110,7 @@ export async function restartSession(id: string, config: TackConfig): Promise<Re
     if (!await waitUntilGone(() => isAlive(fresh.jira_watch_pid))) throw new Error(`Jira watcher ${id} did not exit`);
   }
   if (!isAlive(getSession(id)?.jira_watch_pid) && !jiraWatchFinished(id, config)) spawnJiraWatcher(id, config);
+  ensureSessionMonitorQuietly(id, config);
 
   return { supervisorRestarted, wasStale: stale.stale, wasMidTurn, planPending, revivedAgents, failedAgents, watcherRestarted };
 }

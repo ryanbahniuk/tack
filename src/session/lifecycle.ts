@@ -21,6 +21,7 @@ import {
   listInterruptedAgents,
   markAgentInterrupted,
   clearAgentInterrupted,
+  isMonitorAgent,
   setAgentError,
   setAgentStatus,
   setSessionPrFixEnabled,
@@ -28,6 +29,7 @@ import {
   setSessionStatus,
 } from "../db";
 import { spawnAgentRunner } from "../agent/detached";
+import { ensureSessionMonitorQuietly } from "../monitor/runner";
 import { isAlive } from "../process/self";
 import { tmuxKillSession, tmuxKillWorkspaceSession } from "./tmux";
 import { setPrFix } from "./pr-fix";
@@ -121,8 +123,9 @@ export function archiveSession(sessionId: string): void {
 }
 
 /** Restores interrupted agents; the human rejoins the supervisor separately. */
-export function unarchiveSession(sessionId: string): { resumedAgents: string[] } {
+export function unarchiveSession(sessionId: string, config?: TackConfig | null): { resumedAgents: string[] } {
   setSessionStatus(sessionId, "active");
+  ensureSessionMonitorQuietly(sessionId, config);
   const resumedAgents: string[] = [];
   const interrupted = listInterruptedAgents(sessionId);
   // Reset the whole cohort before launching: dependency gates must see pending
@@ -172,7 +175,7 @@ export function isDiscardableEmptySession(session: SessionRow, runtimeSupportsPr
     && !session.title?.trim()
     && session.status !== "archived"
     && !hasStashedPrompt(session.id)
-    && listAgents(session.id).length === 0
+    && listAgents(session.id).filter((a) => !isMonitorAgent(a)).length === 0
     && listSessionPrs(session.id).length === 0
     && listSessionJiraTickets(session.id).length === 0
     && listSessionDocuments(session.id).length === 0;

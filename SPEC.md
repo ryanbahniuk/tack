@@ -350,6 +350,13 @@ session_documents(id, session_id→sessions, kind[confluence|google|url|file], s
                   announced_at, created_at, updated_at, UNIQUE(session_id, source))
 ```
 
+`session_events(id INTEGER AUTOINCREMENT, session_id→sessions, source[agent|supervisor|amendment|shared_context|pr_feedback|pr_fix_run|ops],
+agent_id, type[prompt|tool_call|tool_result|text|output|diff|status|denial|message], summary (≤300 chars),
+body_ref, created_at)`, indexed on `(session_id, id)`, is the append-only feed the session
+monitor reads; `session_feed_cursors(session_id, name, value)` holds its read positions
+(see §13 "Session monitor"). `run_flags(id, session_id, agent_id | "supervisor", reason,
+severity, status[pending|approved|rejected|dismissed], excerpt_ref)` records its flags.
+
 `operational_runs(id, kind[title|inbox_summary|project_summary|jira_check|projection|publish|ops],
 session_id, ref, model, cost, cost_source, tokens_input, tokens_output, cache_read,
 cache_write, ok, created_at, updated_at, UNIQUE(kind, ref) WHERE ref IS NOT NULL)`
@@ -1536,6 +1543,69 @@ The JSON artifact is referenced by `agents.review_ref`; `persona` and
 `reviews_agent_id` identify its lens and author. Normal output remains `output_ref`.
 Reviews can be continued for questions, are excluded from file collision checks,
 and appear as `review:<persona>` with their reported verdict in the dashboard.
+
+### Session monitor and event feed
+
+Every session has one monitor: an agent row with persona `monitor` (read access, no PRs),
+created by `prepareSessionMonitor` with a model family different from the builder's when
+one exists. Tack keeps it running as a detached `tack __monitor <sessionId>` process
+(`src/monitor/runner.ts`), the same pid conventions as the Jira watcher: the row's `pid`
+is set and its status is `running` while alive and `stopped` when it exits. It is
+ensured when a supervisor launches (interactive or headless), on restart and refresh, on
+unarchive, and on each dashboard PR-refresh tick; the liveness check and the pid claim
+share an immediate transaction so there is only ever one. `stopSession`, archive and
+delete kill it with the session's other agents; the dashboard restarts it while the
+session stays active, as it does the watchers. The dashboard's working, active and
+unread signals ignore it.
+
+**Event feed.** All writes go through `recordSessionEvent` (`src/session/events.ts`) into
+`session_events` via `src/db/session-events.ts`; the full payload is an artifact under
+`artifacts/<session>/events/`, the row keeps a ≤300-character summary. Writers:
+
+- `runAgent`: the prompt, each tool call (activity label as summary, full input JSON as
+  body), each tool result (`ok` and preview), streamed text, the final output, the diff,
+  and status changes.
+- Every supervisor MCP tool call (`recordToolCalls` wraps registration): tool, arguments,
+  and a short result or the error. Tool behavior is unchanged.
+- A Claude supervisor's transcript JSONL, tailed by the monitor process from a saved byte
+  offset: assistant text and `tool_use` blocks as `source: supervisor, type: message`. A
+  monitor attached to an already-running session starts at the transcript's end. Codex
+  and Grok supervisors are not tailed; their tool calls still arrive through the MCP
+  wrapper.
+- `set_shared_context`, amendment proposals and resolutions, `report_pr_feedback`
+  decisions, PR-fix run start and finish, and ops actions that target a session.
+- A `denial` row beside any failed tool result whose preview matches sandbox or permission
+  denial text (`isSandboxDenial`).
+
+Nothing is recorded for the monitor's own runs.
+
+**Passes.** The runner polls for events after its read position (`session_feed_cursors`,
+name `monitor`). New events wait for a 10-second quiet window; the wait is capped at a
+minute and passes are at least a minute apart. A pass runs the monitor's runtime
+directly, not through `runAgent`: cwd `context/<session>/monitor`, `readOnly`,
+`disallowShell`, `agentSandbox`, only the `tack` coordination server, the persona
+description plus fixed monitor instructions as context, and `resume_ref` to continue its
+own conversation. The prompt names the event-id range. The read position advances only
+after a successful pass; cost and usage accrue on the monitor row. The process exits when
+the session is archived or deleted or when the row's pid is no longer its own.
+
+**Tools.** Only the monitor gets `list_session_events({afterId?, agentId?, types?, limit?})`,
+`read_event({id})` (body capped at about 50 KB; other sessions' events are refused),
+`list_sandbox_denials({afterId?})` and `flag_run({agentId | "supervisor", reason,
+severity})`. Flagging an agent stops it and marks it `flagged`; flagging the supervisor
+stops nothing. Each flag stores a short excerpt of the run's recent events.
+
+**Inbox.** Each pending flag is its own inbox item, independent of the session's awaiting
+slot, so a plan or question never hides it. `y` approves: the run resumes its own
+conversation through the `continue_agent` continuation path with "A human reviewed the
+monitor's flag and approved; continue your task." (a run that never started a
+conversation restarts; a PR-fix run is left `stopped` for the PR watcher). `x` stops it
+(`failed`). A supervisor flag offers only `d` dismiss.
+
+**Exclusions.** The supervisor cannot spawn, continue, review, fix or open a PR for the
+monitor. It is left out of `wait_for_agents` without ids, `check_conflicts`, touch
+overlap, `dependsOn` targets, PR-fix lineage, archive's interrupted-agent resume and
+restart's revive set. `check_agents` still lists it.
 
 ### Jira watch
 

@@ -73,7 +73,8 @@ export type AwaitingDetail =
   | { kind: "text"; message: string }
   | { kind: "permission"; message: string; tool?: string; input?: string }
   | { kind: "error"; message: string }
-  | { kind: "screenshot"; agentId: string; prNumber: number | null; message: string };
+  | { kind: "screenshot"; agentId: string; prNumber: number | null; message: string }
+  | { kind: "flag"; flagId: string; agentId: string; message: string };
 
 export interface SessionRow {
   id: string;
@@ -205,6 +206,12 @@ export interface AgentRow {
 
 export function isPrFixAgent(agent: AgentRow): boolean {
   return agent.fix_target_pr_id !== null && agent.workspace_type === null;
+}
+
+export const MONITOR_PERSONA = "monitor";
+
+export function isMonitorAgent(agent: Pick<AgentRow, "persona">): boolean {
+  return agent.persona === MONITOR_PERSONA;
 }
 
 export function isReviewAgent(agent: AgentRow): boolean {
@@ -688,7 +695,7 @@ export function listAgents(sessionId: string): AgentRow[] {
  * workspaces are never runnable, so unarchive must never try to resume one. */
 export function markAgentInterrupted(id: string): void {
   const now = nowIso();
-  getDb().prepare(`UPDATE agents SET interrupted_at = ?, updated_at = ? WHERE id = ? AND status IN ('running', 'pending') AND workspace_type IS NOT 'manual'`).run(now, now, id);
+  getDb().prepare(`UPDATE agents SET interrupted_at = ?, updated_at = ? WHERE id = ? AND status IN ('running', 'pending') AND workspace_type IS NOT 'manual' AND persona IS NOT 'monitor'`).run(now, now, id);
 }
 
 export function clearAgentInterrupted(id: string): void {
@@ -727,6 +734,11 @@ export function setAgentWorktree(id: string, worktreePath: string, branch: strin
 
 export function setAgentPid(id: string, pid: number): void {
   getDb().prepare(`UPDATE agents SET pid = ?, updated_at = ? WHERE id = ?`).run(pid, nowIso(), id);
+}
+
+/** Clears the pid only while this process still owns the row. */
+export function releaseAgentPid(id: string, pid: number): boolean {
+  return getDb().prepare(`UPDATE agents SET pid = NULL, updated_at = ? WHERE id = ? AND pid = ?`).run(nowIso(), id, pid).changes > 0;
 }
 
 export function setAgentResumeRef(id: string, ref: string): void {
@@ -2242,17 +2254,39 @@ export interface RunFlagRow {
   agent_id: string;
   reason: string;
   severity: string;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "dismissed";
+  /** Short transcript excerpt of the flagged run's recent events, for the inbox. */
+  excerpt_ref: string | null;
   created_at: string;
   resolved_at: string | null;
 }
 
-export function createRunFlag(input: { sessionId: string; agentId: string; reason: string; severity: string }): RunFlagRow {
+/** `agent_id` is the literal "supervisor" when the monitor flags the supervisor. */
+export const SUPERVISOR_FLAG_TARGET = "supervisor";
+
+export function createRunFlag(input: { sessionId: string; agentId: string; reason: string; severity: string; excerptRef?: string | null }): RunFlagRow {
   const id = shortId("flag");
   const db = getDb();
-  db.prepare(`INSERT INTO run_flags (id, session_id, agent_id, reason, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-    .run(id, input.sessionId, input.agentId, input.reason, input.severity, nowIso());
+  db.prepare(`INSERT INTO run_flags (id, session_id, agent_id, reason, severity, excerpt_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, input.sessionId, input.agentId, input.reason, input.severity, input.excerptRef ?? null, nowIso());
   return db.prepare(`SELECT * FROM run_flags WHERE id = ?`).get(id) as RunFlagRow;
+}
+
+export function setRunFlagExcerpt(id: string, ref: string): void {
+  getDb().prepare(`UPDATE run_flags SET excerpt_ref = ? WHERE id = ?`).run(ref, id);
+}
+
+export function getRunFlag(id: string): RunFlagRow | null {
+  return (getDb().prepare(`SELECT * FROM run_flags WHERE id = ?`).get(id) as RunFlagRow | null) ?? null;
+}
+
+export function listPendingRunFlagsBySession(sessionIds: readonly string[]): Map<string, RunFlagRow[]> {
+  const out = new Map<string, RunFlagRow[]>();
+  if (!sessionIds.length) return out;
+  const rows = getDb().prepare(`SELECT * FROM run_flags WHERE status = 'pending' AND session_id IN (${sessionIds.map(() => "?").join(", ")}) ORDER BY created_at, rowid`)
+    .all(...sessionIds) as RunFlagRow[];
+  for (const row of rows) out.set(row.session_id, [...(out.get(row.session_id) ?? []), row]);
+  return out;
 }
 
 export function listPendingRunFlags(sessionId: string): RunFlagRow[] {
@@ -2260,7 +2294,7 @@ export function listPendingRunFlags(sessionId: string): RunFlagRow[] {
     .all(sessionId) as RunFlagRow[];
 }
 
-export function resolveRunFlag(id: string, status: "approved" | "rejected"): void {
-  getDb().prepare(`UPDATE run_flags SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
-    .run(status, nowIso(), id);
+export function resolveRunFlag(id: string, status: "approved" | "rejected" | "dismissed"): boolean {
+  return getDb().prepare(`UPDATE run_flags SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
+    .run(status, nowIso(), id).changes > 0;
 }

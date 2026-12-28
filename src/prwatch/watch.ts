@@ -21,6 +21,7 @@ import {
   getSession,
   getSessionPr,
   getAgent,
+  isMonitorAgent,
   getPrimaryLock,
   releasePrimaryLock,
   updatePrimaryLockPid,
@@ -90,6 +91,7 @@ import {
 } from "../projects/prs";
 import { ensureSignedCommits, commitWorktreeAsync, fastForwardPrWorktree, primaryWorktreePath, resetPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
 import { buildPrFixPrompt } from "./prompt";
+import { recordSessionEvent } from "../session/events";
 import { probeCommitCi, scanReleases } from "./dependency";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
 import { nowIso, uuid } from "../util/id";
@@ -624,7 +626,7 @@ export function prLineageHead(pr: SessionPrRow, asOf?: AgentRow): AgentRow | nul
   const author = pr.agent_id ? getAgent(pr.agent_id) : null;
   return listPrFixAgents(pr.id).map(a => a.id === asOf?.id ? asOf : a).reverse().find(a =>
     a.status === "done" && !UNUSABLE_FIX_OUTCOMES.has(a.fix_outcome ?? "")
-  ) ?? (author?.kind === "manual" ? null : author);
+  ) ?? (author?.kind === "manual" || (author && isMonitorAgent(author)) ? null : author);
 }
 
 /** The config/caller gate on carrying any conversation over (reuse or continue). */
@@ -744,7 +746,21 @@ export function prFixLineageLabel(r: {
  * record itself when reused); `fallbackReason` says why a run started fresh and
  * `reuseFallbackReason` why the record's own conversation wasn't resumed.
  */
-export async function spawnPrFixAgent(
+export async function spawnPrFixAgent(...args: Parameters<typeof startPrFixRun>): ReturnType<typeof startPrFixRun> {
+  const result = await startPrFixRun(...args);
+  recordPrFixRunStarted(args[1], args[4], result);
+  return result;
+}
+
+export function recordPrFixRunStarted(pr: SessionPrRow, opts: { origin: string; conflict: boolean; guidance?: string }, result: { agent: AgentRow; lineage: string; items: number }): void {
+  recordSessionEvent({
+    sessionId: pr.session_id, source: "pr_fix_run", agentId: result.agent.id, type: "status",
+    summary: `fix run started on PR #${pr.number ?? "?"} (${opts.origin}, ${result.lineage}${opts.conflict ? ", conflict" : ""}, ${result.items} item(s))`,
+    body: { pr: pr.number, url: pr.url, origin: opts.origin, lineage: result.lineage, conflict: opts.conflict, items: result.items, guidance: opts.guidance ?? null },
+  });
+}
+
+async function startPrFixRun(
   session: SessionRow,
   pr: SessionPrRow,
   project: Project,
@@ -978,13 +994,13 @@ export async function postFix(
   if (primary && agent.status !== "stopped" && getPrimaryLock(agent.session_id, agent.project_name)?.holder_agent_id !== agent.id) {
     setAgentError(agent.id, "PR fix no longer holds its primary worktree lock");
     releaseAgentPrFeedback(agent.id);
-    markAgentPostFixed(agent.id, "failed");
+    finishPrFixRun(agent, "failed");
     return;
   }
   if (primary && agent.status !== "stopped" && !updatePrimaryLockPid(agent.session_id, agent.project_name, agent.id, process.pid)) {
     setAgentError(agent.id, "PR fix no longer holds its primary worktree lock");
     releaseAgentPrFeedback(agent.id);
-    markAgentPostFixed(agent.id, "failed");
+    finishPrFixRun(agent, "failed");
     return;
   }
   try { await postFixImpl(agent, pr, project, config, log); }
@@ -1024,7 +1040,7 @@ async function postFixImpl(
       for (const d of listPrDependencies(pr.session_id)) if (d.feedback_id === f.id) updatePrDependency(d.id, { status: "failed", detail: message });
     }
     setAgentError(agent.id, message);
-    markAgentPostFixed(agent.id, "failed");
+    finishPrFixRun(agent, "failed");
     return log(`${tag}: ${message}`);
   };
 
@@ -1033,7 +1049,7 @@ async function postFixImpl(
   if (agent.status === "stopped") {
     clearProposal();
     const n = releaseAgentPrFeedback(agent.id);
-    markAgentPostFixed(agent.id, "stopped");
+    finishPrFixRun(agent, "stopped");
     return log(`${tag}: was stopped; released ${n} item(s) back to pending`);
   }
 
@@ -1045,7 +1061,7 @@ async function postFixImpl(
       for (const d of listPrDependencies(pr.session_id)) if (d.feedback_id === f.id) updatePrDependency(d.id, { status: "failed", detail: agent.error || "Fix run failed" });
     }
     if (!agent.error) setAgentError(agent.id, "PR fix run failed");
-    markAgentPostFixed(agent.id, "failed");
+    finishPrFixRun(agent, "failed");
     return log(`${tag}: failed; marked ${items.length} item(s) failed`);
   }
 
@@ -1073,7 +1089,7 @@ async function postFixImpl(
           // Never force: release the items so the next tick re-forks off the new head.
           clearProposal();
           const n = releaseAgentPrFeedback(agent.id);
-          markAgentPostFixed(agent.id, "push_rejected");
+          finishPrFixRun(agent, "push_rejected");
           return log(`${tag}: push rejected (${push.error}); released ${n} item(s) to retry next tick`);
         }
         pushedSha = await worktreeHead(agent.worktree_path);
@@ -1188,6 +1204,15 @@ async function postFixImpl(
     updatePrDependency(d.id, { status: fixed ? "bumped" : "failed", detail: fixed ? "Dependency updated" : (f.reply_ref ? readArtifact(f.reply_ref) : "Fix did not report fixed") });
   }
   if (agent.fix_outcome === "awaiting_signature") setAgentError(agent.id, null);
-  markAgentPostFixed(agent.id, outcome, pushedSha ?? undefined);
+  finishPrFixRun(agent, outcome, pushedSha ?? undefined);
   log(`${tag}: post-fix complete (${items.length} item(s))`);
+}
+
+export function finishPrFixRun(agent: AgentRow, outcome: Parameters<typeof markAgentPostFixed>[1], sha?: string): void {
+  markAgentPostFixed(agent.id, outcome, sha);
+  recordSessionEvent({
+    sessionId: agent.session_id, source: "pr_fix_run", agentId: agent.id, type: "status",
+    summary: `fix run finished: ${outcome ?? "done"}${sha ? ` (${sha.slice(0, 12)})` : ""}`,
+    body: { outcome: outcome ?? null, sha: sha ?? null, error: getAgent(agent.id)?.error ?? null },
+  });
 }
