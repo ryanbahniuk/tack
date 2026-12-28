@@ -111,7 +111,6 @@ function requireAgent(sessionId: string, agentId: string): AgentRow {
 /** The remote surface is separate from the supervisor and ops servers. */
 export function createRemoteServer(options: { config?: TackConfig; startSession?: typeof superviseInteractive; startAgent?: typeof spawnAgentRunner; startTitler?: typeof spawnSessionTitler } = {}): McpServer {
   const config = options.config;
-  const writes = config?.remoteWrites === true;
   const server = new McpServer({ name: "tack-remote", version: TACK_VERSION });
   const tool = <S extends z.ZodRawShape>(
     name: RemoteTool,
@@ -130,7 +129,6 @@ export function createRemoteServer(options: { config?: TackConfig; startSession?
     hostName: hostname(),
     tackHome: TACK_HOME,
     projects: config?.projects.map((p) => p.name) ?? [],
-    writesEnabled: writes,
   }));
   tool("list_sessions", "Sessions on this host.", { include_archived: z.boolean().optional() }, ({ include_archived }) => {
     const tmux = tmuxListSessions();
@@ -177,13 +175,12 @@ export function createRemoteServer(options: { config?: TackConfig; startSession?
     };
   });
   const write = <S extends z.ZodRawShape>(name: string, schema: S, run: (args: z.infer<z.ZodObject<S>>) => unknown | Promise<unknown>) => {
-    const registered = server.registerTool(name, { inputSchema: schema as z.ZodRawShape }, async (args) => ({
+    server.registerTool(name, { inputSchema: schema as z.ZodRawShape }, async (args) => ({
       content: [{ type: "text" as const, text: JSON.stringify(await run(args as z.infer<z.ZodObject<S>>)) }],
     }));
-    if (!writes) registered.disable();
   };
   const requiredConfig = () => {
-    if (!config || !writes) throw new Error("Remote writes are disabled on this host");
+    if (!config) throw new Error("No Tack config on this host");
     return config;
   };
   write("create_session", CreateSessionInputSchema.shape, async ({ problem, client_request_id, projects }) => {

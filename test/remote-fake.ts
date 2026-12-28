@@ -18,7 +18,6 @@ export interface FakeBox {
   requestIds?: string[];
   delayCreate?: boolean;
   projects?: string[];
-  writesEnabled?: boolean;
 }
 
 export function box(sessions: FakeBox["sessions"] = [], extra: Partial<FakeBox> = {}): FakeBox {
@@ -43,7 +42,6 @@ function server(state: FakeBox): McpServer {
     hostName: "box",
     tackHome: "/home/dev/.tack",
     projects: state.projects ?? [],
-    writesEnabled: state.writesEnabled ?? false,
   }));
   reply("list_sessions", () => ({
     sessions: state.sessions.map((s) => ({ id: s.id, title: s.title, status: s.status ?? "active", created_at: at, updated_at: at })),
