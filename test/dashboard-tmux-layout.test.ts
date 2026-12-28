@@ -101,19 +101,40 @@ describe("layout to pane mapping", () => {
     expect(views("inbox", 139)).toEqual(["inbox"]);
     expect(effectiveLayout("split", false)).toBe("list");
   });
-  test("board splits sessions, prs and hold down the left and gives the inbox the right column", () => {
+  test("board stacks sessions over hold on the left and inbox over PRs on the right, 80/20 each by default", () => {
     expect(layoutPanes("board", 200, 40)).toEqual([
       { view: "sessions" },
       { view: "inbox", from: 0, direction: "-h", size: 90 },
-      { view: "prs", from: 0, direction: "-v", size: 22 },
-      { view: "hold", from: 2, direction: "-v", size: 10 },
+      { view: "hold", from: 0, direction: "-v", size: 8 },
+      { view: "prs", from: 1, direction: "-v", size: 8 },
     ]);
   });
-  test("tab order is sessions, prs, hold, inbox and wraps both ways", () => {
+  test("board pane heights follow the configured percents", () => {
+    expect(layoutPanes("board", 200, 40, { sessions: 60, hold: 40, inbox: 50, prs: 50 })).toEqual([
+      { view: "sessions" },
+      { view: "inbox", from: 0, direction: "-h", size: 90 },
+      { view: "hold", from: 0, direction: "-v", size: 16 },
+      { view: "prs", from: 1, direction: "-v", size: 20 },
+    ]);
+  });
+  test("a narrow board stacks sessions, hold and PRs, with sessions and hold sharing what PRs leave", () => {
+    expect(layoutPanes("board", 139, 40)).toEqual([
+      { view: "sessions" },
+      { view: "prs", from: 0, direction: "-v", size: 8 },
+      { view: "hold", from: 0, direction: "-v", size: 6 },
+    ]);
+  });
+  test("every board pane keeps at least one cell in a tiny window", () => {
+    for (const spec of layoutPanes("board", 200, 3, { sessions: 99, hold: 1, inbox: 99, prs: 1 }).slice(1)) expect(spec.size).toBeGreaterThanOrEqual(1);
+    for (const spec of layoutPanes("board", 100, 3).slice(1)) expect(spec.size).toBeGreaterThanOrEqual(1);
+  });
+  test("tab order runs down the left column then the right and wraps both ways", () => {
     const present = ["sessions", "inbox", "prs", "hold"] as const;
-    expect(nextFocus(present, "sessions", 1)).toBe("prs");
-    expect(nextFocus(present, "inbox", 1)).toBe("sessions");
-    expect(nextFocus(present, "sessions", -1)).toBe("inbox");
+    expect(nextFocus(present, "sessions", 1)).toBe("hold");
+    expect(nextFocus(present, "hold", 1)).toBe("inbox");
+    expect(nextFocus(present, "inbox", 1)).toBe("prs");
+    expect(nextFocus(present, "prs", 1)).toBe("sessions");
+    expect(nextFocus(present, "sessions", -1)).toBe("prs");
   });
 });
 
@@ -145,6 +166,11 @@ describe("dashboard tmux sessions", () => {
     ensureDashboard("list", { width: 200, height: 50 }, tmux.deps);
     expect(tmux.calls.filter(c => c[0] === "kill-session")).toHaveLength(VIEWS.length + 1);
     expect(tmux.calls.filter(c => c[0] === "new-session")).toHaveLength(VIEWS.length + 1);
+  });
+  test("board splits use the pane sizes the launcher recorded", () => {
+    const tmux = fakeTmux();
+    ensureDashboard("board", { width: 200, height: 50 }, { ...tmux.deps, panes: () => ({ sessions: 70, hold: 30, inbox: 60, prs: 40 }) });
+    expect(tmux.calls.filter(c => c[0] === "split-window").map(c => c[c.indexOf("-l") + 1])).toEqual(["90", "15", "20"]);
   });
   test("switching layout rearranges panes without restarting view sessions", () => {
     const tmux = fakeTmux();

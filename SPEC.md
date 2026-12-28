@@ -891,7 +891,10 @@ that opened it.
   spinner and `working <elapsed>` badge, with a working count beside live in the
   header. Pending prompts show needs-input; finished agent work not yet viewed is shown separately as unread once no agent is pending or live. The spinner ticks only
   while a session is working. Session keys: `j/k enter/o v m O p J c b B x a d z q`.
-  At ≥140 columns it opens on the board layout.
+  At ≥140 columns it opens on the board layout: sessions above hold on the left, inbox above PRs
+  on the right (`dashboard.panes`, default 80/20 per column; each column must sum to 100). Under
+  140 columns the board is one column of sessions, hold and PRs. The launcher records the resolved
+  sizes in dashboard state so relayouts reuse them. Tab order is sessions, hold, inbox, PRs.
   `s` cycles inbox (beside the list) → board → split (list + Insights) → list-only → full-screen Insights. The dashboard opens on board in wide terminals. Inbox lists pending prompts and errors oldest first; waiting screenshot sessions also appear there, and Enter attaches the terminal; wide terminals show it beside the session list, and narrow terminals show it full-width. `tab` / `shift-tab` or the tmux prefix with an arrow key move between panes. The inbox can approve plans, send plan feedback, select permission or single-question options, and reply to text through the live session. The `error` awaiting reason records supervisor API failures through Claude Code’s `StopFailure` hook; authentication failures show login and restart guidance with the available source text. Otherwise, the message prefers error details over the last assistant message, prefixes either with the error type when present, and falls back to a generic API error when neither is available. Messages are trimmed, stripped of leading decorative glyphs, and capped at 20,000 characters. A successful Stop, submitted prompt, or restart clears it. Sessions without stored awaiting input also surface recoverable failed agents and orphaned agents after 60 seconds as derived error items, excluding archived and on-hold sessions. Press `r` on an error to restart the session. Stale or offline prompts are refused. Permission prompts and missing details show a captured pane tail.
   Narrow terminals start with
   the list and retain access to full-screen Insights. `[` / `]` select

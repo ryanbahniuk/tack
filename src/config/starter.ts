@@ -116,7 +116,9 @@ export default ({
   // \`maxFixRunsPerDay\` caps automatic (watcher) fix runs per PR per rolling 24h;
   // supervisor fix_pr runs are exempt. All fields optional.
   // Continue eligible PR conversations in their existing worktree.
-  dashboard: { shellAfterEdit: true, shellInTmux: true },
+  // Board pane heights in percent: sessions over hold on the left, inbox over PRs on
+  // the right. Set one side of a column and the other gets the rest of 100.
+  dashboard: { shellAfterEdit: true, shellInTmux: true, panes: { sessions: 80, hold: 20, inbox: 80, prs: 20 } },
   agentReuse: { enabled: true, maxIdleHours: 24 },
 
   // Other machines running their own Tack, mirrored into the dashboard

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Layout } from "../cli/inbox";
 import type { InsightRange } from "../cli/stats";
 import { TACK_HOME } from "../paths";
+import type { PaneSizes } from "./layout";
 import type { ViewName } from "./views";
 
 export interface DashboardState {
@@ -19,6 +20,7 @@ export interface DashboardState {
   prefix?: string;
   nested?: boolean;
   opened?: Partial<Record<ViewName, number>>;
+  panes?: PaneSizes;
 }
 
 export function dashboardDir(): string {
