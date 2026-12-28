@@ -144,7 +144,7 @@ export const PersonaSchema = z.object({
   name: z.string().min(1),
   description: z.string().min(1),
   model: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
-  runtime: RuntimeKind,
+  runtime: RuntimeKind.optional(),
   permissions: z.object({
     access: z.enum(["read", "write"]).default("read"),
     canOpenPr: z.boolean().default(false),
@@ -152,7 +152,7 @@ export const PersonaSchema = z.object({
   }),
   background: z.boolean().optional(),
 });
-export type ResolvedPersona = Omit<z.infer<typeof PersonaSchema>, "model"> & { model: string[] };
+export type ResolvedPersona = Omit<z.infer<typeof PersonaSchema>, "model"> & { model: string[]; runtimes: RuntimeKind[] };
 
 /**
  * Every functional role names one model key or a non-empty list of keys. Lists
