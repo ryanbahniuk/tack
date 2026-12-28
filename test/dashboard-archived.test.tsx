@@ -64,7 +64,7 @@ test("many archived sessions keep the window, indicators and tmux probes bounded
     expect(text).toContain(`❯ ● ${detailed.id}`);
     text = await press(" ");
     expect(text).toContain("└─ PR 9");
-    expect(text.match(/├─ Agent/g)).toHaveLength(3);
+    expect(text.match(/├─ builder/g)).toHaveLength(3);
     expect(text).toMatch(/↓ \d+ more/);
     expect(text.split("\n").length).toBeLessThanOrEqual(19);
 

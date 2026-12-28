@@ -212,3 +212,15 @@ test("manual workspace labels use the linked branch without a PR number", () => 
   expect(agentLabel(agent, [{ ...pr, head_branch: null }])).toBe("workspace · local");
   expect(agentLabel({ ...agent, branch: null }, [{ ...pr, head_branch: null }])).toBe("workspace");
 });
+
+test("plain agent labels show the persona", () => {
+  const sessionId = createSession({}).id;
+  expect(agentLabel(createAgent({ sessionId, projectName: "app" }), [])).toBe("builder");
+  expect(agentLabel(createAgent({ sessionId, projectName: "app", persona: "monitor" }), [])).toBe("monitor");
+});
+
+test("plain agent labels fall back to Agent when persona is missing", () => {
+  const agent = createAgent({ sessionId: createSession({}).id, projectName: "app" });
+  expect(agentLabel({ ...agent, persona: null }, [])).toBe("Agent");
+  expect(agentLabel({ ...agent, persona: "" }, [])).toBe("Agent");
+});
