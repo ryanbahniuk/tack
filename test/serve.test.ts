@@ -34,7 +34,7 @@ async function preflightSays(b: Box): Promise<boolean> {
   return report.ok;
 }
 
-const config = { projects: [{ name: "app" }, { name: "web" }], remoteWrites: false } as unknown as TackConfig;
+const config = { projects: [{ name: "app" }, { name: "web" }] } as unknown as TackConfig;
 
 describe("serve readiness", () => {
   const cases: [string, Box, boolean][] = [
@@ -53,12 +53,11 @@ describe("serve readiness", () => {
     });
   }
 
-  test("reports projects, writes and the laptop-side next steps", () => {
-    const report = serveReadiness({ ...config, remoteWrites: true } as TackConfig, probes({ claude: true }));
-    expect(report).toMatchObject({ hostname: "devbox", projects: ["app", "web"], writes: true });
+  test("reports projects and the laptop-side next steps", () => {
+    const report = serveReadiness(config, probes({ claude: true }));
+    expect(report).toMatchObject({ hostname: "devbox", projects: ["app", "web"] });
     const text = formatReadiness(report).join("\n");
     expect(text).toContain("app, web");
-    expect(text).toContain("enabled");
     expect(text).toContain("tack host add <name> --ssh <alias>");
     expect(text).toContain("tack host check <name>");
   });

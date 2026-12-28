@@ -21,12 +21,12 @@ test("preflight reports each check over an injected ssh, ignoring login noise", 
     seen.push(args);
     return { code: 0, stdout: `Welcome to the box\n${output(healthy)}\n`, stderr: "" };
   };
-  const report = await preflightHost(host("devbox"), { ssh, client: { transport: fakeTransport({ devbox: box([], { projects: ["app", "web"], writesEnabled: true }) }) } });
+  const report = await preflightHost(host("devbox"), { ssh, client: { transport: fakeTransport({ devbox: box([], { projects: ["app", "web"] }) }) } });
   expect(report.ok).toBe(true);
   expect(report.checks.map((c) => [c.label, c.ok])).toEqual([
     ["ssh", true], ["tack", true], ["claude", true], ["codex", false], ["git", true], ["gh auth", true], ["TACK_HOME", true], ["remote MCP", true], ["projects", true],
   ]);
-  expect(report.checks.find((c) => c.label === "projects")?.detail).toBe("app, web; writes enabled");
+  expect(report.checks.find((c) => c.label === "projects")?.detail).toBe("app, web");
   expect(seen[0]!.slice(-3)).toEqual(["--", "devbox", "sh -s"]);
 });
 

@@ -7,8 +7,6 @@ export const STARTER_CONFIG = `// Tack config. \`roles\` pins each function to a
 // (personas and summary) only. Claude reports cost directly and
 // ignores pricing.
 export default ({
-  // Allow remote hosts to start and stop work on this box (off by default).
-  // remoteWrites: true,
   projects: [
     // { name: "my-app", path: "~/Code/my-app", description: "What this repo is." },
   ],

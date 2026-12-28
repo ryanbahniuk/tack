@@ -53,7 +53,6 @@ export const ServerInfoSchema = z.object({
   hostName: line,
   tackHome: line,
   projects: z.array(line).default([]),
-  writesEnabled: z.boolean().default(false),
 });
 export type ServerInfo = z.infer<typeof ServerInfoSchema>;
 

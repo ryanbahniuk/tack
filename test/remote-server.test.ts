@@ -30,11 +30,11 @@ async function connect(options: Parameters<typeof createRemoteServer>[0] = {}) {
   return { client, call };
 }
 
-test("the remote tool list is exactly the allowlist, all read-only", async () => {
+test("the remote tool list contains the read and write allowlists", async () => {
   const { client } = await connect();
   const { tools } = await client.listTools();
-  expect(tools.map((t) => t.name).sort()).toEqual([...REMOTE_TOOLS].sort());
-  expect(tools.every((t) => t.annotations?.readOnlyHint)).toBe(true);
+  expect(tools.map((t) => t.name).sort()).toEqual([...REMOTE_TOOLS, ...REMOTE_WRITE_TOOLS].sort());
+  expect(tools.filter((t) => REMOTE_TOOLS.includes(t.name as typeof REMOTE_TOOLS[number])).every((t) => t.annotations?.readOnlyHint)).toBe(true);
   await client.close();
 });
 
@@ -88,7 +88,7 @@ test("the mirror accepts what the real server returns", async () => {
 test("`tack __remote-mcp` writes only MCP frames to stdout", async () => {
   const home = join(TACK_HOME, "remote-stdio");
   mkdirSync(home, { recursive: true });
-  writeFileSync(join(home, "config.ts"), STARTER_CONFIG.replace("// remoteWrites: true,", "remoteWrites: true,"));
+  writeFileSync(join(home, "config.ts"), STARTER_CONFIG);
   const child = spawn(process.execPath, [join(import.meta.dir, "..", "bin", "tack.ts"), "__remote-mcp"], {
     env: { ...process.env, TACK_HOME: home },
   });
@@ -128,12 +128,8 @@ test("artifact resources are scoped and capped without exposing local paths", as
 });
 
 
-test("write tools require the box opt-in and expose exactly the allowlist", async () => {
-  const disabled = await connect();
-  const denied = await disabled.call("stop_session", { session_id: "x" });
-  expect(denied.error).toContain("disabled");
-  await disabled.client.close();
-  const config = { remoteWrites: true, projects: [{ name: "app", path: "/tmp/app" }], models: [{ key: "m", runtime: "claude" }], roles: { supervisor: ["m"] } } as unknown as TackConfig;
+test("write tools are available by default and expose exactly the allowlist", async () => {
+  const config = { projects: [{ name: "app", path: "/tmp/app" }], models: [{ key: "m", runtime: "claude" }], roles: { supervisor: ["m"] } } as unknown as TackConfig;
   let starts = 0;
   const enabled = await connect({ config, startTitler: () => {}, startSession: async () => { starts++; return { code: 0, detached: true }; } });
   const tools = (await enabled.client.listTools()).tools.map((tool) => tool.name);
@@ -154,4 +150,17 @@ test("write tools require the box opt-in and expose exactly the allowlist", asyn
   expect((await enabled.call("stop_agent", { session_id: first.id, agent_id: agent.id })).status).toBe("stopped");
   expect((await enabled.call("stop_agent", { session_id: first.id, agent_id: agent.id })).status).toBe("stopped");
   await enabled.client.close();
+});
+
+test("write tools refuse requests when no config is loaded", async () => {
+  const { client, call } = await connect();
+  for (const [name, args] of [
+    ["create_session", { problem: "hello", client_request_id: "missing-config" }],
+    ["continue_agent", { session_id: "x", agent_id: "y" }],
+    ["stop_agent", { session_id: "x", agent_id: "y" }],
+    ["stop_session", { session_id: "x" }],
+  ] as const) {
+    expect((await call(name, args)).error).toContain("No Tack config on this host");
+  }
+  await client.close();
 });
