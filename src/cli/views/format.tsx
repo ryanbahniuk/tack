@@ -113,7 +113,7 @@ export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
   if (isReviewAgent(a)) return `review:${a.persona ?? "?"}`;
   const pr = prs.find((p) => p.id === a.session_pr_id);
   if (isScreenshotAgent(a)) return `screenshot #${pr?.number ?? "?"}`;
-  if (!isPrFixAgent(a)) return "Agent";
+  if (!isPrFixAgent(a)) return a.persona || "Agent";
   return `pr-fix #${pr?.number ?? "?"}`;
 }
 

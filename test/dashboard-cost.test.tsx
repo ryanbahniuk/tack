@@ -148,14 +148,14 @@ test("session card summarizes agents, expands, and collapses when the cursor mov
   try {
     await ui.press("s");
     expect(ui.frame()).toContain("    agents 12 · 12 working");
-    expect(ui.frame()).not.toContain("├─ Agent");
+    expect(ui.frame()).not.toContain("├─ builder");
     await ui.press(" ");
-    expect(ui.frame().match(/├─ Agent/g)).toHaveLength(12);
+    expect(ui.frame().match(/├─ builder/g)).toHaveLength(12);
     await ui.press("j");
-    expect(ui.frame()).not.toContain("├─ Agent");
+    expect(ui.frame()).not.toContain("├─ builder");
     await ui.press("k");
     expect(ui.frame()).toContain("    space expand · o open · v agents");
-    expect(ui.frame()).not.toContain("├─ Agent");
+    expect(ui.frame()).not.toContain("├─ builder");
   } finally { ui.cleanup(); }
 });
 
