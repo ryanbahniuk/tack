@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { agentDisplayStatus, sessionActive, sessionAgentsRunning, sessionLive, sessionNeedsInput, sessionUnread, sessionWorking } from "../src/cli/liveness";
 import { tmuxSessionName } from "../src/session/tmux";
 import type { AgentRow, SessionRow } from "../src/db";
+import { roleFields } from "./agent-roles";
 
 const none = new Set<string>();
 const before = "2026-11-14T10:00:00.000Z";
@@ -23,7 +24,7 @@ describe("session activity", () => {
     expect(sessionAgentsRunning([agent("running", null, process.pid)])).toBe(true);
     expect(sessionAgentsRunning([agent("running", null, 2147483646)])).toBe(false);
     expect(sessionAgentsRunning([agent("done", null, process.pid)])).toBe(false);
-    expect(sessionAgentsRunning([{ ...agent("running", null, process.pid), kind: "manual" }])).toBe(false);
+    expect(sessionAgentsRunning([{ ...agent("running", null, process.pid), ...roleFields("manual") }])).toBe(false);
   });
 
   test("a live supervisor or agent makes a session active", () => {
@@ -140,7 +141,7 @@ describe("sessionUnread", () => {
 });
 
 describe("agentDisplayStatus", () => {
-  const fix = { ...agent("done"), kind: "pr_fix", post_fixed_at: "now", fix_outcome: null } as AgentRow;
+  const fix = { ...agent("done"), ...roleFields("pr_fix"), post_fixed_at: "now", fix_outcome: null } as AgentRow;
 
   test("successful runtime completion stays yellow while post-fix is pending", () => {
     expect(agentDisplayStatus({ ...fix, post_fixed_at: null })).toEqual({ label: "pushing", color: "yellow" });
@@ -164,10 +165,10 @@ describe("agentDisplayStatus", () => {
     expect(agentDisplayStatus(fix)).toEqual({ label: "done", color: "green" });
     for (const kind of [null, "pr_fix"] as const) {
       for (const [status, color] of [["pending", "gray"], ["running", "gray"], ["failed", "red"], ["stopped", "gray"]] as const) {
-        expect(agentDisplayStatus({ ...fix, kind, status, post_fixed_at: null })).toEqual({ label: status, color });
+        expect(agentDisplayStatus({ ...fix, ...roleFields(kind), status, post_fixed_at: null })).toEqual({ label: status, color });
       }
-      expect(agentDisplayStatus({ ...fix, kind, status: "running", pid: process.pid })).toEqual({ label: "running", color: "yellow" });
+      expect(agentDisplayStatus({ ...fix, ...roleFields(kind), status: "running", pid: process.pid })).toEqual({ label: "running", color: "yellow" });
     }
-    expect(agentDisplayStatus({ ...fix, kind: null, post_fixed_at: null })).toEqual({ label: "done", color: "green" });
+    expect(agentDisplayStatus({ ...fix, ...roleFields(null), post_fixed_at: null })).toEqual({ label: "done", color: "green" });
   });
 });

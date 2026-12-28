@@ -30,7 +30,7 @@ type PanelSpec = { title: string; lines: React.ReactNode[] };
 
 /** Each panel is indivisible: two borders, a title, then explicit content rows.
  * Use the same budget independently in each full-screen column. */
-export function Insights({ stats, width, rows = 40, height = rows, full = false }: { stats: InsightStats; width: number; rows?: number; height?: number; full?: boolean }) {
+export function Insights({ stats, width, rows = 40, height = rows, full = false, titled = true }: { stats: InsightStats; width: number; rows?: number; height?: number; full?: boolean; titled?: boolean }) {
   const grid = full && width >= 70;
   const column = grid ? Math.floor(width / 2) : width;
   const inner = Math.max(1, column - 4), chartWidth = insightChartWidth(column);
@@ -150,7 +150,7 @@ export function Insights({ stats, width, rows = 40, height = rows, full = false 
   const single: (PanelSpec | "table" | "models" | "repos")[] = [totals!, prs!, repos!, "models", ...(full ? ["table" as const] : []), ...restPrimary, ...restSecondary];
   if (height < 1) return null;
   return <Box width={width} flexDirection="column" flexShrink={0}>
-    <Text bold wrap="truncate">Insights · {stats.range} · all sessions</Text>
+    <Text bold wrap="truncate">{titled ? "Insights · " : ""}{stats.range} · all sessions</Text>
     <Box flexDirection={grid ? "row" : "column"}>
       {grid ? <><Box width={column} flexDirection="column">{renderColumn([totals!, "models", prs!, ...restPrimary])}</Box><Box width={width - column} flexDirection="column">{renderColumn([...secondary, "table"])}</Box></> : <Box width={width} flexDirection="column">{renderColumn(single)}</Box>}
     </Box>

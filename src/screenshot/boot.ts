@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
+import { isScreenshotAgent } from "../db";
 import { dirname, join } from "node:path";
 import type { TackConfig } from "../config/schema";
 import { getAgent, getSession, listAgents, listBootLinks, type BootLink } from "../db";
@@ -55,7 +56,7 @@ function planOf(row: BootLink | undefined): BootPlan | null {
  */
 export async function bootForAgent(config: TackConfig, sessionId: string, agentId: string, extra: string[] = [], deps: BootDeps = {}, agents: Record<string, string> = {}): Promise<AppStatus[]> {
   const agent = getAgent(agentId);
-  if (!agent || agent.session_id !== sessionId || agent.kind !== "screenshot") throw new Error("boot_app is only available to screenshot agents in this session.");
+  if (!agent || agent.session_id !== sessionId || !isScreenshotAgent(agent)) throw new Error("boot_app is only available to screenshot agents in this session.");
   const own = agent.project_name;
   if (!config.projects.find((p) => p.name === own)?.boot) throw new Error(`Project ${own} has no boot configuration, so Tack can't start it.`);
   const boot = deps.boot ?? bootSession;

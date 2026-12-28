@@ -1,4 +1,5 @@
 import { cleanCapture } from "../session/inbox";
+import { isScreenshotAgent } from "../db";
 import React from "react";
 import { Box, Text } from "ink";
 import { selectAgentsToRevive } from "../session/restart";
@@ -11,7 +12,7 @@ export function nextLayout(layout: Layout): Layout {
   return ({ inbox: "board", board: "split", split: "list", list: "insights", insights: "inbox" } as const)[layout];
 }
 export function screenshotAwaitingAttach(agent: AgentRow): boolean {
-  return agent.kind === "screenshot" && (agent.status === "pending" || agent.status === "running") && agent.activity === SCREENSHOT_WAITING_FOR_ATTACH;
+  return isScreenshotAgent(agent) && (agent.status === "pending" || agent.status === "running") && agent.activity === SCREENSHOT_WAITING_FOR_ATTACH;
 }
 export function waitingScreenshot(row: { agents?: AgentRow[]; prs?: SessionPrRow[] }): { agentId: string; prNumber: number | null } | undefined {
   const agent = (row.agents ?? []).filter(screenshotAwaitingAttach).sort((a, b) => a.created_at.localeCompare(b.created_at))[0];

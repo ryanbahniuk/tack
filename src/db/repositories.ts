@@ -50,13 +50,6 @@ export function updatePrimaryLockPid(sessionId: string, project: string, holder:
 export type SessionStatus = "active" | "on_hold" | "archived";
 export type AgentStatus = "pending" | "running" | "done" | "failed" | "stopped" | "flagged";
 export type CostSource = "runtime" | "pricing" | "routed";
-/** NULL = a normal worker; PR-fix agents update an open PR, while review agents
- * inspect another worker through a configured persona and only report findings.
- * `manual` is a human's hand-edited workspace: a worker-shaped row (own worktree,
- * PR-able) that has no runtime conversation and must never be executed.
- * `screenshot` rows are attended Claude in Chrome sessions on a session PR's head:
- * the human attaches, and Tack's MCP tools boot the app and publish to the PR. */
-export type AgentKind = "pr_fix" | "review" | "manual" | "screenshot";
 export type AgentFixOutcome = "pushed" | "awaiting_signature" | "no_changes" | "push_rejected" | "not_pushed" | "stopped" | "failed";
 /** GitHub's mergeability verdict for a PR. UNKNOWN = not computed yet (retry later). */
 export type PrMergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
@@ -180,10 +173,10 @@ export interface AgentRow {
   /** JSON array of sibling agent ids that must reach a terminal state before this
    * agent starts; the runner self-gates on them. Null when undeclared. */
   depends_on: string | null;
-  /** NULL for a worker; PR-fix agents ship fixes, review agents only report,
-   * manual rows are human workspaces. */
-  kind: AgentKind | null;
   persona: string | null;
+  /** `manual` is a human's hand-edited workspace with no runtime conversation;
+   * `screenshot` is an attended Claude in Chrome session on a session PR's head.
+   * NULL for every runtime-driven agent. */
   workspace_type: "manual" | "screenshot" | null;
   fix_target_pr_id: string | null;
   reviews_agent_id: string | null;
@@ -204,8 +197,8 @@ export interface AgentRow {
   updated_at: string;
 }
 
-export function isPrFixAgent(agent: AgentRow): boolean {
-  return agent.fix_target_pr_id !== null && agent.workspace_type === null;
+export function isPrFixAgent(agent: Pick<AgentRow, "fix_target_pr_id" | "workspace_type">): boolean {
+  return agent.fix_target_pr_id != null && !agent.workspace_type;
 }
 
 export const MONITOR_PERSONA = "monitor";
@@ -214,8 +207,25 @@ export function isMonitorAgent(agent: Pick<AgentRow, "persona">): boolean {
   return agent.persona === MONITOR_PERSONA;
 }
 
-export function isReviewAgent(agent: AgentRow): boolean {
-  return agent.workspace_type === null && !isPrFixAgent(agent) && (agent.reviews_agent_id !== null || agent.session_pr_id !== null);
+export function isReviewAgent(agent: Pick<AgentRow, "fix_target_pr_id" | "workspace_type" | "reviews_agent_id" | "session_pr_id">): boolean {
+  return !agent.workspace_type && !isPrFixAgent(agent) && (agent.reviews_agent_id != null || agent.session_pr_id != null);
+}
+
+export function isManualWorkspace(agent: Pick<AgentRow, "workspace_type">): boolean {
+  return agent.workspace_type === "manual";
+}
+
+export function isScreenshotAgent(agent: Pick<AgentRow, "workspace_type">): boolean {
+  return agent.workspace_type === "screenshot";
+}
+
+export type AgentRole = "pr_fix" | "review" | "manual" | "screenshot";
+
+/** A display and wire label derived from the row; NULL for an ordinary worker. */
+export function agentRole(agent: Pick<AgentRow, "fix_target_pr_id" | "workspace_type" | "reviews_agent_id" | "session_pr_id">): AgentRole | null {
+  if (agent.workspace_type) return agent.workspace_type;
+  if (isPrFixAgent(agent)) return "pr_fix";
+  return isReviewAgent(agent) ? "review" : null;
 }
 
 export interface SharedContextRow {
@@ -589,8 +599,10 @@ export function createAgent(input: {
   touches?: string[] | null;
   /** Sibling agent ids that must finish before this agent starts. */
   dependsOn?: string[] | null;
-  /** Reviewers report findings; PR-fix agents update an existing PR. NULL is a worker. */
-  kind?: AgentKind | null;
+  /** PR-fix agents update an existing PR (`sessionPrId`); reviewers report findings
+   * on `sessionPrId` or `reviewsAgentId`. */
+  prFix?: boolean;
+  workspaceType?: "screenshot" | null;
   persona?: string | null;
   reviewsAgentId?: string | null;
   /** The session PR a `pr_fix` agent is fixing. */
@@ -601,9 +613,10 @@ export function createAgent(input: {
   const db = getDb();
   const now = nowIso();
   const id = shortId("agt");
+  const prFix = !input.workspaceType && (input.prFix || !!input.fixOrigin);
   db.prepare(
-    `INSERT INTO agents (id, session_id, project_name, status, model, runtime, prompt_ref, touches, depends_on, kind, persona, workspace_type, reviews_agent_id, session_pr_id, fix_target_pr_id, fix_origin, created_at, updated_at)
-     VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO agents (id, session_id, project_name, status, model, runtime, prompt_ref, touches, depends_on, persona, workspace_type, reviews_agent_id, session_pr_id, fix_target_pr_id, fix_origin, created_at, updated_at)
+     VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.sessionId,
@@ -613,18 +626,17 @@ export function createAgent(input: {
     input.promptRef ?? null,
     input.touches && input.touches.length ? JSON.stringify(input.touches) : null,
     input.dependsOn && input.dependsOn.length ? JSON.stringify(input.dependsOn) : null,
-    input.kind ?? null,
-    input.kind === "manual" || input.kind === "screenshot" ? null : input.kind === "pr_fix" || input.fixOrigin ? "builder" : input.persona ?? "builder",
-    input.kind === "manual" || input.kind === "screenshot" ? input.kind : null,
+    input.workspaceType ? null : prFix ? "builder" : input.persona ?? "builder",
+    input.workspaceType ?? null,
     input.reviewsAgentId ?? null,
     input.sessionPrId ?? null,
-    input.kind === "pr_fix" || input.fixOrigin ? input.sessionPrId ?? null : null,
+    prFix ? input.sessionPrId ?? null : null,
     input.fixOrigin ?? null,
     now,
     now,
   );
   // A new fix record is its first run; requeued records record later runs via `insertPrFixRun`.
-  if (input.kind === "pr_fix" || input.fixOrigin)
+  if (prFix)
     insertPrFixRun(id, input.sessionPrId ?? null, input.fixOrigin ?? null, now,
       { runtime: input.runtime ?? null, model: input.model ?? null, lineage: "fresh" });
   return getAgent(id)!;
@@ -649,8 +661,8 @@ export function createManualAgent(input: {
   const now = nowIso();
   getDb()
     .prepare(
-      `INSERT INTO agents (id, session_id, project_name, status, kind, workspace_type, worktree_path, branch, diff_base, session_pr_id, created_at, updated_at)
-       VALUES (?, ?, ?, 'done', 'manual', 'manual', ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO agents (id, session_id, project_name, status, workspace_type, worktree_path, branch, diff_base, session_pr_id, created_at, updated_at)
+       VALUES (?, ?, ?, 'done', 'manual', ?, ?, ?, ?, ?, ?)`,
     )
     .run(input.id, input.sessionId, input.projectName, input.worktreePath, input.branch, input.diffBase, input.sessionPrId ?? null, now, now);
   return getAgent(input.id)!;
@@ -1078,14 +1090,6 @@ export function setSessionPrWatchPid(sessionId: string, pid: number | null): voi
     .run(pid, nowIso(), sessionId);
 }
 
-/** Tags an existing agent with a kind and/or the session PR it serves. `createAgent`
- * takes both up front; this is for callers that need to retag after the fact. */
-export function setAgentKind(id: string, kind: AgentKind | null, sessionPrId: string | null): void {
-  getDb()
-    .prepare(`UPDATE agents SET kind = ?, session_pr_id = ?, workspace_type = ?, fix_target_pr_id = ?, fix_origin = CASE WHEN ? THEN fix_origin ELSE NULL END, persona = CASE WHEN ? IS NOT NULL THEN NULL ELSE COALESCE(persona, 'builder') END, updated_at = ? WHERE id = ?`)
-    .run(kind, sessionPrId, kind === "manual" || kind === "screenshot" ? kind : null, kind === "pr_fix" ? sessionPrId : null, kind === "pr_fix" ? 1 : 0, kind === "manual" || kind === "screenshot" ? kind : null, nowIso(), id);
-}
-
 /** Every `pr_fix` agent spawned for one session PR, oldest first. */
 export function listPrFixAgents(sessionPrId: string): AgentRow[] {
   return getDb()
@@ -1219,12 +1223,14 @@ export function listPrFixRuns(agentId: string): PrFixRunRow[] {
 export type PrFixReuseSnapshot = Pick<AgentRow,
   "id" | "status" | "model" | "runtime" | "error" | "pid" | "finished_at" | "updated_at" | "diff_base" |
   "continuation_prompt_ref" | "continuation_started_at" | "post_fixed_at" | "fix_outcome" |
-  "fix_pushed_sha" | "fix_origin" | "resume_ref" | "continues_agent_id" | "worktree_path" | "branch">;
+  "fix_pushed_sha" | "fix_origin" | "resume_ref" | "continues_agent_id" | "worktree_path" | "branch" |
+  "touches" | "depends_on">;
 
 const PR_FIX_SNAPSHOT_COLUMNS = [
   "status", "model", "runtime", "error", "pid", "finished_at", "updated_at", "diff_base",
   "continuation_prompt_ref", "continuation_started_at", "post_fixed_at", "fix_outcome",
   "fix_pushed_sha", "fix_origin", "resume_ref", "continues_agent_id", "worktree_path", "branch",
+  "touches", "depends_on",
 ] as const;
 
 /**
@@ -1232,14 +1238,18 @@ const PR_FIX_SNAPSHOT_COLUMNS = [
  * ended (done, failed or stopped), the way `prepareContinuation` queues a worker: a
  * new continuation prompt, pending, the chosen model/runtime, and the per-run
  * fields (error, post-fix latch, outcome, pushed sha) cleared so the record reads
- * as busy and in flight. Which conversation the run gets is decided afterwards by
+ * as busy and in flight. `touches` and `dependsOn` are replaced, never merged, so a
+ * run without them (every watcher run) clears the previous run's. Which conversation the run gets is decided afterwards by
  * the caller. Guarded on the record still being post-fixed so two claimers can't
  * both take it. Returns the prior values for `restorePrFixAgent`, or null when the
  * record was no longer claimable. Call inside the caller's transaction.
  */
 export function claimPrFixAgentForReuse(
   id: string,
-  next: { continuationPromptRef: string; model: string; runtime: RuntimeKind; origin: "auto" | "supervisor" | "dependency" },
+  next: {
+    continuationPromptRef: string; model: string; runtime: RuntimeKind; origin: "auto" | "supervisor" | "dependency";
+    touches?: string[] | null; dependsOn?: string[] | null;
+  },
 ): PrFixReuseSnapshot | null {
   const db = getDb();
   const before = db
@@ -1250,10 +1260,13 @@ export function claimPrFixAgentForReuse(
     .prepare(
       `UPDATE agents SET continuation_prompt_ref = ?, continuation_started_at = NULL, model = ?, runtime = ?, error = NULL,
               status = 'pending', finished_at = NULL, post_fixed_at = NULL, fix_outcome = NULL,
-              fix_pushed_sha = NULL, fix_origin = ?, updated_at = ?
+              fix_pushed_sha = NULL, fix_origin = ?, touches = ?, depends_on = ?, updated_at = ?
         WHERE id = ? AND fix_target_pr_id IS NOT NULL AND post_fixed_at IS NOT NULL AND status NOT IN ('pending', 'running')`,
     )
-    .run(next.continuationPromptRef, next.model, next.runtime, next.origin, nowIso(), id);
+    .run(next.continuationPromptRef, next.model, next.runtime, next.origin,
+      next.touches?.length ? JSON.stringify(next.touches) : null,
+      next.dependsOn?.length ? JSON.stringify(next.dependsOn) : null,
+      nowIso(), id);
   return claimed.changes ? before : null;
 }
 

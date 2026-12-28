@@ -9,7 +9,7 @@ import { INBOX_HINT, focusHint } from "../dashboard-focus";
 import { useSessionActions } from "./actions";
 import { Footer, cycleLayout, footerHeight, handleNavigation, type ViewProps } from "./common";
 import { StatusLine } from "./components";
-import { useRows, useShared, useTerminalSize, useVisible } from "./hooks";
+import { useKeyBar, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
 import { TodosView } from "./todos-view";
 import { RemoteView } from "./remote-view";
 
@@ -31,6 +31,7 @@ export function InboxView({ config, host, initialNotice, remoteOptions }: ViewPr
   const [capture, setCapture] = useState("");
   const [inline, setInline] = useState<"todos" | "remote" | null>(null);
   const open = (view: "todos" | "remote") => { if (!host.openWindow(view)) setInline(view); };
+  useKeyBar(host, INBOX_HINT);
   const actions = useSessionActions({ view: "inbox", config, host, rows, refresh, selected, state, update, height: size.rows, visible, initialNotice });
 
   const lastAnswerAt = Math.max(0, ...[...answered.values()].map(entry => entry.at));
@@ -121,12 +122,13 @@ export function InboxView({ config, host, initialNotice, remoteOptions }: ViewPr
   if (inline === "todos") return <TodosView config={config} host={host} onBack={() => setInline(null)} />;
   if (inline === "remote") return <RemoteView config={config} host={host} remoteOptions={remoteOptions} onBack={() => setInline(null)} />;
 
-  const footer = size.rows >= 16 ? [`${INBOX_HINT}${focusHint(state.prefix, state.nested)}`] : [];
-  const height = Math.max(0, size.rows - 2 - (actions.shownGlobal ? 1 : 0) - (footer.length ? footerHeight(footer, size.columns) + 1 : 0));
+  const footer = !host.inDashboard && size.rows >= 16 ? [`${INBOX_HINT}${focusHint(state.prefix, state.nested)}`] : [];
+  const headingRows = host.inDashboard ? 0 : 1;
+  const height = Math.max(0, size.rows - 1 - headingRows - (actions.shownGlobal ? 1 : 0) - (footer.length ? footerHeight(footer, size.columns) + 1 : 0));
   const selectedAnsweredAt = selected ? inboxAnsweredAt(answered, selected.session) : null;
   return (
     <Box flexDirection="column" width={size.columns} maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
-      <Text bold>Inbox</Text>
+      {headingRows ? <Text bold>Inbox</Text> : null}
       {actions.shownGlobal ? <StatusLine status={actions.shownGlobal} frame={actions.frame} /> : null}
       <Inbox
         screenshot={selected && inboxDetail(selected.session)?.kind !== "screenshot" ? waitingScreenshot(selected) : undefined}

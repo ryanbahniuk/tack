@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { agentRole } from "../../db";
+import { isManualWorkspace } from "../../db";
 import { Box, Text } from "ink";
 import type { Key } from "ink";
 import { existsSync } from "node:fs";
@@ -288,10 +290,10 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
     const prs = listSessionPrs(sessionId);
     const markers: Record<string, string> = {};
     for (const a of agents) {
-      if (a.kind !== "manual" || !a.worktree_path || !existsSync(a.worktree_path)) continue;
+      if (!isManualWorkspace(a) || !a.worktree_path || !existsSync(a.worktree_path)) continue;
       try { markers[a.id] = workspaceMarker(manualWorkspaceRisk(a, prs)); } catch { /* marker is cosmetic */ }
     }
-    const options = shellPickerOptions({ projects: config?.projects.map(p => p.name) ?? [], agents: agents.filter(a => a.kind !== "manual" || a.worktree_path !== primaryWorktreePath(sessionId, a.project_name)), prs, exists: existsSync, markers });
+    const options = shellPickerOptions({ projects: config?.projects.map(p => p.name) ?? [], agents: agents.filter(a => !isManualWorkspace(a) || a.worktree_path !== primaryWorktreePath(sessionId, a.project_name)), prs, exists: existsSync, markers });
     const primaries: ShellOption[] = editWorkspaceCandidates(agents, existsSync).filter(a => a.worktree_path === primaryWorktreePath(sessionId, a.project_name)).map(a => {
       const lock = getPrimaryLock(sessionId, a.project_name);
       const pr = prs.find(p => p.id === a.session_pr_id);
@@ -877,7 +879,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
         if (!a) return;
         const target = agentViewTarget(a, existsSync);
         if (target.kind === "none") {
-          setRowStatus(pickerView.session.id, "info", a.kind === "manual" ? `${a.id} is a workspace with no agent output · e to edit · T for a shell` : `agent ${a.id} has no output yet`);
+          setRowStatus(pickerView.session.id, "info", isManualWorkspace(a) ? `${a.id} is a workspace with no agent output · e to edit · T for a shell` : `agent ${a.id} has no output yet`);
           return;
         }
         if (target.kind === "follow") {
@@ -935,7 +937,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   if (createHostPick !== null) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Create session · choose host</Text>{["local", ...(config?.hosts ?? []).map(h => h.name)].map((host, i) => <Text key={host} color={i === createHostPick ? "cyan" : undefined}>{i === createHostPick ? "❯ " : "  "}{host}</Text>)}</Picker>;
   if (frontendPick) return <Picker hint="j/k move · enter open · a open all · esc/q cancel"><Text bold>Open app · {frontendPick.sessionId}</Text>{frontendPick.apps.map((app, i) => <Text key={app.project} color={i === frontendPick.cursor ? "cyan" : undefined}>{i === frontendPick.cursor ? "❯ " : "  "}{app.project} · {app.url}</Text>)}</Picker>;
 
-  if (bootPick) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => { const prs = rows.find(r => r.session.id === bootPick.session)?.prs ?? []; const number = (prs.find(p => p.id === a.session_pr_id) ?? prs.find(p => p.agent_id === a.id))?.number; return <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {a.kind ?? "worker"} · {a.branch ?? "unknown branch"}{number != null ? ` · #${number}` : ""} · {a.worktree_path}</Text>; })}</Picker>;
+  if (bootPick) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => { const prs = rows.find(r => r.session.id === bootPick.session)?.prs ?? []; const number = (prs.find(p => p.id === a.session_pr_id) ?? prs.find(p => p.agent_id === a.id))?.number; return <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {agentRole(a) ?? "worker"} · {a.branch ?? "unknown branch"}{number != null ? ` · #${number}` : ""} · {a.worktree_path}</Text>; })}</Picker>;
 
   if (personaPick) return <Picker hint="j/k move · enter review · esc/q cancel"><Text bold>Review {personaPick.sessionId}{personaPick.prId ? ` · #${rows.find(r => r.session.id === personaPick.sessionId)?.prs.find(p => p.id === personaPick.prId)?.number ?? "?"}` : ""} · choose a persona</Text>{personaPick.options.map((p, i) => <Text key={p} color={i === personaPick.cursor ? "cyan" : undefined}>{i === personaPick.cursor ? "❯ " : "  "}{p}</Text>)}</Picker>;
 

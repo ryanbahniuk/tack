@@ -26,10 +26,10 @@ describe("selectAgentsToRevive", () => {
       ["failure without error", { status: "failed", error: null }, false],
       ["done", { status: "done", pid: 1 }, false],
       ["stopped", { status: "stopped", pid: 1 }, false],
-      ["manual orphan", { status: "running", pid: 1, kind: "manual" }, false],
-      ["manual transient", { status: "failed", error: "Connection error", kind: "manual" }, false],
-      ["pr_fix orphan (watcher owns it)", { status: "running", pid: 1, kind: "pr_fix" }, false],
-      ["review orphan", { status: "running", pid: 1, kind: "review" }, true],
+      ["manual orphan", { status: "running", pid: 1, workspace_type: "manual" }, false],
+      ["manual transient", { status: "failed", error: "Connection error", workspace_type: "manual" }, false],
+      ["pr_fix orphan (watcher owns it)", { status: "running", pid: 1, fix_target_pr_id: "pr_test" }, false],
+      ["review orphan", { status: "running", pid: 1, reviews_agent_id: "agt_reviewed" }, true],
     ];
     for (const [name, over, expected] of cases) {
       expect({ name, revived: selectAgentsToRevive([row(over)], probes).length === 1 }).toEqual({ name, revived: expected });

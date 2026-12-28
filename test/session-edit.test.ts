@@ -23,9 +23,9 @@ describe("resolveEditTarget", () => {
   });
   test("lists each primary once alongside scratch workspaces", () => {
     const path = primaryWorktreePath(base.session_id, "test");
-    const a = agent({ worktree_path: path, kind: "screenshot" });
-    const b = agent({ id: "agt_two", worktree_path: path, kind: "pr_fix" });
-    const scratch = agent({ id: "agt_three", kind: "manual" });
+    const a = agent({ worktree_path: path, workspace_type: "screenshot" });
+    const b = agent({ id: "agt_two", worktree_path: path, fix_target_pr_id: "pr_test" });
+    const scratch = agent({ id: "agt_three", workspace_type: "manual" });
     const worker = agent({ id: "agt_four", worktree_path: "/worker" });
     const candidates = editWorkspaceCandidates([a, b, scratch, worker], () => true);
     expect(candidates).toEqual([b, scratch]);

@@ -26,9 +26,9 @@ describe("boot recipes", () => {
     expect(() => buildPlan({ run: "echo {missing}" }, ctx)).toThrow("missing");
   });
   test("worktrees resolve with explicit selection", () => {
-    const a = { id: "a", project_name: "web", worktree_path: "/a", kind: "manual" } as AgentRow;
-    const b = { ...a, id: "b", kind: null, worktree_path: "/b" } as AgentRow;
-    const fix = { ...a, id: "c", kind: "pr_fix" } as AgentRow;
+    const a = { id: "a", project_name: "web", worktree_path: "/a", workspace_type: "manual" } as AgentRow;
+    const b = { ...a, id: "b", workspace_type: null, worktree_path: "/b" } as AgentRow;
+    const fix = { ...a, id: "c", fix_target_pr_id: "pr_test" } as AgentRow;
     expect(resolveBootTarget([a, fix], "web", undefined, () => true).ok).toBe(true);
     expect(resolveBootTarget([a, b], "web", undefined, () => true).ok).toBe(false);
     expect(resolveBootTarget([a, b], "web", "b", () => true).ok).toBe(true);

@@ -6,11 +6,12 @@ import { render } from "ink";
 import { Dashboard } from "./dashboard-view";
 import { createAgent, createSession, deleteSession, setAgentPid, setAgentStatus } from "../src/db";
 import * as repositories from "../src/db/repositories";
+import { createRoleAgent, type TestRole } from "./agent-roles";
 
 test("dashboard shows working for running agents, ignoring manual and screenshot ones, until they finish", async () => {
   const sessions = Array.from({ length: 4 }, () => createSession({}));
-  const start = (i: number, kind: "pr_fix" | "review" | "manual" | "screenshot" | null) => {
-    const agent = createAgent({ sessionId: sessions[i]!.id, projectName: "demo", kind });
+  const start = (i: number, role: TestRole) => {
+    const agent = createRoleAgent({ sessionId: sessions[i]!.id, projectName: "demo" }, role);
     setAgentStatus(agent.id, "running");
     setAgentPid(agent.id, process.pid);
     return agent;

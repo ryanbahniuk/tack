@@ -109,7 +109,7 @@ its own read directories (`src/runtimes/claude.ts:prepareInteractive`).
 
 ## Worktree agent and continuation
 
-A `spawn_agent` run, or a direct `tack agent` run (`kind` null). `continue_agent` resumes
+A `spawn_agent` run, or a direct `tack agent` run (no `workspace_type`, PR-fix target or review target). `continue_agent` resumes
 the same row, conversation and worktree with the same posture.
 
 Sources: `src/agent/execute.ts:runAgent`, `src/agent/continue.ts:prepareContinuation`,
@@ -174,7 +174,7 @@ inherited environment (`src/agent/task.ts:runAgentTask`).
 
 ## PR-fix agent
 
-`kind` `pr_fix`, started by PR watch or `fix_pr`. Posture and sandbox match the worktree
+`fix_target_pr_id` set (`isPrFixAgent`), started by PR watch, `fix_pr` or `spawn_agent` with `sessionPrId`. Posture and sandbox match the worktree
 agent. It works from the PR's current head.
 
 Sources: `src/prwatch/watch.ts`, `src/prwatch/prompt.ts`, `src/mcp/coordination-server.ts`.
@@ -208,7 +208,7 @@ to the agent (`src/prwatch/prompt.ts`), with the same network caveat as above.
 
 ## Persona review
 
-`kind` `review`. Only a human starts one: `tack session review`, `/review`, the dashboard,
+A `reviews_agent_id` or review `session_pr_id` (`isReviewAgent`). Only a human starts one: `tack session review`, `/review`, the dashboard,
 ops `start_review`, or `review_agent` on explicit request
 (`src/session/review.ts:startPersonaReview`, `startRemoteReview`). "Only on explicit
 request" is an instruction to the supervisor and ops models.
@@ -275,7 +275,7 @@ The runtime's read-only posture with the agent sandbox; no `writePaths`, no `run
 
 ## Verification session
 
-`kind` `screenshot`, started by `verify_pr` / `screenshot_pr` or `tack session verify`.
+`workspace_type` `screenshot`, started by `verify_pr` / `screenshot_pr` or `tack session verify`.
 
 Sources: `src/session/screenshot.ts:startScreenshot`, `src/screenshot/session.ts`,
 `src/screenshot/url.ts`, `src/screenshot/tools.ts`.
@@ -310,7 +310,7 @@ untrusted PR before verifying it.
 
 ## Manual workspace
 
-`kind` `manual`: a worktree the human edits by hand (`src/session/manual.ts`).
+`workspace_type` `manual`: a worktree the human edits by hand (`src/session/manual.ts`).
 
 - **Agents can't touch it through Tack.** It is never run, resumed, continued or reviewed
   (`src/session/manual.ts:MANUAL_NOT_RUNNABLE`, `src/agent/continue.ts`,

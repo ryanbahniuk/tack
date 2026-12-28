@@ -1,4 +1,5 @@
 import { triggerJiraWatch } from "../jirawatch/watch";
+import { isManualWorkspace } from "../db";
 import { isSessionOpen } from "../db";
 import { computePreflight } from "../agent/preflight";
 import { commitSubject } from "../worktree/commit-message";
@@ -626,7 +627,7 @@ export function prLineageHead(pr: SessionPrRow, asOf?: AgentRow): AgentRow | nul
   const author = pr.agent_id ? getAgent(pr.agent_id) : null;
   return listPrFixAgents(pr.id).map(a => a.id === asOf?.id ? asOf : a).reverse().find(a =>
     a.status === "done" && !UNUSABLE_FIX_OUTCOMES.has(a.fix_outcome ?? "")
-  ) ?? (author?.kind === "manual" || (author && isMonitorAgent(author)) ? null : author);
+  ) ?? (author && (isManualWorkspace(author) || isMonitorAgent(author)) ? null : author);
 }
 
 /** The config/caller gate on carrying any conversation over (reuse or continue). */
@@ -683,9 +684,9 @@ export async function prContinuationDecision(pr: SessionPrRow, model: Model, con
   const gate = conversationReuseGate(config, fresh);
   if (gate) return fallback(gate);
   const head = prLineageHead(pr, asOf);
-  if (!head) return fallback(pr.agent_id && getAgent(pr.agent_id)?.kind === "manual" ? "manual workspace has no conversation" : "no lineage head");
+  if (!head) return fallback(pr.agent_id && getAgent(pr.agent_id)?.workspace_type === "manual" ? "manual workspace has no conversation" : "no lineage head");
   // A PR opened from a human's manual workspace has no conversation to resume.
-  if (head.kind === "manual") return fallback("manual workspace has no conversation");
+  if (isManualWorkspace(head)) return fallback("manual workspace has no conversation");
   const why = conversationIneligibility(head, pr, model, config);
   if (why) return fallback(why);
   if (head.worktree_path === primaryWorktreePath(head.session_id, head.project_name))
@@ -777,6 +778,9 @@ async function startPrFixRun(
     guidance?: string;
     forceFresh?: boolean;
     conversation?: import("./prompt").PrFixConversation;
+    /** Supervisor-declared coordination for this run; omitted (and so cleared on a requeue) for watcher runs. */
+    touches?: string[];
+    dependsOn?: string[];
   },
 ): Promise<{
   agent: AgentRow; items: number; continued: string | null; lineage: PrFixLineage; requeued: boolean;
@@ -827,12 +831,14 @@ async function startPrFixRun(
       conversation: opts.conversation,
     });
     const latest = listPrFixAgents(pr.id).at(-1);
+    if (latest && opts.dependsOn?.includes(latest.id)) throw new Error(`A PR fix cannot depend on its own fix agent ${latest.id}.`);
     let requeued: { snapshot: PrFixReuseSnapshot; prior: AgentRow; runId: string } | null = null;
     let agentId: string;
     if (latest) {
       const ref = writeContinuationPrompt(session.id, latest.id, uuid(), prompt);
       const snapshot = claimPrFixAgentForReuse(latest.id,
-        { continuationPromptRef: ref, model: model.key, runtime: model.runtime, origin: opts.origin });
+        { continuationPromptRef: ref, model: model.key, runtime: model.runtime, origin: opts.origin,
+          touches: opts.touches ?? null, dependsOn: opts.dependsOn ?? null });
       if (!snapshot) throw new Error("A PR fix is already running or awaiting post-fix.");
       const runId = insertPrFixRun(latest.id, pr.id, opts.origin, undefined, { runtime: model.runtime, model: model.key }).id;
       requeued = { snapshot, prior: latest, runId };
@@ -843,9 +849,11 @@ async function startPrFixRun(
         project,
         model,
         prompt,
-        kind: "pr_fix",
+        prFix: true,
         sessionPrId: pr.id,
         fixOrigin: opts.origin,
+        touches: opts.touches,
+        dependsOn: opts.dependsOn,
       }).id;
     }
     clearPrDescription(session.id, agentId, "proposed");

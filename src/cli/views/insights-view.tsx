@@ -3,9 +3,10 @@ import { Box, useInput } from "ink";
 import { Insights, insightChartWidth } from "../insights";
 import { readInsights } from "../stats";
 import { useSessionActions } from "./actions";
+import { INSIGHTS_HINT } from "../dashboard-focus";
 import { handleGlobalKey, handleNavigation, type ViewProps } from "./common";
 import { StatusLine } from "./components";
-import { layoutOf, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
+import { layoutOf, useKeyBar, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
 import { TicketsView } from "./tickets";
 import { TodosView } from "./todos-view";
 import { RemoteView } from "./remote-view";
@@ -38,6 +39,7 @@ export function InsightsView({ config, host, initialNotice, remoteOptions }: Vie
   const selected = rows.find((r) => r.session.id === state.sessionId) ?? rows[0];
   const [inline, setInline] = useState<"tickets" | "todos" | "remote" | null>(null);
   const open = (view: "tickets" | "todos" | "remote") => { if (!host.openWindow(view)) setInline(view); };
+  useKeyBar(host, INSIGHTS_HINT);
   const actions = useSessionActions({ view: "insights", config, host, rows, refresh, selected, state, update, height: size.rows, visible, initialNotice });
   actions.setOpenTickets(() => open("tickets"));
 
@@ -58,7 +60,7 @@ export function InsightsView({ config, host, initialNotice, remoteOptions }: Vie
   return (
     <Box flexDirection="column" width={size.columns} maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
       {actions.shownGlobal ? <StatusLine status={actions.shownGlobal} frame={actions.frame} /> : null}
-      <Insights stats={stats} width={width} rows={size.rows} height={Math.max(0, size.rows - 1 - statusRows)} full={full} />
+      <Insights stats={stats} width={width} rows={size.rows} height={Math.max(0, size.rows - 1 - statusRows)} full={full} titled={!host.inDashboard} />
     </Box>
   );
 }

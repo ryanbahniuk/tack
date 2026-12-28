@@ -13,6 +13,7 @@ import * as opener from "../src/cli/open-url";
 import * as clipboard from "../src/cli/clipboard";
 import * as prwatch from "../src/prwatch/watch";
 import * as prfix from "../src/session/pr-fix";
+import { HOLD_HINT, INBOX_HINT, KEY_HINT, boardFooterHint } from "../src/cli/dashboard-focus";
 
 async function mount(view: "sessions" | "prs" | "hold" | "inbox", columns = 120, rows = 30, { secondPr = false, feedback = 0, host = {} as Partial<ViewHost> } = {}) {
   const active = createSession({}), held = createSession({});
@@ -228,4 +229,67 @@ test("a monitor flag is its own Inbox item beside a pending plan, and y approves
     getDb().prepare("DELETE FROM run_flags WHERE session_id = ?").run(ui.active.id);
     ui.cleanup();
   }
+});
+
+const headings = { sessions: /^Sessions$/m, prs: /^Open PRs$/m, hold: /^On hold$/m, inbox: /^Inbox$/m } as const;
+
+for (const view of ["sessions", "prs", "hold", "inbox"] as const) {
+  test(`the ${view} view leaves its title to the pane border and its keys to the bar inside the dashboard`, async () => {
+    const ui = await mount(view, 200, 40, { host: { inDashboard: true } });
+    try {
+      expect(ui.text()).not.toMatch(headings[view]);
+      expect(ui.text()).not.toContain("q quit");
+    } finally { ui.cleanup(); }
+  });
+  test(`the ${view} view keeps its own title outside the dashboard`, async () => {
+    const ui = await mount(view, 200, 40);
+    try {
+      expect(ui.text()).toMatch(headings[view]);
+    } finally { ui.cleanup(); }
+  });
+}
+
+test("the sessions stats line stays in the dashboard pane", async () => {
+  const ui = await mount("sessions", 200, 40, { host: { inDashboard: true } });
+  try {
+    expect(ui.text()).toContain("Tack · board");
+  } finally { ui.cleanup(); }
+});
+
+test("each board view publishes its own keys for the bar", async () => {
+  const published = new Map<string, string[]>();
+  for (const view of ["sessions", "hold", "prs", "inbox"] as const) {
+    const hints: string[] = [];
+    const ui = await mount(view, 200, 40, { host: { inDashboard: true, publishKeys: hint => { hints.push(hint); } } });
+    try { published.set(view, hints); } finally { ui.cleanup(); }
+  }
+  expect(published.get("sessions")).toEqual([KEY_HINT]);
+  expect(published.get("hold")).toEqual([HOLD_HINT]);
+  expect(published.get("hold")![0]).toContain("h unhold");
+  expect(published.get("prs")).toEqual([boardFooterHint("prs", true)]);
+  expect(published.get("inbox")).toEqual([INBOX_HINT]);
+  for (const hints of published.values()) expect(hints.join()).not.toContain("focus");
+});
+
+test("the PR view's published auto-fix label follows the selected PR", async () => {
+  const hints: string[] = [];
+  const ui = await mount("prs", 200, 40, { secondPr: true, host: { inDashboard: true, publishKeys: hint => { hints.push(hint); } } });
+  try {
+    getDb().prepare("UPDATE session_prs SET pr_fix_enabled = 0 WHERE id = ?").run(ui.pr.id);
+    await Bun.sleep(1100);
+    await ui.press("j");
+    expect(ui.text()).toContain("› #42");
+    expect(hints.at(-1)).toContain("f auto-fix: off→on");
+    await ui.press("k");
+    expect(hints.at(-1)).toContain("f auto-fix: on→off");
+    expect(hints.filter((hint, i) => hint === hints[i - 1])).toEqual([]);
+  } finally { ui.cleanup(); }
+});
+
+test("a confirmation prompt still shows in the dashboard pane", async () => {
+  const ui = await mount("prs", 200, 40, { host: { inDashboard: true } });
+  try {
+    await ui.press("S");
+    expect(ui.text()).toContain("Squash #42 onto main and force-push?");
+  } finally { ui.cleanup(); }
 });

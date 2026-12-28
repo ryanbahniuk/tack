@@ -55,7 +55,7 @@ test("a PR fix waits on the same pending record while its primary is held", asyn
   const session = createSession({ title: "locked fix" });
   upsertSessionPr({ sessionId: session.id, projectName: "app", number: 7, url: `${PR_URL}/${session.id}`, state: "open", headBranch: "pr" });
   const pr = listSessionPrs(session.id)[0]!;
-  const agent = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id, model: "test" });
+  const agent = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id, model: "test" });
   const cfg = { projects: [{ name: "app", path: "/missing-primary-test" }], models: [{ key: "test", id: "test", runtime: "codex" }], roles: { agent: ["test"] }, prWatch: { enabled: false } } as unknown as TackConfig;
   expect(acquirePrimaryLock(session.id, "app", "human", process.pid, "manual").ok).toBe(true);
   const running = runAgentToCompletion(agent.id, cfg, { preflight: { modelKey: "test", runtime: "codex", bin: "codex", version: "test", modelOffered: true } });
@@ -520,7 +520,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     const sessionId = (getDb().prepare(`SELECT session_id FROM session_prs WHERE id = ?`).get(prId) as {
       session_id: string;
     }).session_id;
-    const a = createAgent({ sessionId, projectName: "app", kind: "pr_fix", sessionPrId: prId, fixOrigin: opts.origin });
+    const a = createAgent({ sessionId, projectName: "app", prFix: true, sessionPrId: prId, fixOrigin: opts.origin });
     if (status !== "pending") setAgentStatus(a.id, status);
     if (opts.postFixed) markAgentPostFixed(a.id);
     return a;
@@ -616,7 +616,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
         agentId: failed.id, requeued: true, lineage: "fresh", continued: null, fallbackReason: "fresh requested",
       });
       const agent = getAgent(failed.id)!;
-      expect(agent).toMatchObject({ kind: "pr_fix", session_pr_id: prId, fix_origin: "supervisor", status: "pending", runtime: "codex", model: "test" });
+      expect(agent).toMatchObject({ fix_target_pr_id: prId, session_pr_id: prId, fix_origin: "supervisor", status: "pending", runtime: "codex", model: "test" });
       expect(readFileSync(agent.continuation_prompt_ref!, "utf8")).toContain("Please rename the widget");
       expect(readFileSync(agent.continuation_prompt_ref!, "utf8")).toContain("> The author already answered.");
       expect(listPrFixAgents(prId)).toHaveLength(1);
@@ -827,7 +827,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
     const db = new Database(":memory:");
     try {
       migrate(db);
-      db.exec(`DROP TABLE pr_fix_runs; DELETE FROM _migrations WHERE version >= 19;
+      db.exec(`DROP TABLE pr_fix_runs; DELETE FROM _migrations WHERE version >= 19; ALTER TABLE agents ADD COLUMN kind TEXT;
         INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('s', 'active', 'then', 'then');
         INSERT INTO agents (id, session_id, project_name, status, kind, session_pr_id, fix_origin, post_fixed_at, fix_outcome, fix_pushed_sha, created_at, updated_at)
           VALUES ('f', 's', 'app', 'done', 'pr_fix', 'p', 'auto', 'later', 'pushed', 'sha', 'then', 'then'),
@@ -853,7 +853,7 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       migrate(db);
       db.exec(`ALTER TABLE pr_fix_runs DROP COLUMN runtime; ALTER TABLE pr_fix_runs DROP COLUMN model;
         ALTER TABLE pr_fix_runs DROP COLUMN lineage; ALTER TABLE pr_fix_runs DROP COLUMN error;
-        DELETE FROM _migrations WHERE version >= 32;
+        DELETE FROM _migrations WHERE version >= 32; ALTER TABLE agents ADD COLUMN kind TEXT;
         INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('s', 'active', 'then', 'then');
         INSERT INTO agents (id, session_id, project_name, status, kind, created_at, updated_at) VALUES ('f', 's', 'app', 'done', 'pr_fix', 'then', 'then');
         INSERT INTO pr_fix_runs (id, agent_id, created_at) VALUES ('fr_f', 'f', 'then');`);
@@ -1041,7 +1041,7 @@ describe("migration v6", () => {
     expect((db.prepare(`SELECT MAX(version) AS v FROM _migrations WHERE version <= 6`).get() as { v: number }).v).toBe(6);
     expect(cols("session_prs")).toEqual(expect.arrayContaining(["mergeable", "base_branch", "head_sha", "checked_at"]));
     expect(cols("sessions")).toContain("pr_watch_pid");
-    expect(cols("agents")).toEqual(expect.arrayContaining(["kind", "session_pr_id", "post_fixed_at"]));
+    expect(cols("agents")).toEqual(expect.arrayContaining(["session_pr_id", "post_fixed_at"]));
     expect(cols("pr_feedback")).toEqual(
       expect.arrayContaining([
         "id",
@@ -1282,7 +1282,7 @@ describe("postFix replies", () => {
     const session = createSession({ title: "post-fix replies" });
     upsertSessionPr({ sessionId: session.id, url: `${PR_URL}/${session.id}`, number: 7, state: "open" });
     const pr = listSessionPrs(session.id)[0]!;
-    const a = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id, runtime });
+    const a = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id, runtime });
     setAgentStatus(a.id, "done");
     const entries = [
       ...(emptyOnly ? [{ id: "IC_silent", kind: "issue_comment", author: "bob", decision: "not_applicable", reply: "  \n" }, { id: "IC_declined", kind: "issue_comment", author: "alice", decision: "declined", reply: "" }] : [{ id: "IC_1", kind: "issue_comment", author: "cursor", decision: "fixed", reply: "Fixed cursor feedback." }]),
@@ -1367,7 +1367,7 @@ describe("postFix replies", () => {
       const session = createSession({ title: "blocked feedback" });
       upsertSessionPr({ sessionId: session.id, url: `${PR_URL}/${session.id}`, number: 7, state: "open" });
       const pr = listSessionPrs(session.id)[0]!;
-      const agent = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id });
+      const agent = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id });
       setAgentStatus(agent.id, "done");
       for (const kind of ["review_thread", "issue_comment", "ci_check"] as const) {
         const row = insertPrFeedback({ sessionPrId: pr.id, sourceId: kind, sourceKind: kind, inReplyTo: "10", bodyRef: writePrFeedbackArtifact(session.id, pr.id, kind, "body", "feedback") });
@@ -1385,7 +1385,7 @@ describe("postFix replies", () => {
       const session = createSession({ title: "CI verdicts" });
       upsertSessionPr({ sessionId: session.id, url: `${PR_URL}/${session.id}`, number: 7, state: "open" });
       const pr = listSessionPrs(session.id)[0]!;
-      const agent = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id });
+      const agent = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id });
       setAgentStatus(agent.id, "done");
       for (const decision of ["declined", "not_applicable", "fixed"] as const) {
         const f = insertPrFeedback({ sessionPrId: pr.id, sourceId: decision, sourceKind: "ci_check", author: "CI", url: PR_URL,
@@ -1472,7 +1472,7 @@ describe("postFix outcomes", () => {
     const session = createSession({ title: "post-fix outcomes" });
     upsertSessionPr({ sessionId: session.id, url: `${PR_URL}/${session.id}`, number: 7, state: "open", headBranch: "pr" });
     const pr = listSessionPrs(session.id)[0]!;
-    const a = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id });
+    const a = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id });
     setAgentStatus(a.id, status);
     const f = insertPrFeedback({ sessionPrId: pr.id, sourceId: "IC_1", sourceKind: "issue_comment" });
     assignPrFeedback([f.id], a.id);
@@ -1694,7 +1694,7 @@ test("v12 adds nullable fix_origin to legacy agents and is idempotent", () => {
         ALTER TABLE agents DROP COLUMN continues_agent_id;
         ALTER TABLE agents DROP COLUMN continuation_prompt_ref; ALTER TABLE agents DROP COLUMN continuation_started_at;
         ALTER TABLE agents DROP COLUMN diff_base;
-      ALTER TABLE sessions DROP COLUMN pr_fix_enabled; ALTER TABLE sessions DROP COLUMN supervisor_config_version; ALTER TABLE sessions DROP COLUMN pr_watch_config_version; ALTER TABLE agents DROP COLUMN persona; ALTER TABLE agents DROP COLUMN reviews_agent_id; ALTER TABLE agents DROP COLUMN review_ref; ALTER TABLE session_prs DROP COLUMN ready_promoted_at; ALTER TABLE sessions DROP COLUMN summary_ref; ALTER TABLE sessions DROP COLUMN summary_at; ALTER TABLE session_prs DROP COLUMN body_ref; DELETE FROM _migrations WHERE version >= 12;
+      ALTER TABLE sessions DROP COLUMN pr_fix_enabled; ALTER TABLE sessions DROP COLUMN supervisor_config_version; ALTER TABLE sessions DROP COLUMN pr_watch_config_version; ALTER TABLE agents DROP COLUMN persona; ALTER TABLE agents DROP COLUMN reviews_agent_id; ALTER TABLE agents DROP COLUMN review_ref; ALTER TABLE session_prs DROP COLUMN ready_promoted_at; ALTER TABLE sessions DROP COLUMN summary_ref; ALTER TABLE sessions DROP COLUMN summary_at; ALTER TABLE session_prs DROP COLUMN body_ref; DELETE FROM _migrations WHERE version >= 12; ALTER TABLE agents ADD COLUMN kind TEXT;
       INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('s', 'active', 'then', 'then');
       INSERT INTO agents (id, session_id, project_name, status, kind, created_at, updated_at)
         VALUES ('a', 's', 'app', 'done', 'pr_fix', 'then', 'then');`);

@@ -15,6 +15,9 @@ interface Migration {
    * `ADD COLUMN IF NOT EXISTS`; this keeps a re-applied migration (tests rewind
    * `_migrations`) a no-op instead of a "duplicate column" error. */
   addColumns?: Array<{ table: string; column: string; type: string }>;
+  /** Reads the legacy `agents.kind` column, which v50 drops. Replaying it after the
+   * drop (tests rewind `_migrations`) restores an empty column first. */
+  readsAgentKind?: boolean;
 }
 
 function copySessionReadmes(db: Database): void {
@@ -427,6 +430,7 @@ const migrations: Migration[] = [
         SELECT 'fr_' || id, id, session_pr_id, fix_origin, created_at, post_fixed_at, fix_outcome, fix_pushed_sha
           FROM agents WHERE kind = 'pr_fix';
     `,
+    readsAgentKind: true,
   },
   { version: 20, name: "pr_dependencies", sql: `
     CREATE TABLE IF NOT EXISTS pr_dependencies (
@@ -631,7 +635,7 @@ const migrations: Migration[] = [
     UPDATE agents SET workspace_type = kind WHERE kind IN ('manual', 'screenshot');
     UPDATE agents SET persona = 'builder' WHERE kind IS NULL OR kind = 'pr_fix';
     UPDATE agents SET fix_origin = 'auto' WHERE kind = 'pr_fix' AND fix_origin IS NULL;
-  ` },
+  `, readsAgentKind: true },
   { version: 48, name: "agent_fix_target", sql: "", addColumns: [
     { table: "agents", column: "fix_target_pr_id", type: "TEXT" },
   ], postSql: `
@@ -640,7 +644,7 @@ const migrations: Migration[] = [
       WHERE kind = 'pr_fix' AND fix_origin = 'auto'
         AND (SELECT origin FROM pr_fix_runs WHERE agent_id = agents.id ORDER BY created_at DESC, rowid DESC LIMIT 1) IS NULL
         AND EXISTS (SELECT 1 FROM pr_fix_runs WHERE agent_id = agents.id);
-  ` },
+  `, readsAgentKind: true },
   { version: 49, name: "run_flags", sql: `
     CREATE TABLE IF NOT EXISTS run_flags (
       id TEXT PRIMARY KEY,
@@ -653,7 +657,17 @@ const migrations: Migration[] = [
       resolved_at TEXT NULL
     );
   ` },
-  { version: 50, name: "session_events", sql: `
+  { version: 50, name: "drop_agent_kind", sql: "", readsAgentKind: true, run: (db) => {
+    db.exec(`
+      UPDATE agents SET workspace_type = kind WHERE kind IN ('manual', 'screenshot') AND workspace_type IS NULL;
+      UPDATE agents SET persona = NULL WHERE workspace_type IS NOT NULL;
+      UPDATE agents SET fix_target_pr_id = session_pr_id WHERE kind = 'pr_fix' AND fix_target_pr_id IS NULL AND workspace_type IS NULL;
+      UPDATE agents SET fix_target_pr_id = NULL WHERE kind IN ('review', 'manual', 'screenshot') OR workspace_type IS NOT NULL;
+      UPDATE agents SET persona = 'builder' WHERE persona IS NULL AND workspace_type IS NULL AND (kind IS NULL OR kind = 'pr_fix');
+    `);
+    db.exec("ALTER TABLE agents DROP COLUMN kind");
+  } },
+  { version: 51, name: "session_events", sql: `
     CREATE TABLE IF NOT EXISTS session_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -698,6 +712,10 @@ export function migrate(db: Database): void {
   );
   db.transaction(() => {
     for (const m of pending) {
+      if (m.readsAgentKind) {
+        const cols = db.prepare("PRAGMA table_info(agents)").all() as Array<{ name: string }>;
+        if (!cols.some((col) => col.name === "kind")) db.exec("ALTER TABLE agents ADD COLUMN kind TEXT");
+      }
       const existingPersonas = m.version === 47
         ? db.prepare("SELECT id, persona FROM agents WHERE kind IS NULL AND persona IS NOT NULL").all() as Array<{ id: string; persona: string }>
         : [];
