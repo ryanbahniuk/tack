@@ -12,6 +12,9 @@ export type RuntimeKind = z.infer<typeof RuntimeKind>;
 
 /** Roles whose attended hooks (plan approval, prompt and permission notifications)
  * only claude implements, so headless-only runtimes can't back them. */
+export const FIXER_PERSONA = "fixer";
+export const VERIFIER_PERSONA = "verifier";
+
 export const ATTENDED_ROLES = ["supervisor", "projection"] as const;
 const HEADLESS_ONLY_RUNTIMES: readonly RuntimeKind[] = ["grok"];
 

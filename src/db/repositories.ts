@@ -202,8 +202,7 @@ export function isPrFixAgent(agent: Pick<AgentRow, "fix_target_pr_id" | "workspa
 }
 
 export const MONITOR_PERSONA = "monitor";
-export const FIXER_PERSONA = "fixer";
-export const VERIFIER_PERSONA = "verifier";
+export { FIXER_PERSONA, VERIFIER_PERSONA } from "../config/schema";
 
 export function isMonitorAgent(agent: Pick<AgentRow, "persona">): boolean {
   return agent.persona === MONITOR_PERSONA;

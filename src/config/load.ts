@@ -1,8 +1,7 @@
-import { isPrFixAgent, FIXER_PERSONA, VERIFIER_PERSONA, type AgentRow } from "../db";
 import { existsSync, statSync } from "node:fs";
 import { ZodError } from "zod";
 import { CONFIG_PATH, expandHome } from "../paths";
-import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection, type RuntimeKind } from "./schema";
+import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, FIXER_PERSONA, VERIFIER_PERSONA, ConfigSchema, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection, type RuntimeKind } from "./schema";
 import { connectionOfKind, withBuiltInConnections } from "../publish/connections";
 import { validateBootDependencies } from "../boot/dependencies";
 import { modelFamily } from "../runtimes/catalog";
@@ -292,8 +291,8 @@ export function fixerPersona(config: TackConfig): ResolvedPersona {
   return config.personas.find(p => p.name === FIXER_PERSONA) ?? resolvePersona(config, "builder");
 }
 
-export function agentPersona(config: TackConfig, agent: Pick<AgentRow, "persona" | "fix_target_pr_id" | "workspace_type">): ResolvedPersona {
-  if (isPrFixAgent(agent) && !config.personas.some(p => p.name === agent.persona)) return fixerPersona(config);
+export function agentPersona(config: TackConfig, agent: { persona: string | null; fix_target_pr_id: string | null; workspace_type: string | null }): ResolvedPersona {
+  if (agent.fix_target_pr_id != null && !agent.workspace_type && !config.personas.some(p => p.name === agent.persona)) return fixerPersona(config);
   return resolvePersona(config, agent.persona ?? "builder");
 }
 

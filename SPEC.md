@@ -751,7 +751,7 @@ models: [
     runtime: "codex", gateway: "openrouter", id: "openai/x", effort: "high",
   },
 ],
-roles: { supervisor: "router-opus", agent: "router-claude" },
+roles: { supervisor: "router-opus", summary: "router-codex" },
 ```
 
 Use an OpenRouter model ID available to your account (`openai/x` is a placeholder).

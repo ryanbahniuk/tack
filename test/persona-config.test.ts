@@ -77,16 +77,19 @@ test("builder and monitor are both required", async () => {
   }
 });
 
-test("legacy roles.agent migrates to builder and warns once", async () => {
-  const value = base(); value.personas = [persona("monitor")]; (value.roles as any).agent = ["d", "d"];
+test("legacy roles.agent migration warns about deprecation and ungated writes", async () => {
+  const value = base(); value.models.push(model("legacy-codex", "codex")); value.personas = [persona("monitor")]; (value.roles as any).agent = ["legacy-codex", "legacy-codex"];
   const warning = spyOn(console, "warn").mockImplementation(() => {});
   try {
     const config = await load(value);
     const builder = config.personas.find(p => p.name === "builder")!;
-    expect(builder).toMatchObject({ model: ["d"], runtimes: ["codex"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } });
+    expect(builder).toMatchObject({ model: ["legacy-codex"], runtimes: ["codex"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } });
     expect(builder.runtime).toBeUndefined();
     expect(config.roles).not.toHaveProperty("agent");
-    expect(String(warning.mock.calls[0]![0])).toContain("roles.agent is deprecated");
+    expect(warning.mock.calls.map(call => String(call[0]))).toEqual([
+      "! roles.agent is deprecated; configure the builder persona instead.",
+      "! personas.builder: models legacy-codex (codex) run without the pre-action gate; only claude models are gated.",
+    ]);
   } finally { warning.mockRestore(); }
 });
 

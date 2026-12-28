@@ -719,7 +719,7 @@ export default ({
 | `projects` | `[]` | Repos the supervisor can reason over. |
 | `projectsDir` | unset | Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `~/.tack/repos/<owner>/<repo>`. |
 | `models` | `[]` | Models available to roles and personas. |
-| `roles` | **required** | `supervisor`, `agent`, `summary`: model key(s). |
+| `roles` | **required** | `supervisor`, `summary`, optional `projection` (defaults to supervisor): model key(s). |
 | `personas` | `[]` | Named agent personas, including optional fixer and verifier. |
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |

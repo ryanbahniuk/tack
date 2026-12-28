@@ -3,7 +3,7 @@ import { isScreenshotAgent } from "../db";
 import { launchArgv } from "../runtimes/gateway";
 import { SCREENSHOT_WAITING_FOR_ATTACH } from "./activity";
 import { join } from "node:path";
-import type { Model, TackConfig } from "../config/schema";
+import { VERIFIER_PERSONA, type Model, type TackConfig } from "../config/schema";
 import { resolveModel, resolvePersona, modelForPersona } from "../config/load";
 import {
   getAgent, getSessionPr, setAgentActivity, setAgentCost, setAgentError, setAgentPid, setAgentRefs, setAgentResumeRef,
@@ -46,7 +46,7 @@ export function screenshotModel(config: TackConfig, explicit?: string): Model {
       throw new Error(`Screenshots use Claude in Chrome, which only Claude Code offers; ${model.key} runs on ${model.runtime}. Pick a claude model.`);
     return model;
   }
-  const verifier = config.personas.find(p => p.name === "verifier");
+  const verifier = config.personas.find(p => p.name === VERIFIER_PERSONA);
   if (verifier) return modelForPersona(config, verifier);
   const fromRole = resolvePersona(config, "builder").model.map((k) => resolveModel(config, k)).find((m) => m.runtime === "claude" && !m.gateway);
   const model = fromRole ?? config.models.find((m) => m.runtime === "claude" && !m.gateway);
@@ -288,7 +288,7 @@ export async function runScreenshotSession(config: TackConfig, agentId: string, 
       sessionId: agent.session_id, agentId, projectName: agent.project_name,
       pr: { number: pr.number, url: pr.url, headBranch: pr.head_branch ?? "" },
       prompt: readArtifact(agent.prompt_ref),
-      personaDescription: config.personas.find(p => p.name === "verifier")?.description,
+      personaDescription: config.personas.find(p => p.name === VERIFIER_PERSONA)?.description,
       frontend: readFrontend(agent.session_id, agentId),
       carriedChecks: readChecks(agent.session_id, agentId),
       ...(changedFiles ? { changedFiles } : {}),

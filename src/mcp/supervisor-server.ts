@@ -1,5 +1,5 @@
 import { runConnector } from "../connectors/run";
-import { agentRole } from "../db";
+import { agentRole, MONITOR_PERSONA } from "../db";
 import { isManualWorkspace, isScreenshotAgent } from "../db";
 import type { PublishRunner } from "../publish/connector";
 import { failInterruptedConnectorRuns, isMonitorAgent, setSessionPlanRef } from "../db";
@@ -17,7 +17,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { loadConfig, fixerPersona, modelForPersona, resolveModel, resolvePersona, runtimeHasPreActionGate, ungatedWriteWarning } from "../config/load";
-import type { TackConfig } from "../config/schema";
+import { FIXER_PERSONA, VERIFIER_PERSONA, type TackConfig } from "../config/schema";
 import { readConfigView } from "./config-tools";
 import { readDiffPage } from "./diff-pages";
 import { CONFIG_PATH } from "../paths";
@@ -655,9 +655,9 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const proj = config.projects.find((p) => p.name === project);
       if (!proj) throw new Error(`Unknown project "${project}"`);
       const persona = resolvePersona(config, personaName);
-      if (persona.name === "monitor") throw new Error("The monitor is managed by Tack and cannot be spawned by the supervisor.");
-      if (persona.name === "verifier") throw new Error("Verification sessions start with verify_pr.");
-      if (persona.name === "fixer" && !sessionPrId) throw new Error("The fixer persona runs PR fixes; use fix_pr.");
+      if (persona.name === MONITOR_PERSONA) throw new Error("The monitor is managed by Tack and cannot be spawned by the supervisor.");
+      if (persona.name === VERIFIER_PERSONA) throw new Error("Verification sessions start with verify_pr.");
+      if (persona.name === FIXER_PERSONA && !sessionPrId) throw new Error("The fixer persona runs PR fixes; use fix_pr.");
       if (reviews && sessionPrId) throw new Error("Specify either reviews or sessionPrId, not both.");
       if (sessionPrId && persona.name !== fixerPersona(config).name) throw new Error(`PR fixes require the ${fixerPersona(config).name} persona.`);
       if (sessionPrId && persona.permissions.access !== "write") throw new Error("PR fixes require a persona with write access.");
@@ -778,7 +778,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (isReviewAgent(a)) throw new Error("Review agents report findings and cannot open PRs.");
       if (a.persona && a.persona !== "builder" && !a.workspace_type) {
         const permissions = resolvePersona(config, a.persona).permissions;
-        if (a.persona === "monitor" || permissions.access === "read") throw new Error(`Persona "${a.persona}" does not have permission to open a PR.`);
+        if (a.persona === MONITOR_PERSONA || permissions.access === "read") throw new Error(`Persona "${a.persona}" does not have permission to open a PR.`);
       }
       if (isScreenshotAgent(a)) throw new Error("Screenshot sessions only capture an existing PR; Tack adds their images to that PR's description.");
       if (isManualWorkspace(a) && a.session_pr_id) {
