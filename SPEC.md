@@ -649,7 +649,7 @@ export default ({
     { name: "gpt-5-codex", runtime: "codex", id: "gpt-5-codex",
       pricing: { inputPer1M: 1.25, outputPer1M: 10, cacheReadPer1M: 0.125 } },
   ],
-  roles: { supervisor: "opus", agent: ["gpt-5-codex", "opus"], summary: "sonnet" },
+  roles: { supervisor: "opus", summary: "sonnet" },
   runtimes: { claude: { version: "2.1.261" } },
   readAllowlist: [],
   connections: [{ name: "jira", kind: "mcp", mcpServers: [{
@@ -713,12 +713,11 @@ server just leaves statuses stale (the dashboard says "jira unavailable"). Loadi
 fails unless `connection` names exactly one inline stdio server (Tack's
 in-process client is stdio-only).
 
-Every functional role (supervisor / agent / summary) accepts a model key or a
-non-empty list, e.g. `agent: ["gpt-5-codex", "opus"]`. Loading normalizes each role
+Every functional role (supervisor / summary / projection) accepts a model key or a
+non-empty list, e.g. `summary: ["gpt-5-codex", "opus"]`. Loading normalizes each role
 to distinct keys in config order and fails if any key is undefined. One key always
 uses that model; several mean a uniform random pick whenever the role is resolved.
-The supervisor pick is persisted at session creation and reused on resume; an
-agent's pick is persisted at spawn. Summary calls pick each time.
+The supervisor pick is persisted at session creation and reused on resume; a persona model pick is persisted at spawn. Summary calls pick each time.
 `tack roles set <role> <model> [model...]` accepts space- or comma-separated keys;
 listing shows multiple candidates with a `(random)` hint. Model sync replaces each
 stale candidate independently and de-duplicates the result, keeping and warning
@@ -1084,7 +1083,7 @@ is an atomic rename, done only if the file's SHA-256 still matches the one the d
 was computed from. Redacted placeholders cannot be written back. Rewriting computed `connections` values requires `tack config edit` to avoid baking secrets into literals. Changes to access settings carry a warning in the preview; boot changes include a shell-command warning. Supervisors have no config write tool. Replacing a project
 keeps its `boot` and `agentSandbox` when omitted. A write changes the config hash, so every live session is
 marked stale; this is not restamped. Launch-time settings (`autoOpenPrs`,
-`autoLinkPrs`, `autoLinkDocuments`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`roles.agent`, `projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.
+`autoLinkPrs`, `autoLinkDocuments`, `draftPrs`, `roles.supervisor`, `personas`, `jira`) need `tack session restart`. Per-call settings (`projects`, `models`) apply on the next session tool call. Ops reloads on the next opening; `tack ops --restart` forces a reload.
 
 Ops can query the state database through a separate read-only SQLite connection with `query_only` enabled. A single-statement allow-list restricts queries to SELECT, WITH, EXPLAIN and selected read-only PRAGMAs; results have a row cap and indicate truncation. No approval gate is needed because the connection cannot write. There is no statement timeout, so a pathological query can block the ops MCP server until `tack ops --restart`.
 
@@ -1568,9 +1567,9 @@ supervisor never uses them to change an existing one.
 
 ## 13. Personas
 
-`personas` in `config.ts` defines optional reviewer lenses (`name`, `description`,
-optional `model` key or non-empty list). Names are unique. Description gives the
-reviewer instructions; omitted models use `roles.agent`. Reviews prefer a model
+`personas` in `config.ts` defines named agent personas (`name`, `description`,
+`model` key or non-empty list, and permissions). Names are unique. The optional
+fixer handles PR fixes; verifier supplies verification model and guidance. Reviews prefer a model
 different from the author's when available; an explicit model overrides the choice.
 
 Write personas (`permissions.access: "write"`) get the pre-action gate, `tack gate

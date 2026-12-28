@@ -1,3 +1,4 @@
+import { isPrFixAgent, FIXER_PERSONA, VERIFIER_PERSONA, type AgentRow } from "../db";
 import { existsSync, statSync } from "node:fs";
 import { ZodError } from "zod";
 import { CONFIG_PATH, expandHome } from "../paths";
@@ -89,11 +90,17 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     for (const key of model) {
       if (!byKey.has(key)) throw new Error(`roles.agent = "${key}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
     }
-    personas.push({ name: "builder", description: "Implement the assigned task.", model, runtimes: [...new Set(model.map((key) => byKey.get(key)!.runtime))], permissions: { access: "read", canOpenPr: false, network: "none" } });
+    personas.push({ name: "builder", description: "Implement the assigned task.", model, runtimes: [...new Set(model.map((key) => byKey.get(key)!.runtime))], permissions: { access: "write", canOpenPr: true, network: "sandbox" } });
     names.add("builder");
     console.warn("! roles.agent is deprecated; configure the builder persona instead.");
   }
   for (const persona of personas) {
+    if (persona.name === FIXER_PERSONA && persona.permissions.access !== "write") throw new Error('Persona "fixer" requires write access.');
+    if (persona.name === VERIFIER_PERSONA) {
+      if (persona.runtime && persona.runtime !== "claude") throw new Error('Persona "verifier" requires runtime "claude".');
+      if (persona.model.some(key => { const m = byKey.get(key)!; return m.runtime !== "claude" || !!m.gateway; })) throw new Error('Persona "verifier" requires claude models without a gateway.');
+      if (persona.permissions.access !== "read" || persona.permissions.canOpenPr) throw new Error('Persona "verifier" requires read access and canOpenPr false.');
+    }
     if (persona.permissions.access !== "write") continue;
     const ungated = persona.model.map((key) => byKey.get(key)!).filter((m) => !runtimeHasPreActionGate(m.runtime));
     if (ungated.length) warnUngatedWriteOnce(persona.name, ungated);
@@ -264,13 +271,12 @@ export function resolveModel(config: TackConfig, key: string): Model {
 }
 
 /** Returns the distinct candidate keys for a functional role, in config order. */
-export function roleModelKeys(config: TackConfig, role: keyof ResolvedRoles | "agent"): string[] {
-  if (role === "agent") return resolvePersona(config, "builder").model;
+export function roleModelKeys(config: TackConfig, role: keyof ResolvedRoles): string[] {
   return config.roles[role] ?? [];
 }
 
 /** Picks uniformly among a role's models; a single candidate is always used. */
-export function modelForRole(config: TackConfig, role: keyof ResolvedRoles | "agent", rng = Math.random): Model {
+export function modelForRole(config: TackConfig, role: keyof ResolvedRoles, rng = Math.random): Model {
   const keys = roleModelKeys(config, role);
   return resolveModel(config, keys.length === 1 ? keys[0]! : keys[Math.floor(rng() * keys.length)]!);
 }
@@ -280,6 +286,15 @@ export function resolvePersona(config: TackConfig, name: string): ResolvedPerson
   const persona = config.personas.find((p) => p.name === name);
   if (!persona) throw new Error(`Unknown persona "${name}". Known: ${config.personas.map((p) => p.name).join(", ") || "(none)"}`);
   return persona;
+}
+
+export function fixerPersona(config: TackConfig): ResolvedPersona {
+  return config.personas.find(p => p.name === FIXER_PERSONA) ?? resolvePersona(config, "builder");
+}
+
+export function agentPersona(config: TackConfig, agent: Pick<AgentRow, "persona" | "fix_target_pr_id" | "workspace_type">): ResolvedPersona {
+  if (isPrFixAgent(agent) && !config.personas.some(p => p.name === agent.persona)) return fixerPersona(config);
+  return resolvePersona(config, agent.persona ?? "builder");
 }
 
 /** Prefer another model's perspective without making a single-model setup unusable. */

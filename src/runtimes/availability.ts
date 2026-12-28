@@ -53,7 +53,7 @@ export const MODELS_SYNC_HINT = "run `tack models sync` to prune it and re-pin r
 export function checkModelOffered(
   config: TackConfig,
   model: Model,
-  opts: { role?: string; lister?: ModelLister } = {},
+  opts: { role?: string; persona?: string; lister?: ModelLister } = {},
 ): ModelAvailability {
   if (model.gateway) return { ok: "unknown" };
   const kind = model.runtime;
@@ -71,6 +71,6 @@ export function checkModelOffered(
   if (!offered) return { ok: "unknown" };
   if (offered.includes(model.id)) return { ok: true };
   const what = `model "${model.key}" (${kind}:${model.id})`;
-  const subject = opts.role ? `role "${opts.role}" is pinned to ${what}, which` : what;
+  const subject = opts.persona ? `persona "${opts.persona}" uses ${what}, which` : opts.role ? `role "${opts.role}" is pinned to ${what}, which` : what;
   return { ok: false, message: `${subject} is not offered to this ${kind} login — ${MODELS_SYNC_HINT}` };
 }

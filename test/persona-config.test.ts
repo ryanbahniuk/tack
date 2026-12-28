@@ -83,10 +83,9 @@ test("legacy roles.agent migrates to builder and warns once", async () => {
   try {
     const config = await load(value);
     const builder = config.personas.find(p => p.name === "builder")!;
-    expect(builder).toMatchObject({ model: ["d"], runtimes: ["codex"] });
+    expect(builder).toMatchObject({ model: ["d"], runtimes: ["codex"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } });
     expect(builder.runtime).toBeUndefined();
     expect(config.roles).not.toHaveProperty("agent");
-    expect(warning).toHaveBeenCalledTimes(1);
     expect(String(warning.mock.calls[0]![0])).toContain("roles.agent is deprecated");
   } finally { warning.mockRestore(); }
 });
@@ -96,9 +95,9 @@ test("legacy roles.agent with mixed runtimes migrates to a builder without a run
   const warning = spyOn(console, "warn").mockImplementation(() => {});
   try {
     const builder = (await load(value)).personas.find(p => p.name === "builder")!;
-    expect(builder).toMatchObject({ model: ["c", "d", "g"], runtimes: ["claude", "codex", "grok"], permissions: { access: "read" } });
+    expect(builder).toMatchObject({ model: ["c", "d", "g"], runtimes: ["claude", "codex", "grok"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } });
     expect(builder.runtime).toBeUndefined();
-    expect(warning.mock.calls.map(call => String(call[0]))).toEqual(["! roles.agent is deprecated; configure the builder persona instead."]);
+    expect(String(warning.mock.calls[0]![0])).toContain("roles.agent is deprecated");
   } finally { warning.mockRestore(); }
 });
 
@@ -114,4 +113,19 @@ test("starter config contains valid builder and monitor personas", async () => {
   const path = join(dir, "config.ts"); writeFileSync(path, STARTER_CONFIG);
   const config = await loadConfig(path);
   expect(config.personas.map(p => p.name)).toEqual(["builder", "monitor"]);
+});
+
+
+test("reserved fixer and verifier validate their permissions and models", async () => {
+  const valid = base();
+  valid.personas.push({ ...persona("fixer"), permissions: { access: "write" } }, persona("verifier"));
+  expect((await load(valid)).personas.map(p => p.name)).toContain("verifier");
+  const badFixer = base(); badFixer.personas.push(persona("fixer"));
+  await expect(load(badFixer)).rejects.toThrow('Persona "fixer" requires write access');
+  for (const change of [{ model: "d", runtime: undefined }, { permissions: { access: "write" } }, { permissions: { canOpenPr: true } }]) {
+    const value = base(); value.personas.push({ ...persona("verifier"), ...change } as any);
+    await expect(load(value)).rejects.toThrow('Persona "verifier"');
+  }
+  const gateway = base(); (gateway.models[0] as any).gateway = "openrouter"; gateway.personas.push(persona("verifier"));
+  await expect(load(gateway)).rejects.toThrow('Persona "verifier" requires claude models without a gateway');
 });

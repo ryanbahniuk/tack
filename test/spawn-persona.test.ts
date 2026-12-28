@@ -138,7 +138,7 @@ test("PR fix targets use the existing fix workflow", async () => {
   expect(spy.mock.calls[0]![4]).toMatchObject({ origin: "supervisor", guidance: "fix", model: { key: "opus" } });
   expect(body(await call({ project: "app", prompt: "fix", persona: "reviewer", sessionPrId: pr.id }))).toContain("require the builder persona");
   c.personas[0]!.permissions.access = "read";
-  expect(body(await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id }))).toContain("require a builder persona with write access");
+  expect(body(await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id }))).toContain("require a persona with write access");
 });
 
 test("spawn_agent PR fixes pass touches and dependsOn through, warn on overlap and refuse unknown dependencies", async () => {
@@ -179,4 +179,14 @@ test("supervisor context lists the pool with runtime or runtimes, permissions an
   expect(text).toContain("sonnet (claude-sonnet)");
   expect(text).toContain("codex (gpt-sol)");
   expect(text).toContain("You cannot create, edit, or promote personas, and you cannot edit the monitor.");
+});
+
+
+test("reserved personas cannot be spawned outside their dedicated flows", async () => {
+  const c = config();
+  c.personas.push({ ...c.personas[0]!, name: "fixer" }, { ...c.personas[1]!, name: "verifier" });
+  const { call } = await fixture(c);
+  expect(body(await call({ project: "app", prompt: "task", persona: "verifier" }))).toContain("Verification sessions start with verify_pr.");
+  expect(body(await call({ project: "app", prompt: "task", persona: "fixer" }))).toContain("The fixer persona runs PR fixes; use fix_pr.");
+  expect(body(await call({ project: "app", prompt: "task", persona: "builder", sessionPrId: "pr" }))).toContain("PR fixes require the fixer persona.");
 });

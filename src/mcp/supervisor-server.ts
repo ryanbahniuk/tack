@@ -16,7 +16,7 @@ import { commitSubject } from "../worktree/commit-message";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { loadConfig, modelForPersona, modelForRole, resolveModel, resolvePersona, runtimeHasPreActionGate, ungatedWriteWarning } from "../config/load";
+import { loadConfig, fixerPersona, modelForPersona, resolveModel, resolvePersona, runtimeHasPreActionGate, ungatedWriteWarning } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { readConfigView } from "./config-tools";
 import { readDiffPage } from "./diff-pages";
@@ -410,7 +410,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       pr: z.union([z.number().int(), z.string()]).describe("The session PR: its number (18 or \"#18\") or its URL"),
       prompt: z.string().trim().min(1).describe("What to verify: pages, behavior, states and interactions"),
       frontend: z.string().optional().describe("Frontend project to boot"),
-      model: z.string().optional().describe("A claude model key; defaults to roles.agent when it is claude, else the first claude model"),
+      model: z.string().optional().describe("A claude model key; defaults to the verifier persona, then a claude model"),
       replace: z.boolean().optional().describe("Stop a pending or running verification session for this PR and start a new one"),
     },
   }, async ({ pr, prompt, frontend, model, replace }) => {
@@ -627,7 +627,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         prompt: z.string().describe("The task for the agent, self-contained"),
         persona: z.string().min(1).describe("Persona name from the configured pool"),
         reviews: z.string().optional().describe("Finished worker ID or open session PR ID to review"),
-        sessionPrId: z.string().optional().describe("Open session PR ID to fix using a write-enabled builder (touches and dependsOn apply to the fix run)"),
+        sessionPrId: z.string().optional().describe("Open session PR ID to fix using the configured fixer persona (or builder) (touches and dependsOn apply to the fix run)"),
         touches: z
           .array(z.string())
           .optional()
@@ -656,9 +656,11 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (!proj) throw new Error(`Unknown project "${project}"`);
       const persona = resolvePersona(config, personaName);
       if (persona.name === "monitor") throw new Error("The monitor is managed by Tack and cannot be spawned by the supervisor.");
+      if (persona.name === "verifier") throw new Error("Verification sessions start with verify_pr.");
+      if (persona.name === "fixer" && !sessionPrId) throw new Error("The fixer persona runs PR fixes; use fix_pr.");
       if (reviews && sessionPrId) throw new Error("Specify either reviews or sessionPrId, not both.");
-      if (sessionPrId && persona.name !== "builder") throw new Error("PR fixes require the builder persona.");
-      if (sessionPrId && persona.permissions.access !== "write") throw new Error("PR fixes require a builder persona with write access.");
+      if (sessionPrId && persona.name !== fixerPersona(config).name) throw new Error(`PR fixes require the ${fixerPersona(config).name} persona.`);
+      if (sessionPrId && persona.permissions.access !== "write") throw new Error("PR fixes require a persona with write access.");
       const reviewedAgent = reviews ? getAgent(reviews) : null;
       const targetPr = sessionPrId || (reviews && !reviewedAgent) ? getSessionPr(sessionPrId ?? reviews!) : null;
       if (reviews && !reviewedAgent && !targetPr) throw new Error(`Unknown review target "${reviews}".`);
@@ -673,7 +675,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       // ChatGPT login rejects with `model_not_found`): refuse here, before a worktree
       // or agent row exists, rather than spawn an agent that's certain to die. Unknown
       // (can't list, lookup failed) never blocks.
-      const offered = checkModelOffered(config, m);
+      const offered = checkModelOffered(config, m, { persona: persona.name });
       if (offered.ok === false) throw new Error(`Refusing to spawn: ${offered.message}`);
 
       const preflight = computePreflight(config, m);
@@ -1017,7 +1019,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           .string()
           .optional()
           .describe("Extra guidance for the fix agent: what to change or why the last run failed"),
-        model: z.string().optional().describe("Model key; defaults to roles.agent (picked at random when several are set)"),
+        model: z.string().optional().describe("Model key; defaults to the fixer persona (or builder)"),
         touches: z
           .array(z.string())
           .optional()
@@ -1055,10 +1057,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           `A fix for ${tag} is already running or awaiting its push/replies. Use check_prs to follow it, and ` +
             "call fix_pr again once it has finished and been post-fixed.",
         );
-      const m = model ? resolveModel(config, model) : modelForRole(config, "agent");
+      const m = model ? resolveModel(config, model) : modelForPersona(config, fixerPersona(config));
       // Same fail-fast as spawn_agent — the very failure fix_pr is often called to
       // recover from is a fix run that died on a model the login doesn't offer.
-      const offered = checkModelOffered(config, m, { role: model ? undefined : "agent" });
+      const offered = checkModelOffered(config, m, { persona: model ? undefined : fixerPersona(config).name });
       if (offered.ok === false)
         throw new Error(`Refusing to fix ${tag}: ${offered.message}. Pass \`model\` to pick one that is offered.`);
 

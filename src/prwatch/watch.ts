@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import { isAlive, selfInvocation } from "../process/self";
 import type { AllowAuthors, Model, Project, TackConfig } from "../config/schema";
-import { modelForRole } from "../config/load";
+import { fixerPersona, modelForPersona } from "../config/load";
 import {
   assignPrFeedback,
   reopenPrFeedback,
@@ -787,7 +787,7 @@ async function startPrFixRun(
   fallbackReason?: string; reuseFallbackReason?: string; reopenedExisting: number;
 }> {
   if (prFixBusy(pr.id)) throw new Error("A PR fix is already running or awaiting post-fix.");
-  const model = opts.model ?? modelForRole(config, "agent");
+  const model = opts.model ?? modelForPersona(config, fixerPersona(config));
   const forceFresh = opts.forceFresh ?? false;
   let description = "";
   try { if (pr.number !== null) description = await fetchPrBody(project.path, pr.number); }
@@ -837,7 +837,7 @@ async function startPrFixRun(
     if (latest) {
       const ref = writeContinuationPrompt(session.id, latest.id, uuid(), prompt);
       const snapshot = claimPrFixAgentForReuse(latest.id,
-        { continuationPromptRef: ref, model: model.key, runtime: model.runtime, origin: opts.origin,
+        { continuationPromptRef: ref, model: model.key, runtime: model.runtime, persona: fixerPersona(config).name, origin: opts.origin,
           touches: opts.touches ?? null, dependsOn: opts.dependsOn ?? null });
       if (!snapshot) throw new Error("A PR fix is already running or awaiting post-fix.");
       const runId = insertPrFixRun(latest.id, pr.id, opts.origin, undefined, { runtime: model.runtime, model: model.key }).id;
@@ -850,6 +850,7 @@ async function startPrFixRun(
         model,
         prompt,
         prFix: true,
+        persona: fixerPersona(config).name,
         sessionPrId: pr.id,
         fixOrigin: opts.origin,
         touches: opts.touches,

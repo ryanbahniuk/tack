@@ -98,12 +98,11 @@ src/artifacts/store.ts   refs → files (the DB only stores paths)
 ## Common extensions
 
 - **Add a persona:** add `{ name, description, model? }` to `personas` in the user's
-  `config.ts`. Reviews run only when the human explicitly requests one. Optional
-  models default to `roles.agent`; reviews prefer a model different from the author.
+  `config.ts`. Reviews run only when the human explicitly requests one. Persona models are required; reviews prefer a model different from the author.
 
 - **Add a model:** add an entry to `models` in the user's `config.ts` (key,
   provider, name, version, runtime, id, optional effort/pricing) and assign roles to
-  it. Each role accepts a key or non-empty list, e.g. `agent: ["gpt-6.1-sol", "opus-5"]`.
+  it. Each role accepts a key or non-empty list, e.g. `summary: ["gpt-6.1-sol", "opus-5"]`.
   Loading normalizes roles to distinct `string[]`; use `modelForRole` for a uniform
   random pick or `roleModelKeys` for membership. One key always uses that model.
   Supervisor picks persist for the session (including resume), agent picks persist

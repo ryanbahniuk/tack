@@ -799,10 +799,21 @@ describe("fix-run guards (prFixBusy / prFixCapReached)", () => {
       const opts = { origin: "auto", conflict: true, baseBranch: "main", title: "PR" } as const;
       const runs: string[] = [];
       for (let i = 0; i < 3; i++) {
+        if (i === 1) {
+          cfg.models.push({ ...model, key: "fix-model", id: "fix-model" });
+          cfg.personas.push({ ...cfg.personas[0]!, name: "fixer", model: ["fix-model"], permissions: { access: "write", canOpenPr: false, network: "sandbox" } });
+        }
         expect(prFixCapReached(prId, cfg)).toEqual({ reached: false, runs: i });
         const pr = listSessionPrs(sessionId)[0]!;
         const { agent, lineage } = await spawnPrFixAgent(getSession(sessionId)!, pr, project, cfg, opts);
         runs.push(lineage);
+        expect(agent.persona).toBe(i === 0 ? "builder" : "fixer");
+        expect(agent.model).toBe(i === 0 ? "test" : "fix-model");
+        if (i === 1) {
+          const { agentPersona } = await import("../src/config/load");
+          const withoutFixer = { ...cfg, personas: cfg.personas.filter(p => p.name !== "fixer") };
+          expect(agentPersona(withoutFixer, agent).name).toBe("builder");
+        }
         setAgentWorktree(agent.id, "/tmp", "tack/fix");
         setAgentResumeRef(agent.id, `conversation-${i}`);
         setAgentStatus(agent.id, "done");

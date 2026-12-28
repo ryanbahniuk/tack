@@ -278,6 +278,7 @@ export interface ScreenshotSessionContextParts {
   frontend?: string;
   changedFiles?: string[];
   carriedChecks?: { title: string; status: string }[];
+  personaDescription?: string;
 }
 
 /**
@@ -290,6 +291,7 @@ export function buildScreenshotSessionContext(parts: ScreenshotSessionContextPar
   const n = parts.pr.number ?? "?";
   const sections = [
     `# Tack frontend verification session\n\nPR #${n} (${parts.pr.url}); head branch: ${parts.pr.headBranch}; project: ${parts.projectName}; frontend: ${parts.frontend ?? parts.projectName}.\nYou are read-only and use Claude in Chrome with the human present.`,
+    ...(parts.personaDescription ? [`## Your persona\n\n${parts.personaDescription}`] : []),
     ...(parts.changedFiles ? [`## Changed files\n\n${parts.changedFiles.slice(0, 100).map(f => `- ${f}`).join("\n")}${parts.changedFiles.length > 100 ? `\n+${parts.changedFiles.length - 100} more` : ""}`] : []),
     `## What to verify\n\n${parts.prompt.trim()}`,
     [

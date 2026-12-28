@@ -192,7 +192,12 @@ describe("attended screenshot spec", () => {
 });
 
 describe("screenshot model", () => {
-  test("defaults to roles.agent when it is claude, else the first claude model", () => {
+  test("explicit model precedes verifier, then builder and configured claude models", () => {
+    const c = config(true, { models: [CODEX, CLAUDE] });
+    c.models.push({ ...CLAUDE, key: "other", id: "other" });
+    c.personas.push({ ...c.personas[0]!, name: "verifier", model: ["other"] });
+    expect(screenshotModel(c).key).toBe("other");
+    expect(screenshotModel(c, "m").key).toBe("m");
     expect(screenshotModel(config()).key).toBe("m");
     expect(screenshotModel(config(true, { models: [CODEX, CLAUDE], agent: ["gpt"] })).key).toBe("m");
   });
@@ -571,10 +576,11 @@ describe("attended screenshot session wrapper", () => {
     let body = "";
     const writer = spyOn(store, "writeContextFile").mockImplementation((_s, _n, text) => { body = text; return "/dev/null"; });
     try {
-      buildScreenshotSessionContext({ sessionId: "ses_ctx", agentId: "agt_ctx", projectName: "web", pr: { number: 12, url: "https://github.com/acme/web/pull/12", headBranch: "feature" }, prompt: "the settings page", carriedOver: ["Home"], changedFiles: ["src/page.tsx"], frontend: "web" });
+      buildScreenshotSessionContext({ sessionId: "ses_ctx", agentId: "agt_ctx", projectName: "web", pr: { number: 12, url: "https://github.com/acme/web/pull/12", headBranch: "feature" }, prompt: "the settings page", personaDescription: "Check the layout", carriedOver: ["Home"], changedFiles: ["src/page.tsx"], frontend: "web" });
     } finally { writer.mockRestore(); }
     expect(body).toContain("PR #12");
     expect(body).toContain("the settings page");
+    expect(body).toContain("## Your persona\n\nCheck the layout");
     expect(body).toContain("src/page.tsx");
     for (const text of ["boot_app", "tabs_context_mcp", "tabs_create_mcp", "save_to_disk: true", "attach_screenshot", "finish_verification", "/chrome", "localhost, 127.0.0.1 or [::1]", "Never type credentials or real member data"])
       expect(body).toContain(text);

@@ -51,6 +51,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "Choose a persona from this pool when spawning an agent. Plan approval covers using the pool.",
     "You cannot create, edit, or promote personas, and you cannot edit the monitor.",
     "The monitor is managed by Tack; do not spawn or stop it.",
+    "When configured, fixer runs PR fixes through fix_pr and verifier sets the model and guidance for verify_pr; neither is spawned directly.",
     ...(config.personas ?? []).map((persona) => {
       const models = persona.model.map(key => {
         const model = (config.models ?? []).find(m => m.key === key);

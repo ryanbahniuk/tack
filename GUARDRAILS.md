@@ -180,7 +180,7 @@ inherited environment (`src/agent/task.ts:runAgentTask`).
 ## PR-fix agent
 
 `fix_target_pr_id` set (`isPrFixAgent`), started by PR watch, `fix_pr` or `spawn_agent` with `sessionPrId`. Posture and sandbox match the worktree
-agent. It works from the PR's current head.
+agent. The configured fixer persona supplies its model and permissions, falling back to builder. It works from the PR's current head.
 
 Sources: `src/prwatch/watch.ts`, `src/prwatch/prompt.ts`, `src/mcp/coordination-server.ts`.
 
@@ -296,7 +296,7 @@ Sources: `src/session/screenshot.ts:startScreenshot`, `src/screenshot/session.ts
 
 | Guardrail | Detail |
 | --- | --- |
-| Attended, claude only | No gateway models (`src/screenshot/session.ts:screenshotModel`). |
+| Attended, claude only | The verifier persona supplies the default model when configured; otherwise an eligible builder or configured model is used. No gateway models (`src/screenshot/session.ts:screenshotModel`). |
 | Read-only, shell-less | Edit tools, `Bash`, subagents and plan-mode tools denied (`src/screenshot/session.ts:screenshotRunOptions`). |
 | URL guard | `navigate` and `tabs_create_mcp` accept only http(s) on loopback (`src/screenshot/url.ts:screenshotUrlGuardDecision`). |
 | Other Chrome tools | Auto-allowed, clicks and typing included. The URL guard doesn't see where an in-page action leads. |

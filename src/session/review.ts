@@ -11,6 +11,7 @@ import { spawnAgentRunner } from "../agent/detached";
 export function startPersonaReview(config: TackConfig, sessionId: string, { agentId, persona: name, prompt, model }: { agentId: string; persona: string; prompt?: string; model?: string }) {
     const session = getSession(sessionId);
     if (!session) throw new Error(`Unknown session ${sessionId}`);
+    if (["monitor", "fixer", "verifier"].includes(name)) throw new Error(`Persona "${name}" cannot be used for reviews.`);
     const persona = resolvePersona(config, name);
     const target = getAgent(agentId);
     if (!target || target.session_id !== sessionId) throw new Error("Reviewed agent is not in this session.");
@@ -42,6 +43,7 @@ export function startPersonaReview(config: TackConfig, sessionId: string, { agen
 export function startRemoteReview(config: TackConfig, sessionId: string, { persona: name, prompt, model, prId }: { persona: string; prompt?: string; model?: string; prId?: string }) {
     const session = getSession(sessionId);
     if (!session) throw new Error(`Unknown session ${sessionId}`);
+    if (["monitor", "fixer", "verifier"].includes(name)) throw new Error(`Persona "${name}" cannot be used for reviews.`);
     const persona = resolvePersona(config, name);
     const open = listSessionPrs(sessionId).filter(pr => !pr.merged_at && !["merged", "closed"].includes(pr.state?.toLowerCase() ?? "") && pr.head_branch && pr.project_name);
     const prs = prId ? open.filter(pr => pr.id === prId) : open;
