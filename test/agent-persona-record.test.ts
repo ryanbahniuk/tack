@@ -86,7 +86,7 @@ test("preparing agents records the chosen persona and defaults workers to builde
   expect(prepareAgent({ session, project, model, prompt: "task" }).persona).toBe("builder");
   const fix = createAgent({ sessionId: session.id, projectName: "p", prFix: true, sessionPrId: "pr", persona: "reviewer" });
   const review = createAgent({ sessionId: session.id, projectName: "p", sessionPrId: "pr", persona: "reviewer" });
-  expect(fix.persona).toBe("builder");
+  expect(fix.persona).toBe("reviewer");
   expect(fix.fix_origin).toBeNull();
   expect(isPrFixAgent(getAgent(fix.id)!)).toBe(true);
   expect(isReviewAgent(getAgent(review.id)!)).toBe(true);
