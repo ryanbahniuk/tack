@@ -893,7 +893,9 @@ that opened it.
 - Pane-navigation bindings saved by older versions in `@tack-dashboard-saved` are
   restored on launch.
 
-- **`tack dashboard`** — a tmux session of Ink views: live Session → Agent → PR tree, pid-based
+- **`tack dashboard`** — a tmux session of Ink views: live Session → Agent → PR tree (a selected
+  session's tree lists `Supervisor` and, when non-zero, `Connections` cost lines, and each
+  collapsed `pr-fix` row sums its PR's fix records, so row costs add up to the session total), pid-based
   liveness and a change-driven refresh loop. Live supervisors mid-turn show a cyan
   spinner and `working <elapsed>` badge, with a working count beside live in the
   header. Pending prompts show needs-input; finished agent work not yet viewed is shown separately as unread once no agent is pending or live. The spinner ticks only

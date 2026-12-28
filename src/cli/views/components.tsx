@@ -8,7 +8,7 @@ import type { ShellOption } from "../../session/shell";
 import { renderStatus, statusLabel, type RowStatus } from "../dashboard-status";
 import { agentDisplayStatus } from "../liveness";
 import type { View } from "./data";
-import { agentLabel, agentViewTarget, fixRunCount, usd } from "./format";
+import { AgentCost, agentLabel, agentViewTarget, fixRunCount } from "./format";
 
 export function Pane({ focused, ...props }: React.ComponentProps<typeof Box> & { focused: boolean }) {
   return <Box borderStyle="round" borderColor={focused ? "cyan" : undefined} borderDimColor={!focused} flexDirection="column" overflowX="hidden" overflowY="hidden" {...props} />;
@@ -77,7 +77,7 @@ export function AgentsPanel({ view, cursor, status, frame, confirmText }: {
                   {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                 </Text>
               ) : null}
-              {a.cost_source != null ? <Text color="green"> {usd(a.cost)}{a.cost_source === "routed" ? <Text dimColor> (routed rates)</Text> : null}</Text> : null}
+              <AgentCost agent={a} view={view} />
               {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
               <Text dimColor> {a.project_name}</Text>
               {target.kind !== "none" ? null : <Text dimColor> (no output)</Text>}
