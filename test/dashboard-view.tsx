@@ -14,6 +14,8 @@ export function resetDashboardState(): void {
 
 export function fakeHost(overrides: Partial<ViewHost> = {}): ViewHost {
   return {
+    inDashboard: false,
+    publishKeys: () => {},
     handoff: () => {},
     quit: () => {},
     relayout: () => {},

@@ -3,12 +3,12 @@ import { Box, Text, useInput } from "ink";
 import { getSession } from "../../db";
 import { useRemoteMirror, hostStatusLine } from "../remote-panel";
 import { launcherAlive } from "../../dashboard/handoff-request";
-import { KEY_HINT, focusHint } from "../dashboard-focus";
+import { HOLD_HINT, KEY_HINT, focusHint } from "../dashboard-focus";
 import { useSessionActions } from "./actions";
 import { Footer, footerHeight, handleGlobalKey, handleNavigation, type ViewProps } from "./common";
 import { StatusLine } from "./components";
 import { prHasConflicts, prStateDisplay, usd, wrapTitle } from "./format";
-import { layoutOf, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
+import { layoutOf, useKeyBar, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
 import { TITLE_INDENT, sessionRowLines, windowSessionLines } from "./session-rows";
 import type { View } from "./data";
 import { TicketsView } from "./tickets";
@@ -42,6 +42,8 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
   const open = (view: "tickets" | "todos" | "remote") => { if (!host.openWindow(view)) setInline(view); };
   const actions = useSessionActions({ view: tile, config, host, rows, refresh, selected, state, update, height: size.rows, visible, initialNotice });
   actions.setOpenTickets(() => open("tickets"));
+  const sessionKeys = config?.hosts?.length ? `${KEY_HINT} · H remote` : KEY_HINT;
+  useKeyBar(host, tile === "hold" ? HOLD_HINT : sessionKeys);
 
   useInput((input, key) => {
     if (key.ctrl && input === "c") return host.quit();
@@ -108,7 +110,7 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
   const contentWidth = Math.max(1, size.columns);
   const paned = board || (wide && (effective === "split" || effective === "inbox"));
   const keyHint = `${KEY_HINT}${paned ? focusHint(state.prefix, state.nested) : ""}`;
-  const showHint = tile === "sessions" && (!board || size.rows >= 16);
+  const showHint = !host.inDashboard && tile === "sessions" && (!board || size.rows >= 16);
   const footer = [
     ...remote.hosts.map((h) => hostStatusLine(h, remote.sessions).slice(0, Math.max(1, size.columns - 1))),
     ...(confirmText ? [confirmText] : showHint ? [remote.hosts.length ? `${keyHint} · H remote` : keyHint] : []),
@@ -120,7 +122,7 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
     `${needsCount} need input`, " · ", `${unreadCount} unread`,
     ...(costRows.length > 0 ? [" · ", usd(totalCost), " ", "in flight"] : []),
   ];
-  const header = tile === "hold" ? <Text bold>On hold</Text> : (
+  const header = tile === "hold" ? host.inDashboard ? null : <Text bold>On hold</Text> : (
     <Text bold wrap="hard">
       {headerParts[0]}<Text color="green">{headerParts[1]}</Text>{headerParts[2]}
       <Text color={workingCount > 0 ? "cyan" : undefined} dimColor={workingCount === 0}>{headerParts[3]}</Text>{headerParts[4]}
@@ -129,8 +131,8 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
       {costRows.length > 0 ? <><Text color="green">{headerParts[9]}</Text>{headerParts[10]}<Text dimColor>{headerParts[11]}</Text></> : null}
     </Text>
   );
-  const headerRows = tile === "hold" ? 1 : Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth);
-  const labelRows = board && tile === "sessions" ? 1 : 0;
+  const headerRows = tile === "hold" ? host.inDashboard ? 0 : 1 : Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth);
+  const labelRows = board && tile === "sessions" && !host.inDashboard ? 1 : 0;
   const footerRows = footer.length ? footerHeight(footer, size.columns) + 1 : 0;
   const budget = Math.max(0, size.rows - 1 - headerRows - (shownGlobal ? 1 : 0) - labelRows - footerRows);
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { boardFooterHint, focusHint } from "../src/cli/dashboard-focus";
+import { boardFooterHint, focusHint, navigationHint } from "../src/cli/dashboard-focus";
 import { restoreLegacyPaneNav } from "../src/session/tmux";
 import { readFileSync } from "node:fs";
 import type { spawnSync } from "node:child_process";
@@ -41,6 +41,7 @@ describe("dashboard footer hints", () => {
   test("name the prefix that moves between panes, doubled when the launcher is nested in tmux", () => {
     expect(focusHint()).toBe(" · tab or C-b ←↓↑→ focus");
     expect(focusHint("C-a", true)).toContain("C-a C-a ←↓↑→");
+    expect(navigationHint("C-a")).toBe("tab or C-a ←↓↑→ focus");
   });
   test("show the auto-fix direction on the PRs view", () => {
     expect(boardFooterHint("prs", true)).toContain("f auto-fix: on→off · S squash & rebase · enter actions · g go to session");

@@ -2,6 +2,10 @@ export const VIEWS = ["sessions", "prs", "hold", "inbox", "insights", "tickets",
 export type ViewName = (typeof VIEWS)[number];
 export type WindowView = "tickets" | "todos" | "remote";
 
+export const VIEW_TITLES: Record<ViewName, string> = {
+  sessions: "Sessions", prs: "Open PRs", hold: "On hold", inbox: "Inbox", insights: "Insights", tickets: "Tickets", todos: "To-dos", remote: "Remote",
+};
+
 export const DASHBOARD_SESSION = "tack-dashboard";
 export const DASHBOARD_WINDOW = "main";
 

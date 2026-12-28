@@ -6,7 +6,7 @@ import { useSessionActions, type PrAction } from "./actions";
 import { Footer, cycleLayout, footerHeight, handleNavigation, type ViewProps } from "./common";
 import { StatusLine } from "./components";
 import { PrBadges, prHasConflicts } from "./format";
-import { useRows, useShared, useTerminalSize, useVisible } from "./hooks";
+import { useKeyBar, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
 import { windowSessionLines } from "./session-rows";
 import { TodosView } from "./todos-view";
 import { RemoteView } from "./remote-view";
@@ -24,6 +24,8 @@ export function PrsView({ config, host, initialNotice, remoteOptions }: ViewProp
   const cursor = found >= 0 ? found : Math.min(lastIndex.current, Math.max(0, prs.length - 1));
   lastIndex.current = cursor;
   const current = prs[cursor];
+  const keys = boardFooterHint("prs", Boolean(current?.pr.pr_fix_enabled));
+  useKeyBar(host, keys);
   const actions = useSessionActions({ view: "prs", config, host, rows, refresh, selected: current?.view, state, update, height: size.rows, visible, initialNotice });
 
   useInput((input, key) => {
@@ -49,9 +51,10 @@ export function PrsView({ config, host, initialNotice, remoteOptions }: ViewProp
   if (inline === "remote") return <RemoteView config={config} host={host} remoteOptions={remoteOptions} onBack={() => setInline(null)} />;
 
   const { frame, confirmText, sessionStatus, shownGlobal } = actions;
-  const hint = `${boardFooterHint("prs", Boolean(current?.pr.pr_fix_enabled))}${focusHint(state.prefix, state.nested)}`;
-  const footer = confirmText ? [confirmText] : size.rows >= 16 ? [hint] : [];
-  const room = Math.max(1, size.rows - 2 - (shownGlobal ? 1 : 0) - (footer.length ? footerHeight(footer, size.columns) + 1 : 0));
+  const hint = `${keys}${focusHint(state.prefix, state.nested)}`;
+  const footer = confirmText ? [confirmText] : !host.inDashboard && size.rows >= 16 ? [hint] : [];
+  const headingRows = host.inDashboard ? 0 : 1;
+  const room = Math.max(1, size.rows - 1 - headingRows - (shownGlobal ? 1 : 0) - (footer.length ? footerHeight(footer, size.columns) + 1 : 0));
   const counts = prs.map((x, i) => i === cursor ? 1 + (x.pr.url ? 1 : 0) + (sessionStatus.has(x.view.session.id) ? 1 : 0) : 1);
   const window = windowSessionLines(counts, cursor, room);
   let offset = 0;
@@ -68,7 +71,7 @@ export function PrsView({ config, host, initialNotice, remoteOptions }: ViewProp
 
   return (
     <Box flexDirection="column" width={size.columns} maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
-      <Text bold>Open PRs</Text>
+      {headingRows ? <Text bold>Open PRs</Text> : null}
       {shownGlobal ? <StatusLine status={shownGlobal} frame={frame} /> : null}
       {prs.length === 0 && <Text dimColor>No open PRs.</Text>}
       {window.above > 0 && <Text dimColor>↑ {window.above} more</Text>}

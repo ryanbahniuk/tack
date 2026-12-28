@@ -11,7 +11,7 @@ import { runHandoff } from "./handoff";
 import { registerLauncherClient, takeRequest, unregisterLauncherClient, type DashboardRequest } from "./handoff-request";
 import { WIDE_COLUMNS, defaultLayout } from "./layout";
 import { dashboardDir, readState, updateState } from "./state";
-import { applyLayout, ensureDashboard, teardownDashboard } from "./tmux-session";
+import { applyLayout, ensureDashboard, syncKeyBar, teardownDashboard } from "./tmux-session";
 import { DASHBOARD_SESSION } from "./views";
 
 export interface LauncherDeps {
@@ -80,7 +80,7 @@ export async function runDashboard(): Promise<void> {
   const onResize = () => {
     clearTimeout(resize);
     resize = setTimeout(() => {
-      if (readState().wide === wide()) return;
+      if (readState().wide === wide()) return syncKeyBar();
       updateState({ wide: wide() });
       applyLayout(layout());
     }, 200);
@@ -92,6 +92,7 @@ export async function runDashboard(): Promise<void> {
         if (!ensureDashboard(layout(), terminalSize())) return false;
         tmuxBindNewSessionKey();
         updateState({ prefix: tmuxPrefixKey(), wide: wide() });
+        syncKeyBar();
         return true;
       },
       attach: async () => {

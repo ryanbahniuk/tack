@@ -5,6 +5,9 @@ import type { SessionServer } from "../../boot";
 import type { View } from "./data";
 import { agentArtifactPath } from "../../artifacts/store";
 import { isTerminalAgentStatus } from "../follow";
+import { wrapFooter } from "../wrap";
+
+export { wrapFooter };
 
 export function PrBadges({ pr, watch }: { pr: SessionPrRow; watch?: View["prWatch"][string] }) {
   const { glyph, color, label } = prStateDisplay(pr.state);
@@ -25,34 +28,6 @@ export function PrBadges({ pr, watch }: { pr: SessionPrRow; watch?: View["prWatc
 }
 
 export const usd = (n: number) => `$${n.toFixed(4)}`;
-
-/** Render the same wrapped rows we count, including wide characters in confirm prompts.
- * Explicit rows avoid a mismatch between footer wrapping and the body budget. */
-export function wrapFooter(line: string, columns: number): string[] {
-  const width = Math.max(1, columns);
-  return line.split("\n").flatMap(part => {
-    const lines: string[] = [];
-    let current = "";
-    for (const word of part.split(/ +/)) {
-      const joined = current ? `${current} ${word}` : word;
-      if (Bun.stringWidth(joined) <= width) {
-        current = joined;
-        continue;
-      }
-      if (current) lines.push(current);
-      current = "";
-      for (const char of word) {
-        if (current && Bun.stringWidth(current + char) > width) {
-          lines.push(current);
-          current = "";
-        }
-        current += char;
-      }
-    }
-    lines.push(current);
-    return lines;
-  });
-}
 
 /** Reserve one header row, the footer margin and one spare terminal row. */
 export function dashboardBodyHeight(rows: number, columns: number, footer: readonly string[]): number {
