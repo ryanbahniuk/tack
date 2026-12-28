@@ -581,7 +581,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
           })().catch(err => setRowStatus(id, "error", `${action} failed: ${err.message}`)).finally(() => { setSessionRefreshing(false); refresh(); });
           return;
         } else if (confirm.action === "unarchive") {
-          const { resumedAgents } = unarchiveSession(confirm.id);
+          const { resumedAgents } = unarchiveSession(confirm.id, config);
           update({ sessionId: confirm.id });
           setRowStatus(confirm.id, "ok", `unarchived · resumed ${resumedAgents.length} agent(s) · enter to rejoin supervisor`);
         } else {

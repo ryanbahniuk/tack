@@ -2,7 +2,9 @@ import React, { useEffect, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { answerSession, type SessionAnswer } from "../../session/answer";
 import { tmuxCapturePane } from "../../session/tmux";
-import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxDetail, inboxItems, pruneInboxAnswered, waitingScreenshot, type InboxAnswered } from "../inbox";
+import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxDetail, inboxItems, inboxKey, pruneInboxAnswered, waitingScreenshot, type InboxAnswered } from "../inbox";
+import { approveRunFlag, dismissRunFlag, rejectRunFlag } from "../../session/run-flags";
+import { SUPERVISOR_FLAG_TARGET } from "../../db";
 import { INBOX_HINT, focusHint } from "../dashboard-focus";
 import { useSessionActions } from "./actions";
 import { Footer, cycleLayout, footerHeight, handleNavigation, type ViewProps } from "./common";
@@ -17,7 +19,8 @@ export function InboxView({ config, host, initialNotice, remoteOptions }: ViewPr
   const visible = useVisible(host);
   const { rows, refresh } = useRows(config, false, visible, false);
   const pending = inboxItems(rows);
-  const selected = pending.find(v => v.session.id === state.inboxId) ?? pending[0];
+  const selected = pending.find(v => inboxKey(v) === state.inboxId) ?? pending[0];
+  const selectedKey = selected ? inboxKey(selected) : null;
   const [typing, setTyping] = useState<"feedback" | "reply" | null>(null);
   const [text, setText] = useState("");
   const [status, setStatus] = useState<{ id: string; text: string; at: number } | null>(null);
@@ -35,16 +38,17 @@ export function InboxView({ config, host, initialNotice, remoteOptions }: ViewPr
   useEffect(() => { if (!lastAnswerAt) return; const timer = setTimeout(() => setClock(n => n + 1), Math.max(0, lastAnswerAt + 3000 - Date.now())); return () => clearTimeout(timer); }, [lastAnswerAt]);
   useEffect(() => { if (!visible) return; const timer = setInterval(() => setClock(v => v + 1), 60000); return () => clearInterval(timer); }, [visible]);
   useEffect(() => { setAnswered(prev => pruneInboxAnswered(prev, pending.map(v => v.session))); }, [rows]);
-  useEffect(() => { if (expandedId && !pending.some(v => v.session.id === expandedId)) { setExpandedId(null); setScroll(0); } }, [expandedId, rows]);
+  useEffect(() => { if (expandedId && !pending.some(v => inboxKey(v) === expandedId)) { setExpandedId(null); setScroll(0); } }, [expandedId, rows]);
   useEffect(() => {
-    if (state.sessionId && state.sessionId !== state.inboxId && pending.some(v => v.session.id === state.sessionId)) {
-      update({ inboxId: state.sessionId });
+    const target = pending.find(v => v.session.id === state.sessionId);
+    if (state.sessionId && selected?.session.id !== state.sessionId && target) {
+      update({ inboxId: inboxKey(target) });
       setScroll(0); setExpandedId(null);
     }
   }, [state.sessionId]);
   useEffect(() => {
     const session = selected?.session;
-    if (!visible || !session || session.awaiting_reason === "error" || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setCapture(""); return; }
+    if (!visible || !session || session.awaiting_reason === "error" || session.awaiting_reason === "flag" || (inboxDetail(session) && inboxDetail(session)?.kind !== "permission")) { setCapture(""); return; }
     const read = () => setCapture(tmuxCapturePane(session.id, 15).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").slice(-15).join("\n"));
     read(); const timer = setInterval(read, 5000); return () => clearInterval(timer);
   }, [visible, selected?.session.id, selected?.session.awaiting_detail]);
@@ -78,9 +82,22 @@ export function InboxView({ config, host, initialNotice, remoteOptions }: ViewPr
     if (input === "q") return host.quit();
     const session = selected?.session;
     if (input === "j" || key.downArrow || input === "k" || key.upArrow) {
-      const index = Math.max(0, pending.findIndex(v => v.session.id === session?.id));
+      const index = Math.max(0, pending.findIndex(v => inboxKey(v) === selectedKey));
       const next = pending[Math.max(0, Math.min(pending.length - 1, index + (input === "j" || key.downArrow ? 1 : -1)))];
-      if (next) { update({ inboxId: next.session.id, sessionId: next.session.id }); setScroll(0); setExpandedId(null); }
+      if (next) { update({ inboxId: inboxKey(next), sessionId: next.session.id }); setScroll(0); setExpandedId(null); }
+      return;
+    }
+    if (selected?.flag && session) {
+      const flag = selected.flag;
+      const report = (text: string) => setStatus({ id: selectedKey!, text, at: Date.now() });
+      const act = (run: () => string) => { try { report(run()); } catch (error) { report((error as Error).message); } refresh(); };
+      const supervisorFlag = flag.agent_id === SUPERVISOR_FLAG_TARGET;
+      if (input === "o" || key.return) return host.handoff({ kind: "resume", id: session.id });
+      if (input === " ") { setExpandedId(v => v === selectedKey ? null : selectedKey); setScroll(0); return; }
+      if (key.ctrl && (input === "d" || input === "u")) { if (expandedId === selectedKey) setScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
+      if (input === "y" && !supervisorFlag) return act(() => `approved · ${approveRunFlag(flag.id).outcome}`);
+      if (input === "x" && !supervisorFlag) return act(() => { rejectRunFlag(flag.id); return `stopped ${flag.agent_id}`; });
+      if (input === "d" && supervisorFlag) return act(() => { dismissRunFlag(flag.id); return "dismissed"; });
       return;
     }
     if (!session?.awaiting_input_at) return;
@@ -115,14 +132,15 @@ export function InboxView({ config, host, initialNotice, remoteOptions }: ViewPr
       {actions.shownGlobal ? <StatusLine status={actions.shownGlobal} frame={actions.frame} /> : null}
       <Inbox
         screenshot={selected && inboxDetail(selected.session)?.kind !== "screenshot" ? waitingScreenshot(selected) : undefined}
-        expanded={expandedId === selected?.session.id}
+        expanded={expandedId === selectedKey}
         items={pending.map(v => v.session)}
-        selectedId={selected?.session.id ?? null}
+        keys={pending.map(inboxKey)}
+        selectedId={selectedKey}
         width={size.columns}
         height={height}
         capture={capture}
         scroll={scroll}
-        status={selectedAnsweredAt !== null && Date.now() - selectedAnsweredAt >= 3000 ? "still waiting · o to open" : status && status.id === selected?.session.id ? status.text : ""}
+        status={selectedAnsweredAt !== null && Date.now() - selectedAnsweredAt >= 3000 ? "still waiting · o to open" : status && status.id === selectedKey ? status.text : ""}
         typing={typing ? text : null}
         answeredIds={inboxAnsweredIds(answered, pending.map(v => v.session))}
       />

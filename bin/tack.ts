@@ -134,6 +134,7 @@ import { TACK_VERSION } from "../src/remote/protocol";
 import { runSupervisorServer } from "../src/mcp/supervisor-server";
 import { closeJiraClient } from "../src/projects/jira";
 import { runJiraWatcher, jiraWatchPass } from "../src/jirawatch/watch";
+import { runMonitor } from "../src/monitor/runner";
 import { runPrWatcher, triggerPrWatch } from "../src/prwatch/watch";
 import {
   ensureRuntimeInstalled,
@@ -1055,7 +1056,7 @@ const unarchive = defineCommand({
   args: { session: { type: "positional", description: "Session id" } },
   async run({ args }) {
     requireSession(String(args.session));
-    const { resumedAgents } = unarchiveSession(String(args.session));
+    const { resumedAgents } = unarchiveSession(String(args.session), await requireConfig().catch(() => null));
     console.log(pc.dim(`unarchived ${args.session} · resumed ${resumedAgents.length} agent(s)`));
     console.log(pc.dim(`Rejoin the supervisor with tack session resume ${args.session}`));
   },
@@ -2496,6 +2497,10 @@ if (hidden === "__mcp") {
   const [, , , sessionId, mode] = process.argv;
   const config = await loadConfig();
   await runSupervisorToCompletion(sessionId!, mode === "resume" ? "resume" : "fresh", config);
+} else if (hidden === "__monitor") {
+  const [, , , sessionId] = process.argv;
+  await runMonitor(sessionId!, await loadConfig());
+  process.exit(0);
 } else if (hidden === "__watch-jira") {
   const [, , , sessionId] = process.argv;
   await runJiraWatcher(sessionId!, await loadConfig());

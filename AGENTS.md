@@ -46,6 +46,7 @@ src/context/user-guidance.ts  launch-time personal guidance injection
 src/worktree/            session-scoped worktrees, background base cache, supervisor snapshots (syncSnapshot) + PR branch nomenclature; prune.ts (`tack prune`: leaked refs of deleted sessions)
 src/projects/            prs.ts (gh-based PR discovery + PR-watch fetch/normalize/reply), jira.ts (ticket status and watcher writes via the Atlassian MCP), summarize.ts (auto-describe a repo)
 src/jirawatch/           watch.ts (per-session Jira watcher) + completion.ts
+src/monitor/             runner.ts (per-session `tack __monitor`: event-feed passes, ensure/spawn) + supervisor-feed.ts (Claude supervisor transcript tail)
 src/prwatch/             watch.ts (per-session PR watcher: poll, spawn pr_fix agents, push + reply, promote drafts), prompt.ts
 src/todo/                global to-do persistence, reconciliation, promotion and status
 src/session/lifecycle.ts stop / archive / delete

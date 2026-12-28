@@ -205,6 +205,32 @@ test("the Inbox view shows a new prompt and expands it", async () => {
   } finally { ui.cleanup(); }
 });
 
+test("a monitor flag is its own Inbox item beside a pending plan, and y approves while x stops it", async () => {
+  const runFlags = await import("../src/session/run-flags");
+  const ui = await mount("inbox", 100, 40);
+  const approve = spyOn(runFlags, "approveRunFlag").mockReturnValue({ agentId: "agt_x", outcome: "continued" });
+  const reject = spyOn(runFlags, "rejectRunFlag").mockImplementation(() => {});
+  try {
+    repositories.setSessionAwaitingInput(ui.active.id, "plan", { kind: "plan", summary: "Review this plan" });
+    await Bun.sleep(5);
+    const flag = repositories.createRunFlag({ sessionId: ui.active.id, agentId: "agt_x", reason: "Reads credentials", severity: "high" });
+    await Bun.sleep(1100);
+    expect(ui.text()).toContain("Review this plan");
+    expect(ui.text()).toContain("monitor flag");
+    expect(ui.text()).toContain("Reads credentials");
+    await ui.press("k"); await ui.press("j");
+    expect(ui.text()).toContain("y approve · x stop");
+    await ui.press("y");
+    expect(approve).toHaveBeenCalledWith(flag.id);
+    await ui.press("x");
+    expect(reject).toHaveBeenCalledWith(flag.id);
+  } finally {
+    approve.mockRestore(); reject.mockRestore();
+    getDb().prepare("DELETE FROM run_flags WHERE session_id = ?").run(ui.active.id);
+    ui.cleanup();
+  }
+});
+
 const headings = { sessions: /^Sessions$/m, prs: /^Open PRs$/m, hold: /^On hold$/m, inbox: /^Inbox$/m } as const;
 
 for (const view of ["sessions", "prs", "hold", "inbox"] as const) {

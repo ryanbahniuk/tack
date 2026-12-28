@@ -2,7 +2,7 @@ import { computePreflight } from "../agent/preflight";
 import { agentRole } from "../db";
 import type { TackConfig } from "../config/schema";
 import { resolvePersona, resolveModel, modelForPersona } from "../config/load";
-import { getAgent, getSession, listSessionPrs } from "../db";
+import { getAgent, getSession, isMonitorAgent, listSessionPrs } from "../db";
 import { readArtifact } from "../artifacts/store";
 import { checkModelOffered } from "../runtimes/availability";
 import { prepareAgent } from "../agent/execute";
@@ -16,6 +16,7 @@ export function startPersonaReview(config: TackConfig, sessionId: string, { agen
     if (!target || target.session_id !== sessionId) throw new Error("Reviewed agent is not in this session.");
     // Manual workspaces are refused too: they have no captured diff until open_pr, and
     // the human's in-progress edits keep moving under a reviewer.
+    if (isMonitorAgent(target)) throw new Error("The session monitor cannot be reviewed.");
     if (agentRole(target)) throw new Error("Only normal worker agents can be reviewed; review, PR-fix, screenshot and manual-workspace rows cannot.");
     if (target.status !== "done") throw new Error("Reviewed agent must be done; use wait_for_agents first.");
     if (!readArtifact(target.diff_ref).trim()) throw new Error("Reviewed agent has no diff to review.");

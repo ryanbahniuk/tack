@@ -45,6 +45,7 @@ import { supervisorPromptPath } from "./prompt";
 import { PERMISSION_REASON, guardOnPermissionMarker } from "./permission-prompt";
 import { buildSupervisorContext } from "./context";
 import { promptWithAutoLinks } from "../session/auto-link-prs";
+import { ensureSessionMonitorQuietly } from "../monitor/runner";
 import { sessionSnapshotsRoot } from "../worktree/worktree";
 import {
   tmuxAttachArgs,
@@ -143,6 +144,7 @@ async function* runSupervisor(opts: {
 }): AsyncGenerator<AgentEvent, SessionRow> {
   const { session, model, prompt, resume, config } = opts;
   stampSessionHeartbeat(session.id, process.pid);
+  ensureSessionMonitorQuietly(session.id, config);
   setSupervisorCodeVersion(session.id, currentCodeVersion());
   setSupervisorConfigVersion(session.id, currentConfigVersion());
   setSupervisorTurnStartedAt(session.id, null);
@@ -280,6 +282,7 @@ export async function superviseInteractive(opts: {
     throw new Error(`Session ${session.id} has no resume handle yet — it never got far enough to follow up on.`);
   const model = resolveModel(config, session.supervisor_model);
   stampSessionHeartbeat(session.id, process.pid);
+  ensureSessionMonitorQuietly(session.id, config);
   setSupervisorCodeVersion(session.id, currentCodeVersion());
   setSupervisorConfigVersion(session.id, currentConfigVersion());
   setSupervisorTurnStartedAt(session.id, null);

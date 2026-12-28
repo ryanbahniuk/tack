@@ -667,6 +667,26 @@ const migrations: Migration[] = [
     `);
     db.exec("ALTER TABLE agents DROP COLUMN kind");
   } },
+  { version: 51, name: "session_events", sql: `
+    CREATE TABLE IF NOT EXISTS session_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      source TEXT NOT NULL CHECK (source IN ('agent', 'supervisor', 'amendment', 'shared_context', 'pr_feedback', 'pr_fix_run', 'ops')),
+      agent_id TEXT NULL,
+      type TEXT NOT NULL CHECK (type IN ('prompt', 'tool_call', 'tool_result', 'text', 'output', 'diff', 'status', 'denial', 'message')),
+      summary TEXT NOT NULL,
+      body_ref TEXT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_events_session_id ON session_events(session_id, id);
+    CREATE TABLE IF NOT EXISTS session_feed_cursors (
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, name)
+    );
+  `, addColumns: [{ table: "run_flags", column: "excerpt_ref", type: "TEXT" }] },
 ];
 
 /** Applies any pending migrations in a single transaction. */

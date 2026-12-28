@@ -8,6 +8,7 @@ import {
   agentDependsOn,
   bumpAgentAttempt,
   getAgent,
+  isMonitorAgent,
   isPrFixAgent,
   getPrimaryLock,
   getSessionPr,
@@ -55,6 +56,7 @@ export function spawnAgentRunner(sessionId: string, agentId: string, options: { 
   const row = getAgent(agentId);
   if (row?.workspace_type === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
   if (row?.workspace_type === "screenshot") throw new Error(`Agent ${agentId} is an attended screenshot session and cannot run headless.`);
+  if (row && isMonitorAgent(row)) throw new Error(`Agent ${agentId} is the session monitor; Tack runs it with \`tack __monitor\`.`);
   mkdirSync(join(LOGS_DIR, sessionId), { recursive: true });
   const fd = openSync(join(LOGS_DIR, sessionId, `${agentId}.runner.log`), "a");
   const { command, args } = selfInvocation();

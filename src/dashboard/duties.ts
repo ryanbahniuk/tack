@@ -2,6 +2,7 @@ import type { TackConfig } from "../config/schema";
 import { getSession, hasUnresolvedDependencies, isSessionOpen, listSessionPrs, listSessions } from "../db";
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
 import { isAlive } from "../process/self";
+import { ensureSessionMonitorQuietly } from "../monitor/runner";
 import { closeJiraClient, refreshSessionJiraTickets } from "../projects/jira";
 import { refreshSessionPrs } from "../projects/prs";
 import { isWatchablePr, spawnPrWatcher } from "../prwatch/watch";
@@ -19,6 +20,10 @@ function ensurePrWatchers(config: TackConfig, sessionIds: string[]): void {
       spawnPrWatcher(id, config);
     } catch {}
   }
+}
+
+function ensureMonitors(config: TackConfig, sessionIds: string[]): void {
+  for (const id of sessionIds) ensureSessionMonitorQuietly(id, config);
 }
 
 function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): void {
@@ -47,6 +52,7 @@ export function startDashboardDuties(config: TackConfig | null): () => Promise<v
       .catch(() => {})
       .finally(() => {
         ensureJiraWatchers(config, ids);
+        ensureMonitors(config, ids);
         refreshingPrs = false;
       });
   };

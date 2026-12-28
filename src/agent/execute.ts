@@ -12,6 +12,7 @@ import { pruneDescendants, resolveSandboxPaths } from "../config/sandbox-paths";
 import {
   createAgent,
   getAgent,
+  isMonitorAgent,
   isPrFixAgent,
   isReviewAgent,
   getSession,
@@ -45,6 +46,7 @@ import { uuid } from "../util/id";
 import { worktreeGitPaths } from "../worktree/git-paths";
 import { triggerPrWatch } from "../prwatch/watch";
 import { MANUAL_NOT_RUNNABLE } from "../session/manual";
+import { recordSessionEvent, recordToolResult } from "../session/events";
 
 /** Creates the agent record and persists its prompt — fast, in-process. The heavy
  * execution is `runAgent`, so a supervisor tool can prepare an agent then hand it
@@ -105,6 +107,7 @@ export async function* runAgent(
   if (agent.workspace_type === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
   // Screenshot sessions are attended Claude in Chrome sessions, never headless runs.
   if (agent.workspace_type === "screenshot") throw new Error(`Agent ${agentId} is an attended screenshot session; the human attaches with \`tack session screenshot ${agent.session_id} --attach ${agentId}\`.`);
+  if (isMonitorAgent(agent)) throw new Error(`Agent ${agentId} is the session monitor; it runs only through \`tack __monitor\`.`);
   const session = getSession(agent.session_id);
   if (!session) throw new Error(`Agent ${agentId} has no session`);
   const project = config.projects.find((p) => p.name === agent.project_name);
@@ -220,6 +223,10 @@ export async function* runAgent(
 
     setAgentStatus(agent.id, "running");
     setAgentError(agent.id, null); // clear any error from a prior (failed) attempt
+    const feed = (type: Parameters<typeof recordSessionEvent>[0]["type"], summary: string, body?: unknown) =>
+      recordSessionEvent({ sessionId: session.id, source: "agent", agentId: agent.id, type, summary, body });
+    feed("status", `${agent.id} running (${model.key}${resume ? ", resumed" : ""})`, { status: "running", model: model.key, runtime: model.runtime, resume });
+    feed("prompt", prompt, prompt);
     let ok = false;
     // Accumulate streamed text as a fallback output: a runtime's final `summary` can
     // come back empty (e.g. an agent that ends on a tool call with no closing prose),
@@ -285,6 +292,7 @@ export async function* runAgent(
         case "text":
           transcript += ev.text;
           appendAgentArtifact(session.id, agent.id, "transcript", ev.text);
+          if (ev.text.trim()) feed("text", ev.text, ev.text);
           break;
         case "routed":
           setAgentRoutedModel(agent.id, ev.model);
@@ -294,6 +302,10 @@ export async function* runAgent(
           // Live "what is this agent doing right now" for the dashboard.
           setAgentActivity(agent.id, activityLabel(ev.tool, ev.input));
           appendAgentArtifact(session.id, agent.id, "transcript", `\n→ ${activityLabel(ev.tool, ev.input)}\n`);
+          feed("tool_call", activityLabel(ev.tool, ev.input), { tool: ev.tool, input: ev.input ?? null });
+          break;
+        case "tool_result":
+          recordToolResult({ sessionId: session.id, source: "agent", agentId: agent.id, tool: ev.tool, ok: ev.ok, preview: ev.preview });
           break;
         case "error":
           // Keep the latest error; the final one is the most relevant on failure.
@@ -303,6 +315,7 @@ export async function* runAgent(
           ok = ev.ok;
           const output = ev.summary?.trim() || transcript.trim();
           if (output) outputRef = writeAgentArtifact(session.id, agent.id, "output", output);
+          if (output) feed("output", output, output);
           break;
         }
       }
@@ -312,12 +325,14 @@ export async function* runAgent(
     if (phase && options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`);
     const diffRef = finishWorktree();
     setAgentRefs(agent.id, { outputRef, diffRef });
+    if (diffRef) feed("diff", `${agent.id} diff (${readArtifact(diffRef).split("\n").length} lines)`, readArtifact(diffRef));
     // On failure, persist a reason so the dashboard can show it inline; a transcript
     // tail is a reasonable fallback when the runtime emitted no explicit error.
     if (!options.signal?.aborted) {
       if (!ok) setAgentError(agent.id, lastError ?? transcript.trim().slice(-500) ?? null);
       setAgentStatus(agent.id, ok ? "done" : "failed");
-    }
+      feed("status", `${agent.id} ${ok ? "done" : "failed"}${!ok && lastError ? `: ${lastError}` : ""}`, { status: ok ? "done" : "failed", error: ok ? null : lastError });
+    } else feed("status", `${agent.id} stopped`, { status: "stopped" });
     nudgePrWatch(agent, config, options.triggerPrWatch);
 
     return { ok, agent: getAgent(agent.id)! };

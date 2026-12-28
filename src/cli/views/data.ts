@@ -6,6 +6,7 @@ import {
   listAgentsBySession,
   listBootLinksBySession,
   listPendingAmendmentsBySession,
+  listPendingRunFlagsBySession,
   listSessionJiraTicketsBySession,
   listSessionDocumentsBySession, listProjectionsBySession,
   listPrDependencies,
@@ -13,6 +14,7 @@ import {
   listSessions,
   type AgentRow,
   type AmendmentRow,
+  type RunFlagRow,
   type SessionJiraTicketRow,
   type SessionDocumentRow, type ProjectionRow,
   type SessionPrRow,
@@ -53,6 +55,8 @@ export interface View {
   unread: boolean;
   /** Pending amendment proposals awaiting the human's adjudication. */
   amendments: AmendmentRow[];
+  /** Pending monitor flags; each is its own inbox item. */
+  flags: RunFlagRow[];
   /** PR-watch state per session PR id: comments Tack hasn't finished with yet, and
    * whether a pr_fix agent is currently working on the PR. */
   prWatch: Record<string, { openFeedback: number; fixing: boolean; dependency?: string }>;
@@ -79,6 +83,7 @@ export function snapshot(showArchived: boolean, config: TackConfig | null, { pro
   const documentsBy = listSessionDocumentsBySession(ids);
   const projectionsBy = listProjectionsBySession(ids);
   const amendmentsBy = listPendingAmendmentsBySession(ids);
+  const flagsBy = listPendingRunFlagsBySession(ids);
   const agentCost = agentCostBySession(ids);
   const connectorCosts = connectorCostBySession(ids);
   const connectorRuns = listConnectorRunsBySession(ids);
@@ -116,6 +121,7 @@ export function snapshot(showArchived: boolean, config: TackConfig | null, { pro
         needsInput: sessionNeedsInput(session),
         unread: sessionUnread(session, agents),
         amendments: amendmentsBy.get(session.id) ?? [],
+        flags: flagsBy.get(session.id) ?? [],
         prWatch: Object.fromEntries(
           prs.map((pr) => [
             pr.id,
