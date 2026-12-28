@@ -926,7 +926,7 @@ agentSandbox: {
 
 ```bash
 tack models                     # list models + role pins (same as `tack models list`)
-tack models sync [--all]        # reconcile with connected runtimes, then fill codex pricing (alias: `refresh`)
+tack models sync [--all]        # reconcile with connected runtimes, then fix claude pricing and fill codex/grok pricing (alias: `refresh`)
 tack roles                      # list role pins (same as `tack roles list`)
 tack roles set agent gpt-6.1-sol opus-5   # several candidates (also: gpt-6.1-sol,opus-5)
 tack roles set agent opus-5               # back to a single model
@@ -947,9 +947,13 @@ tack roles set agent opus-5               # back to a single model
     with a warning, to the newest same-family model from that provider.
   - Claude can't list models, so Claude models come from Tack's catalog and are
     never removed.
-  - Sync then fetches codex pricing from [models.dev](https://models.dev). This is
+  - Sync replaces a claude model's configured `pricing` with Tack's current
+    Anthropic rates only when it still equals a stale value earlier Tack versions
+    seeded; hand-edited values are left alone. Claude models without configured
+    pricing fall back to a built-in rate table.
+  - Sync then fetches codex/grok pricing from [models.dev](https://models.dev). This is
     a read-only call, and nothing of yours is sent. `--all` re-fetches pricing for
-    every codex model.
+    every model, including non-gateway claude models.
 - **Preflight:** an agent whose model the login doesn't offer is refused at spawn,
   and `tack runtimes doctor` warns about it. The fix is `tack models sync`. If the
   login's model list can't be read, the check is skipped.

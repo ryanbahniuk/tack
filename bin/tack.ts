@@ -149,6 +149,8 @@ import {
   runtimeAuth,
   DEFAULT_VERSION_POLICY,
   MODEL_CATALOG,
+  pricingFillTargets,
+  repairStaleClaudePricing,
   MODELS_DEV_URL,
   replacementFor,
   selectRuntime,
@@ -756,12 +758,12 @@ const roles = defineCommand({
 });
 
 /**
- * Fill missing codex/grok pricing (or refresh all with `all`) and cache rates
- * for gateways. Shared by models sync and runtime install. Fetch failures propagate
+ * Fill missing codex/grok pricing (or refresh all with `all`, which also covers
+ * non-gateway claude models) and cache rates for gateways. Shared by models sync and runtime install. Fetch failures propagate
  * when models need pricing; a gateway-only cache refresh warns instead.
  */
-async function fillCodexPricing(config: TackConfig, all: boolean): Promise<void> {
-  const targets = config.models.filter((m) => m.runtime !== "claude" && (all || !m.pricing));
+async function fillModelPricing(config: TackConfig, all: boolean): Promise<void> {
+  const targets = pricingFillTargets(config.models, all);
   if (targets.length === 0 && !config.models.some(m => m.gateway)) {
     console.log(
       pc.dim("No codex or grok models need pricing and no gateways are configured. Pass --all to refresh model pricing."),
@@ -815,10 +817,10 @@ const modelsSync = defineCommand({
     // `runtimes sync` and now also folds in the pricing step.
     alias: "refresh",
     description:
-      "Reconcile models with what the connected runtime CLIs offer (adding new ones, pruning ones the login can't use and re-pinning their roles), then fill codex pricing from models.dev",
+      "Reconcile models with what the connected runtime CLIs offer (adding new ones, pruning ones the login can't use and re-pinning their roles), repair stale claude pricing, then fill codex/grok pricing from models.dev",
   },
   args: {
-    all: { type: "boolean", description: "Also re-fetch pricing for codex models that already have it" },
+    all: { type: "boolean", description: "Also re-fetch pricing from models.dev for models that already have it, including claude models" },
   },
   async run({ args }) {
     await syncModels({ allPricing: Boolean(args.all) });
@@ -828,8 +830,9 @@ const modelsSync = defineCommand({
 /**
  * The body of `tack models sync`, shared with `tack runtimes install`: reconcile the
  * configured models with what the connected runtime CLIs offer (add new ones, prune
- * ones the login can't use and re-pin their roles), then fill codex pricing from
- * models.dev. `allPricing` re-fetches pricing for codex models that already have it.
+ * ones the login can't use and re-pin their roles), then fill codex/grok pricing from
+ * models.dev. `allPricing` re-fetches pricing for models that already have it,
+ * claude models included.
  * A pricing failure is a printed warning, never a throw.
  */
 async function syncModels(opts: { allPricing: boolean }): Promise<void> {
@@ -940,10 +943,21 @@ async function syncModels(opts: { allPricing: boolean }): Promise<void> {
     for (const m of removed) console.log(`  ${pc.cyan(m.key)}  ${pc.dim(`${m.runtime}:${m.id}`)}`);
   }
 
-  // 3) Fill codex pricing. Reload first so models added above are considered.
+  // 3) Repair claude pricing that older Tack versions seeded at stale rates.
+  const repairs = repairStaleClaudePricing((await requireConfig()).models);
+  if (repairs.size > 0) {
+    const repaired = await setModelsPricingInConfig(CONFIG_PATH, repairs);
+    console.log(`\nCorrected stale claude pricing for ${pc.bold(String(repaired.length))} model(s):`);
+    for (const key of repaired) {
+      const p = repairs.get(key)!;
+      console.log(`  ${pc.cyan(key)}  ${pc.dim(`in ${p.inputPer1M} · out ${p.outputPer1M} · cacheR ${p.cacheReadPer1M} · cacheW ${p.cacheWritePer1M} (USD per 1M)`)}`);
+    }
+  }
+
+  // 4) Fill codex/grok pricing. Reload first so models added above are considered.
   const fresh = await requireConfig();
   try {
-    await fillCodexPricing(fresh, opts.allPricing);
+    await fillModelPricing(fresh, opts.allPricing);
   } catch (err) {
     // Pricing is best-effort here — a freshly seeded catalog is still useful
     // offline — so warn rather than fail the whole command.
@@ -957,15 +971,15 @@ const modelsSyncPricing = defineCommand({
   meta: {
     name: "sync-pricing",
     hidden: true,
-    description: "Fill codex model pricing from models.dev (folded into `models sync`; kept for back-compat)",
+    description: "Fill model pricing from models.dev (folded into `models sync`; kept for back-compat)",
   },
   args: {
-    all: { type: "boolean", description: "Refresh pricing for every codex model, not just those missing it" },
+    all: { type: "boolean", description: "Refresh pricing for every model (including claude), not just those missing it" },
   },
   async run({ args }) {
     const config = await requireConfig();
     try {
-      await fillCodexPricing(config, Boolean(args.all));
+      await fillModelPricing(config, Boolean(args.all));
     } catch (err) {
       console.error(pc.red(`Could not fetch pricing: ${(err as Error).message}`));
       return process.exit(1);

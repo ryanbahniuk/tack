@@ -119,6 +119,14 @@ describe("supervisor cost recovery", () => {
     expect(getSession(session.id)).toMatchObject({ cost: 1, tokens_input: 1_000_000 });
   });
 
+  test("opus 5.5 recovery is priced at current rates, not Opus 4-era ones", () => {
+    const opus = { ...MODEL, id: "claude-opus-5-5", pricing: undefined } as unknown as Model;
+    const session = createSession({ supervisorModel: "sup" });
+    transcript({ input: 1_000_000, output: 500_000, cacheRead: 10_000_000, cacheWrite: 2_000_000 });
+    recoverSupervisorCost({ session, model: opus, cwd: "/x", sessionRef: "ref" });
+    expect(getSession(session.id)!.cost).toBeCloseTo(4 + 10 + 2 + 10, 10);
+  });
+
   test("by id: passes the session's resume ref and persists its cost", () => {
     const session = createSession({ supervisorModel: "sup" });
     setSessionResumeRef(session.id, "ref-1");

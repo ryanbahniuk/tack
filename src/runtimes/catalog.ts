@@ -1,5 +1,66 @@
 import { runtimeServesRole, type Model, type Pricing, type RuntimeKind } from "../config/schema";
 
+const rates = (inputPer1M: number, outputPer1M: number, cacheReadPer1M: number, cacheWritePer1M: number): Pricing => ({
+  inputPer1M,
+  outputPer1M,
+  cacheReadPer1M,
+  cacheWritePer1M,
+});
+
+/**
+ * Anthropic list prices (USD per 1M tokens, cache write at the 5-minute rate) by
+ * Claude model id. Covers ids that `models sync` does not seed into configs, so a
+ * model pinned by hand still gets a cost estimate.
+ */
+export const CLAUDE_PRICING: Record<string, Pricing> = {
+  "claude-opus-5-6": rates(4, 20, 0.2, 5),
+  "claude-opus-5-5": rates(4, 20, 0.2, 5),
+  "claude-opus-5": rates(5, 25, 0.5, 6.25),
+  "claude-opus-4-8": rates(5, 25, 0.5, 6.25),
+  "claude-sonnet-5-6": rates(2, 10, 0.1, 2.5),
+  "claude-sonnet-5-5": rates(2, 10, 0.1, 2.5),
+  "claude-sonnet-5": rates(2, 10, 0.2, 2.5),
+  "claude-haiku-4-5": rates(1, 5, 0.1, 1.25),
+  "claude-fable-5": rates(10, 50, 1, 12.5),
+  "claude-fable-5-2": rates(8, 40, 0.2, 10),
+};
+
+const claudePrice = (id: string): Pricing => CLAUDE_PRICING[id]!;
+
+const STALE_OPUS = rates(15, 75, 1.5, 18.75);
+const STALE_SMALL = rates(3, 15, 0.3, 3.75);
+/** The pricing earlier Tack versions seeded into configs, by Claude model id. */
+export const STALE_CLAUDE_PRICING: Record<string, Pricing> = {
+  "claude-opus-5-5": STALE_OPUS,
+  "claude-opus-5": STALE_OPUS,
+  "claude-opus-4-8": STALE_OPUS,
+  "claude-sonnet-5": STALE_SMALL,
+  "claude-fable-5": STALE_SMALL,
+};
+
+const samePricing = (a: Pricing, b: Pricing) =>
+  a.inputPer1M === b.inputPer1M &&
+  a.outputPer1M === b.outputPer1M &&
+  a.cacheReadPer1M === b.cacheReadPer1M &&
+  a.cacheWritePer1M === b.cacheWritePer1M;
+
+/** Corrected pricing by model key, for claude models whose configured pricing exactly equals a stale value Tack shipped. */
+export function repairStaleClaudePricing(models: Model[]): Map<string, Pricing> {
+  const repairs = new Map<string, Pricing>();
+  for (const m of models) {
+    if (m.runtime !== "claude" || !m.pricing) continue;
+    const stale = STALE_CLAUDE_PRICING[m.id];
+    const fixed = CLAUDE_PRICING[m.id];
+    if (stale && fixed && samePricing(m.pricing, stale)) repairs.set(m.key, fixed);
+  }
+  return repairs;
+}
+
+/** Models to price from models.dev: those missing pricing, or all of them with `all`. Claude models only join with `all`, and never when behind a gateway. */
+export function pricingFillTargets(models: Model[], all: boolean): Model[] {
+  return models.filter((m) => (m.runtime === "claude" ? all && !m.gateway : all || !m.pricing));
+}
+
 /**
  * The models each runtime CLI offers, keyed by runtime. When a runtime can list its
  * own models for the signed-in account (`Runtime.listModels` — codex can, claude
@@ -20,17 +81,17 @@ import { runtimeServesRole, type Model, type Pricing, type RuntimeKind } from ".
  * models.dev instead of hand-maintaining them. Claude headless reports `total_cost_usd`
  * directly, so pricing is not needed there — but interactive claude sessions emit
  * no cost, so we carry ESTIMATED pricing here purely as the fallback used to
- * recover an interactive session's cost from its transcript tokens. Edit these to
- * match current Anthropic rates; they don't affect headless cost.
+ * recover an interactive session's cost from its transcript tokens. They come from
+ * CLAUDE_PRICING and don't affect headless cost.
  */
 export const MODEL_CATALOG: Record<RuntimeKind, Model[]> = {
   claude: [
-    { key: "opus-5.5", provider: "anthropic", name: "Opus", version: "5.5", runtime: "claude", id: "claude-opus-5-5", effort: "high", pricing: { inputPer1M: 15, outputPer1M: 75, cacheReadPer1M: 1.5, cacheWritePer1M: 18.75 } },
-    { key: "opus-5", provider: "anthropic", name: "Opus", version: "5", runtime: "claude", id: "claude-opus-5", effort: "high", pricing: { inputPer1M: 15, outputPer1M: 75, cacheReadPer1M: 1.5, cacheWritePer1M: 18.75 } },
-    { key: "opus-4.8", provider: "anthropic", name: "Opus", version: "4.8", runtime: "claude", id: "claude-opus-4-8", effort: "high", pricing: { inputPer1M: 15, outputPer1M: 75, cacheReadPer1M: 1.5, cacheWritePer1M: 18.75 } },
-    { key: "sonnet-5", provider: "anthropic", name: "Sonnet", version: "5", runtime: "claude", id: "claude-sonnet-5", pricing: { inputPer1M: 3, outputPer1M: 15, cacheReadPer1M: 0.3, cacheWritePer1M: 3.75 } },
-    { key: "haiku-4.5", provider: "anthropic", name: "Haiku", version: "4.5", runtime: "claude", id: "claude-haiku-4-5", pricing: { inputPer1M: 1, outputPer1M: 5, cacheReadPer1M: 0.1, cacheWritePer1M: 1.25 } },
-    { key: "fable-5", provider: "anthropic", name: "Fable", version: "5", runtime: "claude", id: "claude-fable-5", pricing: { inputPer1M: 3, outputPer1M: 15, cacheReadPer1M: 0.3, cacheWritePer1M: 3.75 } },
+    { key: "opus-5.5", provider: "anthropic", name: "Opus", version: "5.5", runtime: "claude", id: "claude-opus-5-5", effort: "high", pricing: claudePrice("claude-opus-5-5") },
+    { key: "opus-5", provider: "anthropic", name: "Opus", version: "5", runtime: "claude", id: "claude-opus-5", effort: "high", pricing: claudePrice("claude-opus-5") },
+    { key: "opus-4.8", provider: "anthropic", name: "Opus", version: "4.8", runtime: "claude", id: "claude-opus-4-8", effort: "high", pricing: claudePrice("claude-opus-4-8") },
+    { key: "sonnet-5", provider: "anthropic", name: "Sonnet", version: "5", runtime: "claude", id: "claude-sonnet-5", pricing: claudePrice("claude-sonnet-5") },
+    { key: "haiku-4.5", provider: "anthropic", name: "Haiku", version: "4.5", runtime: "claude", id: "claude-haiku-4-5", pricing: claudePrice("claude-haiku-4-5") },
+    { key: "fable-5", provider: "anthropic", name: "Fable", version: "5", runtime: "claude", id: "claude-fable-5", pricing: claudePrice("claude-fable-5") },
   ],
   codex: [
     // Only IDs confirmed usable are listed. `codex debug models` (codex-cli 0.163.0)
@@ -68,13 +129,15 @@ export const MODEL_CATALOG: Record<RuntimeKind, Model[]> = {
 
 /**
  * Pricing for a model, preferring what the user configured and falling back to the
- * catalog entry (matched by runtime + id). Used to cost interactive sessions from
+ * catalog entry (matched by runtime + id), then the Claude price table. Used to cost interactive sessions from
  * recovered tokens even when a model row (e.g. an older `tack models sync` that
  * predates claude pricing) carries none.
  */
 export function pricingFor(model: Model): Pricing | undefined {
   if (model.pricing) return model.pricing;
-  return MODEL_CATALOG[model.runtime].find((m) => m.id === model.id)?.pricing;
+  const seeded = MODEL_CATALOG[model.runtime].find((m) => m.id === model.id)?.pricing;
+  if (seeded) return seeded;
+  return model.runtime === "claude" ? CLAUDE_PRICING[model.id] : undefined;
 }
 
 /** An id token that is a bare version number (`5`, `6.1`), not part of the name. */
