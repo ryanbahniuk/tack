@@ -71,7 +71,7 @@ import { checkModelOffered } from "../runtimes/availability";
 import { spawnAgentRunner } from "../agent/detached";
 import { spawnSessionTitler } from "../session/title";
 import { manualWorkspaceDiff } from "../session/manual";
-import { ensureSignedCommits, commitWorktreeAsync, rewordParkedCommits, squashCommitMessage, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot, syncProjectsPrSnapshot, acquirePrimaryForBranch, headBranch, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, rewordParkedCommits, squashCommitMessage, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot, syncProjectsPrSnapshot, type SnapshotSync, acquirePrimaryForBranch, headBranch, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath } from "../worktree/worktree";
 import {
   ghViewerLogin,
   enrichCiLogs,
@@ -101,6 +101,9 @@ import { setPrFix } from "../session/pr-fix";
 import { JIRA_KEY_RE, jiraTicketUrl } from "../projects/jira";
 import { linkSessionPr, unlinkSessionPr } from "../session/link-pr";
 import { documentListing, linkSessionDocument, listDocumentsForSession, unlinkSessionDocument } from "../session/documents";
+import { materializeWithin, type MaterializeDeps } from "../remote/materialize";
+import { PENDING_DIR, mergePending, readPending, sameRepo } from "../remote/pending";
+import { parseGitHubRepo } from "../projects/clone";
 import { linkProjection, listProjections, requireProjection, unlinkProjection } from "../projection";
 import { APPROVAL_ELICITATION_TIMEOUT_MS, approvalForm } from "./approval-form";
 
@@ -295,6 +298,12 @@ export async function requestPlanApproval(
   }, true);
 }
 
+type SyncProjectResult =
+  | (SnapshotSync & { project: string; note?: string })
+  | (SnapshotSync & { project: string; pr: number; baseRef: string; mergeBase: string; note?: string })
+  | { project: string; status: "cloning"; note: string }
+  | { project: string; status: "error"; error: string };
+
 export function createConfigReloader(path: string, initial: TackConfig) {
   let config = initial;
   let mtime: number | undefined;
@@ -332,9 +341,25 @@ export async function runSupervisorServer(sessionId: string): Promise<void> {
   transport.onclose = () => { stopBaseCache(); previousClose?.(); };
 }
 
-export function createSupervisorServer(sessionId: string, config: TackConfig, configPath = CONFIG_PATH, deps: { connectorRunner?: PublishRunner } = {}): McpServer {
+export function createSupervisorServer(sessionId: string, config: TackConfig, configPath = CONFIG_PATH, deps: { connectorRunner?: PublishRunner; materialize?: MaterializeDeps } = {}): McpServer {
   failInterruptedConnectorRuns(sessionId);
-  const reloader = createConfigReloader(configPath, config);
+  const baseReloader = createConfigReloader(configPath, config);
+  const materializeDeps: MaterializeDeps = { configPath, ...deps.materialize };
+  const pendingDir = materializeDeps.pendingDir ?? PENDING_DIR;
+  const pendingNames = (names: Array<string | undefined>) => {
+    const pending = readPending(sessionId, pendingDir);
+    return [...new Set(names)].filter((n): n is string => !!n && pending.some((p) => p.name === n));
+  };
+  // The one place a session's pending sources join the config; naming a pending project clones it first.
+  const reloader = {
+    async get(names: Array<string | undefined> = []): Promise<TackConfig> {
+      for (const name of pendingNames(names)) {
+        const result = await materializeWithin(sessionId, name, materializeDeps);
+        if (result.status === "cloning") throw new Error(`Project "${name}" is still being cloned. Call sync_projects for it again shortly.`);
+      }
+      return mergePending(await baseReloader.get(), readPending(sessionId, pendingDir));
+    },
+  };
   const server = new McpServer({ name: "tack-supervisor", version: "1.0.0" });
   recordToolCalls(server, ({ tool, args, ok, summary }) => recordSessionEvent({
     sessionId, source: "supervisor", type: "tool_call",
@@ -414,7 +439,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       replace: z.boolean().optional().describe("Stop a pending or running verification session for this PR and start a new one"),
     },
   }, async ({ pr, prompt, frontend, model, replace }) => {
-    const config = await reloader.get();
+    const config = await reloader.get([frontend]);
     const session = requireSession();
     if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before verify_pr.");
     return text(startScreenshot(config, sessionId, { pr, prompt, frontend, model, replace, switchClients: true }));
@@ -478,17 +503,29 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       annotations: { readOnlyHint: true },
     },
     async ({ projects, prs: requestedPrs }) => {
-      const config = await reloader.get();
       if (!projects?.length && !requestedPrs?.length) throw new Error("Provide projects or prs");
       const names = [...new Set([...(projects ?? []), ...(requestedPrs ?? []).map(pr => pr.project)])]; // a duplicate would race two syncs on one path
+      const cloneErrors = new Map<string, string>();
+      const cloning = new Set<string>();
+      await Promise.all(pendingNames(names).map(async (name) => {
+        try {
+          if ((await materializeWithin(sessionId, name, materializeDeps)).status === "cloning") cloning.add(name);
+        } catch (error) {
+          cloneErrors.set(name, (error as Error).message);
+        }
+      }));
+      const config = await reloader.get();
       const unknown = names.filter((n) => !config.projects.some((p) => p.name === n));
       if (unknown.length)
         throw new Error(
           `Unknown project(s): ${unknown.map((n) => `"${n}"`).join(", ")}. ` +
             `Valid projects: ${config.projects.map((p) => p.name).join(", ") || "(none configured)"}`,
         );
-      const results = await Promise.all(
-        names.map(async (name) => {
+      const results: SyncProjectResult[] = await Promise.all(
+        names.map(async (name): Promise<SyncProjectResult> => {
+          if (cloning.has(name)) return { project: name, status: "cloning", note: "The clone is still running in the background. Call sync_projects again shortly." };
+          const cloneError = cloneErrors.get(name);
+          if (cloneError !== undefined) return { project: name, status: "error", error: cloneError };
           const proj = config.projects.find((p) => p.name === name)!;
           const r = await syncSnapshot(proj.path, sessionId, proj.name);
           return {
@@ -506,9 +543,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         }),
       );
       for (const pr of new Map((requestedPrs ?? []).map(pr => [`${pr.project}#${pr.number}`, pr])).values()) {
+        if (cloning.has(pr.project) || cloneErrors.has(pr.project)) continue;
         const project = config.projects.find(p => p.name === pr.project)!;
         const r = await syncProjectsPrSnapshot(project.path, sessionId, project.name, pr.number);
-        results.push({ project: project.name, pr: pr.number, ...r, ...(!r.fetched ? { note: "fetch failed or timed out; snapshot is at the last-fetched commit" } : {}) } as typeof results[number]);
+        results.push({ project: project.name, pr: pr.number, ...r, ...(!r.fetched ? { note: "fetch failed or timed out; snapshot is at the last-fetched commit" } : {}) });
       }
       return text(results);
     },
@@ -639,7 +677,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       },
     },
     async ({ project, prompt, persona: personaName, reviews, sessionPrId, touches, dependsOn }) => {
-      const config = await reloader.get();
+      const config = await reloader.get([project]);
       const session = requireSession();
       // Plan-gate: agents only run once the human has approved the plan (attended
       // claude sessions flip this via `request_plan_approval`; background and codex
@@ -1478,7 +1516,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       },
     },
     async ({ url, project, autoFix, review }) => {
-      const config = await reloader.get();
+      const urlRepo = parseGitHubRepo(url)?.canonicalUrl;
+      const config = await reloader.get([project, ...readPending(sessionId, pendingDir).filter((p) => sameRepo(p.repo, urlRepo ?? url)).map((p) => p.name)]);
       requireSession();
       const result = await linkSessionPr({ sessionId, config, url, project, autoFix, review });
       try {

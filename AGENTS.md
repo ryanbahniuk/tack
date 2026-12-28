@@ -211,6 +211,8 @@ Creates use durable client request IDs. Mirrors live in `mirror_*` tables keyed 
 `REMOTE_TOOLS` allowlist; bump `REMOTE_PROTOCOL_VERSION` when a response shape changes
 incompatibly. Interactive attach runs the remote Tack’s `session resume` over `ssh -t`, independent of remote writes; a marker adjusts only the nested tmux status hint. Tests inject the transport and ssh runner; never run real ssh.
 
+`create_session` accepts optional `project_sources` (`ProjectSourceSchema`: name, github `repo`, description, metadata, frontend, prWatch; max 500; built locally by `projectSources`). The host stores the not-yet-present ones per session (`src/remote/pending.ts`, JSON under `TACK_HOME/pending-projects`), shows them in that session's project list suffixed "(cloned on first sync)", and `materializeProject` (`src/remote/materialize.ts`) clones and appends them to the config on first use (`sync_projects` or any tool naming the project). Hosts only ever add projects; `ensureStarterConfig` lets `host serve` and `__remote-mcp` work on a box with no `tack init`. Tests inject the runner, lock paths and signals.
+
 `tack host serve` (`src/serve/`) is how a headless box runs its background duties: it prints
 a readiness report (same rule as preflight, via `preflightOk`) and by default respawns
 itself detached as `host serve --foreground` (log `TACK_HOME/logs/serve.log`), so it survives

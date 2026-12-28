@@ -24,12 +24,11 @@ import { defineCommand, runMain } from "citty";
 import pc from "picocolors";
 import { createInterface } from "node:readline/promises";
 import { tackBugSeed, writeTackBugReport, resolveTackBugSource, readOpsReportState, tackOpsBugSeed, writeOpsBugReport } from "../src/session/bug-report";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { CONFIG_PATH, SERVE_LOG, collapseHome, expandHome } from "../src/paths";
-import { ensureConfigExists } from "../src/config/ensure";
-import { STARTER_CONFIG } from "../src/config/starter";
+import { ensureConfigExists, ensureStarterConfig } from "../src/config/ensure";
 import { ConfigError, loadConfig, modelForRole, modelForPersona, resolvePersona, resolveModel, roleModelKeys } from "../src/config/load";
 import { formatConfigFile } from "../src/config/format";
 import { currentConfigVersion } from "../src/process/version";
@@ -129,6 +128,7 @@ import { RemoteMirror } from "../src/remote/mirror";
 import { attachRemote } from "../src/remote/attach";
 import { randomUUID } from "node:crypto";
 import { runRemoteServer } from "../src/remote/mcp-server";
+import { projectSources } from "../src/remote/project-sources";
 import { preflightHost } from "../src/remote/preflight";
 import { serveCommand } from "../src/serve";
 import { reloadServe, serveStatus, stopServe } from "../src/serve/daemon";
@@ -248,13 +248,8 @@ function ensureLine(res: EnsureResult): string {
 const init = defineCommand({
   meta: { name: "init", description: "Scaffold config and ensure the pinned runtimes are installed" },
   async run() {
-    if (existsSync(CONFIG_PATH)) {
-      console.log(pc.yellow(`Config already exists at ${CONFIG_PATH}`));
-    } else {
-      mkdirSync(dirname(CONFIG_PATH), { recursive: true });
-      writeFileSync(CONFIG_PATH, STARTER_CONFIG, "utf8");
-      console.log(`Wrote starter config to ${pc.cyan(CONFIG_PATH)}`);
-    }
+    if (ensureStarterConfig()) console.log(`Wrote starter config to ${pc.cyan(CONFIG_PATH)}`);
+    else console.log(pc.yellow(`Config already exists at ${CONFIG_PATH}`));
     const config = await loadConfig();
     console.log(pc.bold("\nRuntimes"));
     // Pinned-only here: init never fetches "latest" behind the user's back — that's
@@ -1193,7 +1188,7 @@ const sessionCreate = defineCommand({
       const mirror = new RemoteMirror([host]);
       let session: unknown;
       try {
-        session = await mirror.write(host.name, "create_session", { problem, client_request_id: randomUUID() });
+        session = await mirror.write(host.name, "create_session", { problem, client_request_id: randomUUID(), project_sources: projectSources(config) });
         console.log(JSON.stringify(session));
       } finally { await mirror.close(); }
       if (process.stdin.isTTY && process.stdout.isTTY) {
@@ -2425,7 +2420,8 @@ const serveStart = defineCommand({
     foreground: { type: "boolean", description: "Stay in the foreground (for systemd, tmux, debugging)", default: false },
   },
   async run({ args }) {
-    const code = await serveCommand(await requireConfig(), { check: args.check, foreground: args.foreground, loadConfig: () => loadConfig() });
+    ensureStarterConfig();
+    const code = await serveCommand(await loadConfig(), { check: args.check, foreground: args.foreground, loadConfig: () => loadConfig() });
     // Duties can leave detached children and clients holding the event loop.
     process.exit(code);
   },
