@@ -71,7 +71,7 @@ import { checkModelOffered } from "../runtimes/availability";
 import { spawnAgentRunner } from "../agent/detached";
 import { spawnSessionTitler } from "../session/title";
 import { manualWorkspaceDiff } from "../session/manual";
-import { ensureSignedCommits, commitWorktreeAsync, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot, syncProjectsPrSnapshot, acquirePrimaryForBranch, headBranch, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath } from "../worktree/worktree";
+import { ensureSignedCommits, commitWorktreeAsync, rewordParkedCommits, squashCommitMessage, jiraPrBranchName, uniquePrBranch, sessionPrBranch, syncBranchWithBase, syncSnapshot, syncPrSnapshot, syncProjectsPrSnapshot, acquirePrimaryForBranch, headBranch, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath } from "../worktree/worktree";
 import {
   ghViewerLogin,
   enrichCiLogs,
@@ -831,7 +831,9 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         const branch = a.branch!;
         // Safety net: fold any changes the agent left uncommitted into its branch so
         // nothing is dropped from the PR (a push only carries commits).
-        await commitWorktreeAsync(worktreePath, commitSubject(title));
+        const message = squashCommitMessage({ title, body, commitSubjects: [] });
+        await commitWorktreeAsync(worktreePath, message);
+        await rewordParkedCommits(worktreePath, branch, message);
         const baseSync: Awaited<ReturnType<typeof syncBranchWithBase>> & {
           prFixAgentId?: string;
           prFixSkipped?: string;
