@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TackConfig } from "../src/config/schema";
@@ -82,8 +82,11 @@ function fakeSignals() {
   return { on, emit: (signal: ServeSignal) => handlers.get(signal)?.forEach(h => h()), count: () => [...handlers.values()].reduce((n, s) => n + s.size, 0) };
 }
 
-function harness(opts: { lockHolder?: object; loadConfig?: () => Promise<TackConfig> } = {}) {
-  const path = join(mkdtempSync(join(tmpdir(), "tack-serve-lock-")), "duties.lock");
+function harness(opts: { lockHolder?: object; servePid?: object; loadConfig?: () => Promise<TackConfig> } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "tack-serve-lock-"));
+  const path = join(dir, "duties.lock");
+  const pidPath = join(dir, "serve.pid");
+  if (opts.servePid) writeFileSync(pidPath, JSON.stringify({ startedAt: "2026-01-01T00:00:00.000Z", log: null, ...opts.servePid }));
   if (opts.lockHolder) writeFileSync(path, JSON.stringify({ startedAt: "2026-01-01T00:00:00.000Z", ...opts.lockHolder }));
   const events: string[] = [];
   const lines: string[] = [];
@@ -99,8 +102,9 @@ function harness(opts: { lockHolder?: object; loadConfig?: () => Promise<TackCon
     log: l => lines.push(l),
     error: l => lines.push(`ERR ${l}`),
     now: () => new Date("2026-03-04T05:06:07.000Z"),
+    pidFile: { path: pidPath, pid: 777, alive: () => true },
   });
-  return { path, events, lines, signals, done };
+  return { path, pidPath, events, lines, signals, done };
 }
 
 describe("tack host serve", () => {
@@ -142,6 +146,35 @@ describe("tack host serve", () => {
     expect(h.events).toEqual([]);
     expect(h.lines.some(l => l.startsWith("ERR") && l.includes("another tack host serve (pid 4242)"))).toBe(true);
     expect(existsSync(h.path)).toBe(true);
+  });
+
+  test("claims serve.pid while running and removes it on exit", async () => {
+    const h = harness();
+    expect(JSON.parse(readFileSync(h.pidPath, "utf8"))).toMatchObject({ pid: 777 });
+    h.signals.emit("SIGTERM");
+    await h.done;
+    expect(existsSync(h.pidPath)).toBe(false);
+  });
+
+  test("refuses with exit 1 and starts no duties while another live serve holds serve.pid", async () => {
+    const h = harness({ servePid: { pid: 4242 } });
+    expect(await h.done).toBe(1);
+    expect(h.events).toEqual([]);
+    expect(h.lines.some(l => l.startsWith("ERR") && l.includes("another tack host serve (pid 4242)"))).toBe(true);
+    expect(JSON.parse(readFileSync(h.pidPath, "utf8")).pid).toBe(4242);
+    expect(existsSync(h.path)).toBe(false);
+  });
+
+  test("a serve refused by the duties lock never publishes serve.pid", async () => {
+    const h = harness({ lockHolder: { pid: 4242, kind: "serve" } });
+    expect(await h.done).toBe(1);
+    expect(existsSync(h.pidPath)).toBe(false);
+  });
+
+  test("a second serve refuses even while the first one waits on a dashboard's duties lock", async () => {
+    const h = harness({ lockHolder: { pid: 99, kind: "dashboard" }, servePid: { pid: 4242 } });
+    expect(await h.done).toBe(1);
+    expect(h.events).toEqual([]);
   });
 
   test("waits for a dashboard holder and says so", async () => {

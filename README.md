@@ -521,8 +521,13 @@ Nothing listens on a port.
 
 | Command | Where | What it does |
 | --- | --- | --- |
-| `tack host serve` | Box | Print a readiness report, then run the box's background duties in the foreground until stopped. |
-| `tack host serve --check` | Box | Print the readiness report and exit (status 1 when not ready). |
+| `tack host serve` | Box | Print a readiness report, then start the box's background duties as a background process that survives logout. Exits 1 if one is already running. |
+| `tack host serve --foreground` | Box | Run the duties in the foreground until stopped (for systemd, tmux, debugging). Implied when systemd sets `INVOCATION_ID`. |
+| `tack host serve --check` | Box | Print the readiness report and exit (status 1 when not ready). Takes no lock. |
+| `tack host serve stop` | Box | Stop the background serve (SIGTERM, waits up to 30s). Exits 0 when none is running. |
+| `tack host serve status` | Box | Show pid, start time, log path and whether it runs duties or waits on a dashboard. Exits 1 when not running. |
+| `tack host serve reload` | Box | Reload the config (SIGHUP). |
+| `tack host serve logs [-n N] [-f]` | Box | Tail `TACK_HOME/logs/serve.log`. |
 | `tack host add <name> [--ssh <alias>] [--remote-tack-bin <path>] [--remote-tack-home <path>]` | Laptop | Add the box to your config and check it over SSH. |
 | `tack host check <name>` | Laptop | Check the box over SSH: tack, claude/codex, git, gh auth, `TACK_HOME`, remote MCP, projects and writes. Installs nothing. |
 | `tack session create --host <name> "<problem>"` | Laptop | Create a session on the box (needs `remoteWrites`). |
@@ -567,21 +572,22 @@ Nothing listens on a port.
 `tack host serve` runs the background work a laptop's `tack dashboard` normally runs: PR watch
 (polling PRs and restarting PR watchers), Jira watch, session monitors and the base cache.
 Without it, nothing on a headless box restarts those. It opens no port and writes only short
-timestamped lifecycle lines. `SIGINT` or `SIGTERM` stops it; `SIGHUP` reloads the config.
+timestamped lifecycle lines.
+
+It runs in the background by default: `tack host serve` prints the readiness report, starts
+a detached process, confirms it is up and returns, so it survives the SSH session closing.
+Output goes to `TACK_HOME/logs/serve.log` (rotated to `serve.log.1` at the next start once
+it passes 10 MB). Manage it with `tack host serve status`, `logs -f`, `reload` and `stop`.
+`SIGINT` or `SIGTERM` stops it; `SIGHUP` (or `reload`) reloads the config. Its pid is in
+`TACK_HOME/serve.pid`.
 
 Only one process per `TACK_HOME` runs these duties, tracked by `TACK_HOME/duties.lock`. If
 you also open `tack dashboard` on the box, it leaves the duties to serve and takes them
 over if serve stops. `tack host serve` started while a dashboard holds them waits and takes
-over when the dashboard exits. A second `tack host serve` refuses to start.
+over when the dashboard exits. A second `tack host serve` refuses to start, whether the
+first is running duties or waiting on a dashboard.
 
-Run it in tmux:
-
-```bash
-tmux new -d -s tack-serve 'tack host serve'
-tmux attach -t tack-serve      # see its log; prefix d to detach
-```
-
-Or as a systemd user service that starts at boot. Create
+To start it at boot, run it under a systemd user service with `--foreground`. Create
 `~/.config/systemd/user/tack.service`:
 
 ```ini
@@ -590,7 +596,7 @@ Description=Tack background duties (tack host serve)
 After=network-online.target
 
 [Service]
-ExecStart=%h/.bun/bin/tack host serve
+ExecStart=%h/.bun/bin/tack host serve --foreground
 ExecReload=/bin/kill -HUP $MAINPID
 Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
 # Environment=TACK_HOME=%h/.tack
@@ -606,13 +612,25 @@ WantedBy=default.target
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now tack
-loginctl enable-linger $USER         # keep user services running while you're logged out
+loginctl enable-linger $USER         # start at boot, and keep running when logind would kill your processes at logout
 systemctl --user reload tack         # reload the config (sends SIGHUP to serve only)
 journalctl --user -u tack -f         # follow the log
 ```
 
-Use `reload` rather than `systemctl --user kill -s HUP tack`: `kill` signals every process
-in the service, including the watchers serve started, unless you add `--kill-whom=main`.
+systemd sets `INVOCATION_ID`, so a unit that still runs plain `tack host serve` stays in
+the foreground too. Use `reload` rather than `systemctl --user kill -s HUP tack`: `kill`
+signals every process in the service, including the watchers serve started, unless you add
+`--kill-whom=main`.
+
+On a box where logind kills user processes when your last session ends, run
+`loginctl enable-linger $USER` once so the background serve survives logout.
+
+To watch it live, run it in tmux with `--foreground`:
+
+```bash
+tmux new -d -s tack-serve 'tack host serve --foreground'
+tmux attach -t tack-serve      # see its log; prefix d to detach
+```
 
 ### Set up the laptop
 
@@ -659,7 +677,7 @@ Pass `--remote-tack-bin <path>` if `tack` isn't on the box's non-interactive PAT
 | `tack host check` says tack is not found on the non-interactive PATH | Put the PATH export at the **top** of the box's `~/.bashrc` (see [Linux setup](#linux-setup-ubuntudebian)), or `tack host add … --remote-tack-bin /home/me/.bun/bin/tack`. |
 | `version-mismatch` | Update Tack on both machines (`git pull && bun install` in each checkout). |
 | Remote create, continue or stop says writes are disabled | Set `remoteWrites: true` in the box's config with `tack config edit` on the box. |
-| `tack host serve` says another tack host serve already runs duties | One is already running (tmux or systemd). Stop it, or leave it running; only one is needed. |
+| `tack host serve` says it is already running, or another tack host serve is running | Run `tack host serve status` to see it, and `tack host serve stop` to stop it; only one is needed. |
 | `Permission denied (publickey)` or `Host key verification failed` | Set up key auth in `~/.ssh/config` and SSH in by hand once to accept the host key. |
 
 ---
@@ -1179,7 +1197,7 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | `tack host check` says tack is not found on the non-interactive PATH | PATH export at the top of the box's `~/.bashrc`, or `--remote-tack-bin` (see [Remote hosts](#remote-hosts)). |
 | Remote host reports `version-mismatch` | Update Tack on both machines. |
 | Remote writes are disabled | `remoteWrites: true` in the box's config (`tack config edit` on the box). |
-| `tack host serve` refuses: another serve holds the duties lock | One is already running for that `TACK_HOME`; stop it or keep it. |
+| `tack host serve` refuses: another serve is running | One is already running for that `TACK_HOME`; see it with `tack host serve status`, stop it with `tack host serve stop`, or keep it. |
 
 ---
 

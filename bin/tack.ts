@@ -27,7 +27,7 @@ import { tackBugSeed, writeTackBugReport, resolveTackBugSource, readOpsReportSta
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
-import { CONFIG_PATH, collapseHome, expandHome } from "../src/paths";
+import { CONFIG_PATH, SERVE_LOG, collapseHome, expandHome } from "../src/paths";
 import { ensureConfigExists } from "../src/config/ensure";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { ConfigError, loadConfig, modelForRole, modelForPersona, resolvePersona, resolveModel, roleModelKeys } from "../src/config/load";
@@ -131,6 +131,7 @@ import { randomUUID } from "node:crypto";
 import { runRemoteServer } from "../src/remote/mcp-server";
 import { preflightHost } from "../src/remote/preflight";
 import { serveCommand } from "../src/serve";
+import { reloadServe, serveStatus, stopServe } from "../src/serve/daemon";
 import { TACK_VERSION } from "../src/remote/protocol";
 import { runSupervisorServer } from "../src/mcp/supervisor-server";
 import { closeJiraClient } from "../src/projects/jira";
@@ -2417,14 +2418,50 @@ const hostCheck = defineCommand({
   },
 });
 
-const hostServe = defineCommand({
-  meta: { name: "serve", description: "Host Tack on this box: print a readiness report, then run background duties until stopped" },
-  args: { check: { type: "boolean", description: "Print the readiness report and exit (status 1 when not ready)", default: false } },
+const serveStart = defineCommand({
+  meta: { name: "start", description: "Print a readiness report, then run background duties in the background (the default)" },
+  args: {
+    check: { type: "boolean", description: "Print the readiness report and exit (status 1 when not ready)", default: false },
+    foreground: { type: "boolean", description: "Stay in the foreground (for systemd, tmux, debugging)", default: false },
+  },
   async run({ args }) {
-    const code = await serveCommand(await requireConfig(), { check: args.check, loadConfig: () => loadConfig() });
+    const code = await serveCommand(await requireConfig(), { check: args.check, foreground: args.foreground, loadConfig: () => loadConfig() });
     // Duties can leave detached children and clients holding the event loop.
     process.exit(code);
   },
+});
+const serveStop = defineCommand({
+  meta: { name: "stop", description: "Stop the background tack host serve (SIGTERM, waits up to 30s)" },
+  async run() { process.exit(await stopServe()); },
+});
+const serveStatusCmd = defineCommand({
+  meta: { name: "status", description: "Show whether tack host serve is running" },
+  run() { process.exit(serveStatus()); },
+});
+const serveReload = defineCommand({
+  meta: { name: "reload", description: "Reload the config in the running tack host serve (SIGHUP)" },
+  run() { process.exit(reloadServe()); },
+});
+const serveLogsCmd = defineCommand({
+  meta: { name: "logs", description: "Show the tack host serve log" },
+  args: { lines: { type: "string", alias: "n", default: "200" }, follow: { type: "boolean", alias: "f" } },
+  async run({ args }) {
+    if (!existsSync(SERVE_LOG)) { console.error(`No serve log found at ${SERVE_LOG}`); process.exitCode = 1; return; }
+    if (!/^\d+$/.test(String(args.lines))) { console.error("--lines must be a non-negative integer"); process.exitCode = 1; return; }
+    const child = spawn("tail", ["-n", String(args.lines), ...(args.follow ? ["-f"] : []), SERVE_LOG], { stdio: "inherit" });
+    await new Promise<void>(resolve => { child.on("error", error => { console.error(error.message); process.exitCode = 1; resolve(); }); child.on("exit", code => { if (code) process.exitCode = code; resolve(); }); });
+  },
+});
+
+// Bare `tack host serve` dispatches to `start` with its flags (see the note on `projects`).
+const hostServe = defineCommand({
+  meta: { name: "serve", description: "Host Tack on this box: print a readiness report, then run background duties until stopped (subcommands: stop, status, reload, logs)" },
+  args: {
+    check: { type: "boolean", description: "Print the readiness report and exit (status 1 when not ready)", default: false },
+    foreground: { type: "boolean", description: "Stay in the foreground (for systemd, tmux, debugging)", default: false },
+  },
+  subCommands: { start: serveStart, stop: serveStop, status: serveStatusCmd, reload: serveReload, logs: serveLogsCmd },
+  default: "start",
 });
 
 const host = defineCommand({

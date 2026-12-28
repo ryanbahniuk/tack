@@ -35,7 +35,7 @@ collisions (SPEC §7).
 bin/tack.ts              CLI entry (citty) + hidden __mcp / __supervisor-mcp / __run-agent
 src/config/              schema, load, starter template
 src/remote/              remote hosts over SSH: protocol (allowlist, version check), mcp-server (`__remote-mcp`, read-only), client (one per host, backoff), mirror (read-only cache), preflight (`tack host add|check`, shared readiness rule `preflightOk`)
-src/serve/               `tack host serve`: local readiness report (`--check`) and the foreground duties loop (signals, lifecycle logs)
+src/serve/               `tack host serve`: readiness report (`--check`), the foreground duties loop (signals, lifecycle logs), `serve.pid` (`pidfile.ts`) and the detached daemon with `stop`/`status`/`reload` (`daemon.ts`)
 src/duties/              index.ts (background duties: PR/Jira refresh + watcher restarts, monitors, base cache, remote mirror polling), lock.ts (`duties.lock` pid lock, `startExclusiveDuties`)
 src/boot/                session worktree boot recipes, execution, locks, and `boot.dependsOn` closure (dependencies.ts; dependency checkouts of the default branch under `<worktrees>/<session>/deps/<project>`)
 src/db/                  connection, migrate (schema), repositories, index
@@ -214,12 +214,16 @@ Creates use durable client request IDs. Mirrors live in `mirror_*` tables keyed 
 incompatibly. Interactive attach runs the remote Tack’s `session resume` over `ssh -t`, independent of remote writes; a marker adjusts only the nested tmux status hint. Tests inject the transport and ssh runner; never run real ssh.
 
 `tack host serve` (`src/serve/`) is how a headless box runs its background duties: it prints
-a readiness report (same rule as preflight, via `preflightOk`) and runs duties in the
-foreground until SIGINT/SIGTERM; SIGHUP reloads config. It opens no port and leaves the
+a readiness report (same rule as preflight, via `preflightOk`) and by default respawns
+itself detached as `host serve --foreground` (log `TACK_HOME/logs/serve.log`), so it survives
+logout; `--foreground`, or `INVOCATION_ID` (systemd), runs the duties in the foreground until
+SIGINT/SIGTERM, and SIGHUP reloads config. The foreground process claims `TACK_HOME/serve.pid`
+(`{ pid, startedAt, log }`, exclusive create) and refuses while another live serve holds it;
+`tack host serve stop|status|reload|logs` act on that pid. It opens no port and leaves the
 protocol alone. Periodic work stays in the shared starter (`src/duties/index.ts`) and
 runs only in the holder of `TACK_HOME/duties.lock` (`startExclusiveDuties`): a second
 serve refuses, serve waits out a dashboard holder, a dashboard skips duties while serve
-holds the lock. Tests inject the lock path, pid liveness, duties starter and signals.
+holds the lock. Tests inject the lock and pid-file paths, pid liveness, spawn, sleep, duties starter and signals.
 
 ## Boot worktree selection
 

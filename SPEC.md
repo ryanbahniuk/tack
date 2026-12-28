@@ -1765,9 +1765,23 @@ projects, claude and codex (resolved the way runs resolve them, or any managed i
 git, `gh auth status` and whether `remoteWrites` is on, then the laptop-side
 `tack host add` / `tack host check` hint. Ready means the preflight rule: git, gh logged
 in, a writable or creatable `TACK_HOME`, and at least one of claude or codex.
-`tack host serve --check` prints the report and exits 1 when not ready; it takes no lock. Without
-`--check` it runs the background duties in the foreground with short timestamped lifecycle
-lines (start, lock wait, acquire, reload, stop) and no other output. SIGINT or SIGTERM stops
+`tack host serve --check` prints the report and exits 1 when not ready; it takes no lock and
+writes no pid file. Without `--check` it daemonizes by default: it exits 1 naming the pid and
+log when `TACK_HOME/serve.pid` records a live serve; otherwise it rotates `logs/serve.log` to
+`serve.log.1` when over 10 MB, spawns itself detached (`setsid`) as `host serve --foreground`
+with stdout and stderr appended to that log, waits about 2s for the child to record its pid,
+prints `tack host serve running in the background (pid N); log: <path>` and exits 0, or
+prints the log tail and exits 1 when the child died. Not-ready readiness warns but still
+starts. `--foreground`, or `INVOCATION_ID` being set (systemd), instead runs the background
+duties in the foreground with short timestamped lifecycle
+lines (start, lock wait, acquire, reload, stop) and no other output. The foreground process
+claims `TACK_HOME/serve.pid`, JSON `{ pid, startedAt, log }`, with an exclusive create (a dead
+pid, its own pid or garbage is stale and taken over), refuses with exit 1 while another live
+serve holds it, including one waiting on a dashboard's duties lock, and removes it on exit only
+if it still records its pid. `tack host serve stop` sends SIGTERM and waits up to 30s (exit 0 when
+stopped or not running, 1 on timeout); `status` shows pid, start time, log, and whether it runs
+duties or waits for the lock held by a dashboard (exit 1 when not running); `reload` sends
+SIGHUP; `logs [-n N] [-f]` tails the log. A serve started without a pid file (an older tack) is found through the `serve`-kind holder of `duties.lock`, so daemon start refuses and `stop`, `status` and `reload` act on it. The pid file is claimed only after the duties lock has not refused, so a refused serve never publishes it. SIGINT or SIGTERM stops
 the duties, releases the lock and exits 0; SIGHUP reloads the config and restarts the duties,
 keeping the old ones when the new config fails to load. It needs no tmux or TTY, opens no
 port and leaves the SSH stdio transport and protocol unchanged.
