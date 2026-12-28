@@ -21,9 +21,9 @@ function fixture(): Database {
   migrate(db);
   db.query("INSERT INTO sessions (id,status,cost,created_at,updated_at) VALUES (?,?,?,?,?)").run("old", "archived", 2, at(1), at(1));
   db.query("INSERT INTO sessions (id,status,cost,created_at,updated_at) VALUES (?,?,?,?,?)").run("new", "active", 3, at(14), at(14));
-  const agent = db.query("INSERT INTO agents (id,session_id,project_name,status,cost,kind,created_at,updated_at) VALUES (?,'old',?,'failed',?,?,?,?)");
+  const agent = db.query("INSERT INTO agents (id,session_id,project_name,status,cost,fix_target_pr_id,created_at,updated_at) VALUES (?,'old',?,'failed',?,?,?,?)");
   agent.run("a", "alpha", 4, null, at(14), at(14));
-  agent.run("b", "beta", 5, "pr_fix", at(13), at(13));
+  agent.run("b", "beta", 5, "q", at(13), at(13));
   agent.run("c", "alpha", 1, null, at(12), at(12));
   // prFix counts fix runs (a reused fix agent has several), not agent rows.
   db.query("INSERT INTO pr_fix_runs (id,agent_id,origin,created_at) VALUES ('r','b','auto',?)").run(at(13));

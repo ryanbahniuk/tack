@@ -287,7 +287,7 @@ describe("linkSessionPr / unlinkSessionPr", () => {
     const session = createSession({ title: "unlink" });
     await linkSessionPr({ sessionId: session.id, config, url });
     const row = listSessionPrs(session.id)[0]!;
-    const fix = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: row.id });
+    const fix = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: row.id });
     expect(() => unlinkSessionPr(row)).toThrow(/still running or awaiting/);
     const { getDb } = await import("../src/db");
     getDb().prepare(`UPDATE agents SET status = 'done', post_fixed_at = 'then' WHERE id = ?`).run(fix.id);

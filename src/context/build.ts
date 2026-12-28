@@ -1,5 +1,4 @@
 import { writeContextFile } from "../artifacts/store";
-import type { AgentKind } from "../db";
 import type { TlsTrustBlock } from "../config/tls-trust";
 import type { ClaudeReadDeny } from "../config/claude-policy";
 import type { AgentSandbox, RuntimeKind } from "../config/schema";
@@ -28,7 +27,8 @@ export interface AgentContextParts {
   /** The current shared contract body, if the supervisor has authored one. */
   sharedContext?: string;
   /** Specialized agents have different tools and finishing rules. */
-  kind?: AgentKind | null;
+  review?: boolean;
+  prFix?: boolean;
   persona?: { name: string; description: string };
   reviewedPr?: { number: number | null; url: string; headBranch: string; base: string };
   reviewedAgent?: { id: string; branch: string; base: string };
@@ -48,8 +48,8 @@ export interface AgentContextParts {
  */
 export function buildAgentContext(parts: AgentContextParts, guidancePath?: string): string {
   const sections: string[] = [];
-  const review = parts.kind === "review";
-  const prFix = parts.kind === "pr_fix";
+  const review = !!parts.review;
+  const prFix = !parts.review && !!parts.prFix;
 
   sections.push(
     [
@@ -59,7 +59,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       "running in a git worktree that is yours alone while you run; work only within it. Follow",
       "the repository's own conventions (its CLAUDE.md / AGENTS.md) as the source of truth",
       "for how to write code here.",
-      ...(!parts.kind || review
+      ...(!prFix
         ? [
             "",
             "Other agents use this directory after you: stay on the checked-out branch and delete your scratch",

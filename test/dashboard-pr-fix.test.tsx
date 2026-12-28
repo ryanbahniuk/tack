@@ -24,7 +24,7 @@ function legacySession() {
   const [pr179, pr180] = ["pr-179", "pr-180"].map(b => listSessionPrs(session.id).find(p => p.head_branch === b)!);
   const fixes: AgentRow[] = [];
   for (let i = 0; i < 3; i++) {
-    const fix = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr179!.id,
+    const fix = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr179!.id,
       model: "gpt-6.1-terra", runtime: "codex" });
     setAgentStatus(fix.id, "failed");
     fixes.push(fix);
@@ -33,7 +33,7 @@ function legacySession() {
   for (let i = 0; i < 4; i++) insertPrFixRun(newest.id, pr179!.id, "auto");
   setAgentCost(newest.id, 0.43, "pricing");
   setAgentError(newest.id, "latest run blew up");
-  const other = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr180!.id,
+  const other = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr180!.id,
     model: "gpt-6.1-terra", runtime: "codex" });
   setAgentStatus(other.id, "done");
   return { session, worker, fixes, newest, other };

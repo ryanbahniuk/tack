@@ -40,7 +40,7 @@ test("session status prioritizes input, work, hold and PRs", () => {
   expect(todoSessionStatus({ ...base, session: { ...session, awaiting_input_at: "now", awaiting_reason: "plan" } }).label).toBe("needs approval");
   expect(todoSessionStatus({ ...base, session: { ...session, awaiting_input_at: "now", awaiting_reason: "ask" } }).label).toBe("needs input");
   expect(todoSessionStatus({ ...base, session: { ...session, supervisor_turn_started_at: "now" }, tmuxSessions: new Set([tmuxSessionName(session.id)]) }).label).toBe("working");
-  expect(todoSessionStatus({ ...base, agents: [{ status: "running", pid: process.pid, kind: null } as AgentRow] }).label).toBe("agents running (1)");
+  expect(todoSessionStatus({ ...base, agents: [{ status: "running", pid: process.pid, workspace_type: null } as AgentRow] }).label).toBe("agents running (1)");
   expect(todoSessionStatus({ ...base, session: { ...session, status: "on_hold" } }).label).toBe("on hold");
   expect(todoSessionStatus({ ...base, prs: [{ state: "open" }, { state: "draft" }, { state: "merged" }] as SessionPrRow[] }).label).toBe("2 PRs open · 1 merged");
   expect(todoSessionStatus(base).label).toBe("idle"); deleteSession(session.id);

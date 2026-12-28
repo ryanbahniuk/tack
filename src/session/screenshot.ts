@@ -1,4 +1,5 @@
 import { bootDependencies } from "../boot/dependencies";
+import { isScreenshotAgent } from "../db";
 import { prepareAgent } from "../agent/execute";
 import type { TackConfig } from "../config/schema";
 import { getAgent, getDb, getSession, listAgents, listSessionPrs, releasePrimaryLock, setAgentError, setAgentStatus, setAgentWorktree } from "../db";
@@ -51,7 +52,7 @@ export function startScreenshot(
     selected = project;
     fallbackNote = `No frontend: true project was found; using the PR's own app (${project.name}). `;
   }
-  const shots = listAgents(sessionId).filter((a) => a.kind === "screenshot" && a.session_pr_id === pr.id);
+  const shots = listAgents(sessionId).filter((a) => isScreenshotAgent(a) && a.session_pr_id === pr.id);
   const busy = shots.find((a) => a.status === "pending" || a.status === "running");
   if (busy && !replace)
     throw new Error(`Screenshot session ${busy.id} is already ${busy.status} for ${tag}; the human attaches with \`${screenshotAttachCommand(sessionId, busy.id)}\`. To start over, call screenshot_pr again with \`replace: true\`, or end it with \`stop_screenshot\`.`);
@@ -59,7 +60,7 @@ export function startScreenshot(
   const offered = (deps.checkModel ?? checkModelOffered)(config, m);
   if (!offered.ok) throw new Error(`Refusing to screenshot: ${offered.message}`);
   if (busy) (deps.stop ?? stopScreenshot)(sessionId, busy.id);
-  const agent = prepareAgent({ session, project, model: m, kind: "screenshot", sessionPrId: pr.id, prompt: prompt.trim() });
+  const agent = prepareAgent({ session, project, model: m, workspaceType: "screenshot", sessionPrId: pr.id, prompt: prompt.trim() });
   writeFrontend(sessionId, agent.id, selected.name);
   let worktreePath: string;
   try {
@@ -120,7 +121,7 @@ export function stopScreenshot(
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
   if (agent.session_id !== sessionId) throw new Error(`Agent ${agentId} belongs to a different session.`);
-  if (agent.kind !== "screenshot") throw new Error(`Agent ${agentId} is not a screenshot session.`);
+  if (!isScreenshotAgent(agent)) throw new Error(`Agent ${agentId} is not a screenshot session.`);
   if (isTerminalAgentStatus(agent.status)) return { agentId, status: agent.status, alreadyStopped: true as const };
   let returnedClients = 0;
   try { returnedClients = (deps.returnClients ?? returnClientsToSupervisor)(sessionId, agentId); } catch {}

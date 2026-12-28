@@ -119,7 +119,7 @@ const twoProjects = { projects: [{ name: "alpha" }, { name: "beta" }], prWatch: 
 test("agents picker n opens the shell picker, session projects first, and enter creates + shells", async () => {
   const session = createSession({});
   const worker = { ...createAgent({ sessionId: session.id, projectName: "beta" }), status: "done" as const };
-  const manual = { ...worker, id: "agt_manualx", kind: "manual" as const, runtime: null, model: null, worktree_path: "/nowhere" };
+  const manual = { ...worker, id: "agt_manualx", workspace_type: "manual" as const, persona: null, runtime: null, model: null, worktree_path: "/nowhere" };
   const spies = [
     spyOn(repositories, "listSessions").mockReturnValue([session]),
     spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [worker, manual]]])),
@@ -205,7 +205,7 @@ test("a shell picker never survives its session disappearing", async () => {
 });
 
 test("manual workspace labels use the linked branch without a PR number", () => {
-  const agent = { ...createAgent({ sessionId: createSession({}).id, projectName: "app" }), kind: "manual" as const, session_pr_id: "pr_1", branch: "local" };
+  const agent = { ...createAgent({ sessionId: createSession({}).id, projectName: "app" }), workspace_type: "manual" as const, persona: null, session_pr_id: "pr_1", branch: "local" };
   const pr = { id: "pr_1", number: 12, head_branch: "feature" } as SessionPrRow;
   expect(agentLabel(agent, [pr])).toBe("workspace · feature");
   expect(agentLabel(agent, [pr])).not.toContain("PR #");

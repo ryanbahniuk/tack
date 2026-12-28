@@ -1,4 +1,6 @@
 import { runConnector } from "../connectors/run";
+import { agentRole } from "../db";
+import { isManualWorkspace, isScreenshotAgent } from "../db";
 import type { PublishRunner } from "../publish/connector";
 import { failInterruptedConnectorRuns, setSessionPlanRef } from "../db";
 import { writeSessionPlan } from "../artifacts/store";
@@ -147,6 +149,35 @@ export function selectReferencedPrFeedback(rows: ReturnType<typeof listPrFeedbac
 }
 
 const TERMINAL: AgentStatus[] = ["done", "failed", "stopped"];
+
+function requireKnownDependencies(siblings: AgentRow[], dependsOn: string[] | undefined): void {
+  const unknown = (dependsOn ?? []).filter((id) => !siblings.some((s) => s.id === id));
+  if (unknown.length > 0) throw new Error(`Unknown dependsOn agent id(s): ${unknown.join(", ")}`);
+}
+
+/**
+ * Warns (doesn't block) when a declared touch-set overlaps an unfinished sibling in
+ * the same project — that work belongs to one agent, and the supervisor must
+ * reconcile the pair before PRs. `dependsOn` wouldn't fix it: every worktree forks
+ * from the project's default branch (or a PR head), so the later agent wouldn't see
+ * the earlier one's changes. Finished siblings' work is captured and won't be edited
+ * concurrently, so only unfinished ones count.
+ */
+function touchOverlap(siblings: AgentRow[], project: string, touches: string[] | undefined, selfId?: string) {
+  if (!touches?.length) return {};
+  const overlaps = overlapWithSiblings(touches, siblings
+    .filter((s) => s.id !== selfId && !isReviewAgent(s) && s.project_name === project && !TERMINAL.includes(s.status))
+    .map((s) => ({ id: s.id, touches: agentTouches(s) })));
+  return overlaps.length ? {
+    warning:
+      "Declared touch-set overlaps unfinished sibling agent(s) in this project — their PRs will " +
+      "likely collide. Overlapping work in one project belongs to a single agent; don't spawn more " +
+      "like this. For these, run check_conflicts once they finish and reconcile any collision with a " +
+      "continue_agent call on the owning agent (fix_pr for an open PR) before opening PRs. `dependsOn` won't help: every agent branches from the " +
+      "project's default branch, not a sibling's branch.",
+    overlaps,
+  } : {};
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The MCP name this server is mounted under (see supervise.ts). */
@@ -405,7 +436,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     if (!session.plan_approved_at) throw new Error("Plan not approved. Use request_plan_approval before focus_verification.");
     const a = getAgent(agentId);
     if (!a || a.session_id !== sessionId) throw new Error(`Unknown agent ${agentId}`);
-    if (a.kind !== "screenshot") throw new Error(`Agent ${agentId} is not a verification session.`);
+    if (!isScreenshotAgent(a)) throw new Error(`Agent ${agentId} is not a verification session.`);
     if (a.status !== "pending" && a.status !== "running") throw new Error(`Verification session ${agentId} is ${a.status}; start a new one with verify_pr.`);
     const switchedClients = bringClientsToScreenshot(sessionId, agentId);
     const attach = screenshotAttachCommand(sessionId, agentId);
@@ -579,7 +610,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "first) so Tack can coordinate parallel work: overlapping touch-sets in the same project are reported " +
         "back as a warning so you can fold the clashing units into one agent, and a dependent agent self-gates " +
         "until its prerequisites finish (use this to order work across projects). You can fan out every agent " +
-        "at once with dependencies declared — they order themselves.\n\n" +
+        "at once with dependencies declared — they order themselves. A PR fix (`sessionPrId`) takes both too, for that run only.\n\n" +
         "To change an already-open PR (a conflict, a failed fix run, a follow-up the human asked for), use " +
         "fix_pr to update the same PR branch. Do not use spawn_agent + open_pr for this: it creates a second PR.",
       inputSchema: {
@@ -587,7 +618,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         prompt: z.string().describe("The task for the agent, self-contained"),
         persona: z.string().min(1).describe("Persona name from the configured pool"),
         reviews: z.string().optional().describe("Finished worker ID or open session PR ID to review"),
-        sessionPrId: z.string().optional().describe("Open session PR ID to fix using a write-enabled builder; omit touches and dependsOn"),
+        sessionPrId: z.string().optional().describe("Open session PR ID to fix using a write-enabled builder (touches and dependsOn apply to the fix run)"),
         touches: z
           .array(z.string())
           .optional()
@@ -638,35 +669,20 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
 
       const preflight = computePreflight(config, m);
       const siblings = listAgents(session.id);
-      // Validate declared dependencies point at real agents in this session.
-      const unknownDeps = (dependsOn ?? []).filter((id) => !siblings.some((s) => s.id === id));
-      if (unknownDeps.length > 0)
-        throw new Error(`Unknown dependsOn agent id(s): ${unknownDeps.join(", ")}`);
+      requireKnownDependencies(siblings, dependsOn);
 
       if (sessionPrId) {
-        if (touches?.length || dependsOn?.length) throw new Error("PR fixes cannot declare touches or dependencies; use fix_pr for an existing PR.");
         const result = await spawnPrFixAgent(session, targetPr!, proj, config, {
           origin: "supervisor", conflict: targetPr!.mergeable === "CONFLICTING", baseBranch: targetPr!.base_branch,
-          title: targetPr!.title, model: m, guidance: prompt,
+          title: targetPr!.title, model: m, guidance: prompt, touches, dependsOn,
         });
-        return text({ agentId: result.agent.id, project, persona: persona.name, model: m.name, runtime: m.runtime, sessionPrId, lineage: result.lineage });
+        return text({
+          agentId: result.agent.id, project, persona: persona.name, model: m.name, runtime: m.runtime, sessionPrId, lineage: result.lineage,
+          dependsOn: dependsOn ?? [], ...touchOverlap(siblings, project, touches, result.agent.id),
+        });
       }
 
-      // Warn (don't block) when this unit's declared touch-set overlaps a sibling in
-      // the same project that hasn't finished — that work belongs to one agent, and the
-      // supervisor must reconcile the pair before PRs. `dependsOn` wouldn't fix it:
-      // every worktree forks from the project's default branch, so the later agent wouldn't see
-      // the earlier one's changes and the two PRs would still collide. Only non-terminal siblings matter: a finished
-      // agent's work is already captured and won't be edited concurrently.
-      const overlap = touches?.length
-        ? overlapWithSiblings(
-            touches,
-            siblings
-              .filter((s) => !isReviewAgent(s) && s.project_name === project && !TERMINAL.includes(s.status))
-              .map((s) => ({ id: s.id, touches: agentTouches(s) })),
-          )
-        : [];
-
+      const overlap = touchOverlap(siblings, project, touches);
       const agent = prepareAgent({ session, project: proj, model: m, prompt, touches, dependsOn, persona: persona.name,
         ...(reviews ? { reviewsAgentId: reviewedAgent?.id ?? null, sessionPrId: targetPr?.id ?? null } : {}) });
       spawnAgentRunner(session.id, agent.id, { preflight });
@@ -677,17 +693,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         model: m.name,
         runtime: m.runtime,
         dependsOn: dependsOn ?? [],
-        ...(overlap.length
-          ? {
-              warning:
-                "Declared touch-set overlaps unfinished sibling agent(s) in this project — their PRs will " +
-                "likely collide. Overlapping work in one project belongs to a single agent; don't spawn more " +
-                "like this. For these, run check_conflicts once they finish and reconcile any collision with a " +
-                "continue_agent call on the owning agent before opening PRs. `dependsOn` won't help: every agent branches from the " +
-                "project's default branch, not a sibling's branch.",
-              overlaps: overlap,
-            }
-          : {}),
+        ...overlap,
       });
     },
   );
@@ -753,13 +759,13 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       let a = getAgent(agentId);
       if (!a) throw new Error(`Unknown agent ${agentId}`);
       if (a.session_id !== sessionId) throw new Error(`Agent ${agentId} isn't part of this session`);
-      if (a.kind === "review") throw new Error("Review agents report findings and cannot open PRs.");
+      if (isReviewAgent(a)) throw new Error("Review agents report findings and cannot open PRs.");
       if (a.persona && a.persona !== "builder" && !a.workspace_type) {
         const permissions = resolvePersona(config, a.persona).permissions;
         if (a.persona === "monitor" || permissions.access === "read") throw new Error(`Persona "${a.persona}" does not have permission to open a PR.`);
       }
-      if (a.kind === "screenshot") throw new Error("Screenshot sessions only capture an existing PR; Tack adds their images to that PR's description.");
-      if (a.kind === "manual" && a.session_pr_id) {
+      if (isScreenshotAgent(a)) throw new Error("Screenshot sessions only capture an existing PR; Tack adds their images to that PR's description.");
+      if (isManualWorkspace(a) && a.session_pr_id) {
         const pr = listSessionPrs(sessionId).find(p => p.id === a!.session_pr_id);
         throw new Error(`Already linked to PR #${pr?.number ?? "?"}; push from its worktree with git.`);
       }
@@ -767,11 +773,11 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         throw new Error(`Agent ${agentId} has no worktree yet — it hasn't run.`);
       const proj = config.projects.find((p) => p.name === a!.project_name);
       if (!proj) throw new Error(`Unknown project "${a.project_name}"`);
-      if (a.kind !== "manual" && !a.diff_ref) throw new Error(`Agent ${agentId} made no changes — there's nothing to open a PR for.`);
+      if (!isManualWorkspace(a) && !a.diff_ref) throw new Error(`Agent ${agentId} made no changes — there's nothing to open a PR for.`);
       // The shared primary may be on another agent's branch: take the lock and check out this one's.
       const withCheckout = async <T>(agent: AgentRow, repo: string, work: () => Promise<T>): Promise<T> => {
         const shared = primaryWorktreePath(sessionId, agent.project_name);
-        if (agent.worktree_path !== shared || (agent.kind === "manual" && headBranch(shared) === agent.branch)) return work();
+        if (agent.worktree_path !== shared || (isManualWorkspace(agent) && headBranch(shared) === agent.branch)) return work();
         try { acquirePrimaryForBranch(repo, sessionId, agent.project_name, { branch: agent.branch! }, agent.id, process.pid); }
         catch (error) {
           if (!(error instanceof PrimaryWorktreeLocked)) throw error;
@@ -783,7 +789,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           finally { releasePrimaryLock(sessionId, agent.project_name, agent.id); }
         }
       };
-      if (a.kind === "manual") {
+      if (isManualWorkspace(a)) {
         // A manual workspace never "finishes", so nothing captured its diff: fold the
         // human's leftover edits into the branch, then capture what it now carries.
         const manual = a;
@@ -979,6 +985,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "Runs one fix at a time per PR: refuses while another fix is running or awaiting its push. " +
         "Set allowOtherAuthor only when the human explicitly asked to push changes to that person’s PR. " +
         "Supervisor fix_pr runs are not subject to the watcher's daily cap and do not count toward it. " +
+        "Declare `touches` and `dependsOn` as for spawn_agent to coordinate the run with siblings: the fix stays pending until its dependencies finish, " +
+        "and a touch-set overlapping an unfinished sibling comes back as a warning. They apply to this run only; the next run (or a watcher run) replaces them. " +
         "Existing comments are included automatically; review threads, reviews and conversation comments from any author are included, " +
         "whether or not they are on prWatch.allowAuthors (which only limits which comments the PR watcher acts on automatically). Name a comment by sourceId or URL in prompt to focus on or revisit it, or use skipExisting: true for an unrelated change. " +
         "For comments explicitly requested by the human, use post_pr_comments. Returns immediately with the agent id.",
@@ -994,9 +1002,17 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           .optional()
           .describe("Extra guidance for the fix agent: what to change or why the last run failed"),
         model: z.string().optional().describe("Model key; defaults to roles.agent (picked at random when several are set)"),
+        touches: z
+          .array(z.string())
+          .optional()
+          .describe("Files/dirs this fix run will modify (repo-relative); overlaps with unfinished siblings come back as a warning"),
+        dependsOn: z
+          .array(z.string())
+          .optional()
+          .describe("Agent ids that must reach a terminal state before this fix run starts"),
       },
     },
-    async ({ pr: ref, prompt, model, fresh: forceFresh, skipExisting, allowOtherAuthor }) => {
+    async ({ pr: ref, prompt, model, fresh: forceFresh, skipExisting, allowOtherAuthor, touches, dependsOn }) => {
       const config = await reloader.get();
       const session = requireSession();
       // Same plan-gate as spawn_agent: a fix run is an agent run.
@@ -1032,6 +1048,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
 
       const project = config.projects.find((p) => p.name === pr.project_name);
       if (!project) throw new Error(`${tag}'s project "${pr.project_name ?? "?"}" isn't in the config.`);
+      const siblings = listAgents(sessionId);
+      requireKnownDependencies(siblings, dependsOn);
 
       // Poll live (and persist, as the watcher does) so the agent is told about the
       // conflict and base GitHub reports now, not at the last tick.
@@ -1076,6 +1094,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         model: m,
         guidance: prompt,
         forceFresh,
+        touches,
+        dependsOn,
       });
       // The watcher owns the post-fix push + replies; make sure one is running.
       // Best-effort, like open_pr: the agent is already spawned.
@@ -1100,6 +1120,8 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         fallbackReason: spawned.fallbackReason,
         reuseFallbackReason: spawned.reuseFallbackReason,
         model: m.name,
+        dependsOn: dependsOn ?? [],
+        ...touchOverlap(siblings, project.name, touches, spawned.agent.id),
         autoFixNote: !getSession(sessionId)?.pr_fix_enabled ? "PR auto-fix is off for this session; this explicit fix is allowed."
           : !getSessionPr(pr.id)?.pr_fix_enabled ? "PR auto-fix is off for this PR; this explicit fix is allowed." : undefined,
         note: !config.prWatch.enabled
@@ -1614,22 +1636,22 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       // A manual workspace has no runtime output and no captured diff; read its
       // worktree live so the supervisor sees the human's current edits.
       const repo = config.projects.find((p) => p.name === a.project_name)?.path;
-      const diff = a.kind === "manual" && repo ? manualWorkspaceDiff(a, repo) : readArtifact(a.diff_ref);
+      const diff = isManualWorkspace(a) && repo ? manualWorkspaceDiff(a, repo) : readArtifact(a.diff_ref);
       return text({
         status: a.status,
         ...fixState(a),
-        ...(a.kind === "pr_fix" && !a.post_fixed_at && a.fix_outcome === "awaiting_signature" ? { note: "Tack’s signing is blocked; it retries every PR-watch pass. Ask the human to unlock their signing agent." } : a.kind === "pr_fix" && !a.post_fixed_at ? { note: "Tack commits staged or uncommitted changes with the human’s signing setup and pushes them; an agent-reported signing failure is not a blocker." } : {}),
-        ...(a.kind ? { kind: a.kind } : {}),
+        ...(isPrFixAgent(a) && !a.post_fixed_at && a.fix_outcome === "awaiting_signature" ? { note: "Tack’s signing is blocked; it retries every PR-watch pass. Ask the human to unlock their signing agent." } : isPrFixAgent(a) && !a.post_fixed_at ? { note: "Tack commits staged or uncommitted changes with the human’s signing setup and pushes them; an agent-reported signing failure is not a blocker." } : {}),
+        ...(agentRole(a) ? { kind: agentRole(a) } : {}),
         cost: a.cost,
         ...(a.cost_source != null ? { costSource: a.cost_source } : {}),
         ...(a.routed_model ? { routedModel: a.routed_model } : {}),
-        ...(a.kind === "manual" && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
+        ...(isManualWorkspace(a) && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
         branch: a.branch,
-        output: a.kind === "manual"
+        output: isManualWorkspace(a)
           ? (a.session_pr_id ? "(PR workspace — the human's hand edits on a PR branch; they push from its worktree with git.)" : "(scratch workspace — the human's hand edits; no agent output. Open it as a PR with open_pr only if the human asks.)")
           : output || "(no textual output captured)",
-        ...(a.kind === "review" ? { review: a.review_ref ? JSON.parse(readArtifact(a.review_ref)) : null } : {}),
-        ...(a.kind === "screenshot" ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id), ...(a.error ? { error: a.error } : {}) } : {}),
+        ...(isReviewAgent(a) ? { review: a.review_ref ? JSON.parse(readArtifact(a.review_ref)) : null } : {}),
+        ...(isScreenshotAgent(a) ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id), ...(a.error ? { error: a.error } : {}) } : {}),
         ...readDiffPage(diff, { path, offset }),
       });
     },
@@ -1712,7 +1734,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       }).immediate();
       if (!version) return text({ ok: true, decision });
       const staleAgents = listAgents(sessionId)
-        .filter((a) => a.status === "running" && a.id !== version.proposedBy && a.kind !== "screenshot")
+        .filter((a) => a.status === "running" && a.id !== version.proposedBy && !isScreenshotAgent(a))
         .map((a) => ({ id: a.id, project: a.project_name }));
       return text({
         ok: true,
@@ -1734,20 +1756,20 @@ function text(value: unknown) {
 }
 
 export function agentWaitTerminal(a: ReturnType<typeof listAgents>[number], watcherEnabled: boolean): boolean {
-  return TERMINAL.includes(a.status) && !(watcherEnabled && a.kind === "pr_fix" && a.status === "done" && !a.post_fixed_at && a.fix_outcome !== "awaiting_signature");
+  return TERMINAL.includes(a.status) && !(watcherEnabled && isPrFixAgent(a) && a.status === "done" && !a.post_fixed_at && a.fix_outcome !== "awaiting_signature");
 }
 
 function fixState(a: ReturnType<typeof listAgents>[number]) {
-  return a.kind === "pr_fix" ? { postFix: a.post_fixed_at ? a.fix_outcome : a.fix_outcome === "awaiting_signature" ? "awaiting_signature" : "pending", pushedSha: a.fix_pushed_sha, ...(a.error ? { error: a.error } : {}) } : {};
+  return isPrFixAgent(a) ? { postFix: a.post_fixed_at ? a.fix_outcome : a.fix_outcome === "awaiting_signature" ? "awaiting_signature" : "pending", pushedSha: a.fix_pushed_sha, ...(a.error ? { error: a.error } : {}) } : {};
 }
 
 function agentSummary(a: ReturnType<typeof listAgents>[number]) {
   return {
     id: a.id,
     ...fixState(a),
-    ...(a.kind ? { kind: a.kind } : {}),
-    ...(a.kind === "manual" && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
-    ...(a.kind === "screenshot" ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id) } : {}),
+    ...(agentRole(a) ? { kind: agentRole(a) } : {}),
+    ...(isManualWorkspace(a) && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
+    ...(isScreenshotAgent(a) ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id) } : {}),
     project: a.project_name,
     status: a.status,
     model: a.model,

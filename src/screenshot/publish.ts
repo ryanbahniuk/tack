@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isScreenshotAgent } from "../db";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { TackConfig } from "../config/schema";
@@ -149,7 +150,7 @@ export async function publishScreenshots(config: TackConfig, agentId: string, de
  */
 export async function finishScreenshots(config: TackConfig, agentId: string, deps: { gh?: GhRunner } = {}): Promise<ScreenshotPublishRecord> {
   const agent = getAgent(agentId);
-  if (agent?.kind !== "screenshot") throw new Error("finish_screenshots is only available to screenshot sessions.");
+  if (!agent || !isScreenshotAgent(agent)) throw new Error("finish_screenshots is only available to screenshot sessions.");
   const prior = readScreenshotPublish(agent.session_id, agentId);
   if (prior && (prior.status === "published" || prior.status === "no_screenshots")) return prior;
   return publishScreenshots(config, agentId, deps);

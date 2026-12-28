@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { isManualWorkspace } from "../../db";
 import { Box, Text, useInput } from "ink";
 import { getSession } from "../../db";
 import { useRemoteMirror, hostStatusLine } from "../remote-panel";
@@ -141,11 +142,11 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
     const innerWidth = Math.max(1, contentWidth - 2);
     const full = sessionRowLines(v, true, frame, config, innerWidth, sessionStatus.get(v.session.id));
     const groups = [
-      { label: "working", color: "cyan", count: v.shownAgents.filter(a => a.kind !== "manual" && !["done", "failed", "stopped"].includes(a.status)).length },
-      { label: "done", color: "green", count: v.shownAgents.filter(a => a.kind !== "manual" && a.status === "done").length },
-      { label: "failed", color: "red", count: v.shownAgents.filter(a => a.kind !== "manual" && a.status === "failed").length },
-      { label: "stopped", color: "gray", count: v.shownAgents.filter(a => a.kind !== "manual" && a.status === "stopped").length },
-      { label: "human", color: "blue", count: v.shownAgents.filter(a => a.kind === "manual").length },
+      { label: "working", color: "cyan", count: v.shownAgents.filter(a => !isManualWorkspace(a) && !["done", "failed", "stopped"].includes(a.status)).length },
+      { label: "done", color: "green", count: v.shownAgents.filter(a => !isManualWorkspace(a) && a.status === "done").length },
+      { label: "failed", color: "red", count: v.shownAgents.filter(a => !isManualWorkspace(a) && a.status === "failed").length },
+      { label: "stopped", color: "gray", count: v.shownAgents.filter(a => !isManualWorkspace(a) && a.status === "stopped").length },
+      { label: "human", color: "blue", count: v.shownAgents.filter(a => isManualWorkspace(a)).length },
     ];
     const body = expanded ? full.slice(1) : [
       ...wrapTitle(v.session.title ?? "", innerWidth - TITLE_INDENT.length, 2).map((line, i) => <Text key={i} dimColor>{TITLE_INDENT}{line}</Text>),

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { loadConfig, modelForPersona, resolvePersona } from "../src/config/load";
 import { migrate } from "../src/db/migrate";
-import { approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getDb, setAgentReviewRef, setAgentRefs, setAgentStatus, setAgentWorktree, setAgentResumeRef, upsertSessionPr, listSessionPrs } from "../src/db";
+import { agentRole, approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getDb, setAgentReviewRef, setAgentRefs, setAgentStatus, setAgentWorktree, setAgentResumeRef, upsertSessionPr, listSessionPrs } from "../src/db";
 import { writeAgentArtifact } from "../src/artifacts/store";
 import { agentDisplayStatus } from "../src/cli/liveness";
 import { createReviewWorktree, ensureReviewWorktree, ensureRemoteReviewWorktree, worktreeDiff } from "../src/worktree/worktree";
@@ -79,7 +79,7 @@ test("review migration is idempotent and report refs round trip", () => {
   db.close();
   const session = createSession({}); sessions.push(session.id);
   const author = createAgent({ sessionId: session.id, projectName: "test" });
-  const review = createAgent({ sessionId: session.id, projectName: "test", kind: "review", persona: "strict", reviewsAgentId: author.id });
+  const review = createAgent({ sessionId: session.id, projectName: "test", persona: "strict", reviewsAgentId: author.id });
   const report = { verdict: "approve", summary: "Looks good", findings: [] };
   const ref = writeAgentArtifact(session.id, review.id, "review", JSON.stringify(report));
   setAgentReviewRef(review.id, ref);
@@ -147,9 +147,9 @@ test("review tools validate targets, choose models, honor overrides and expose r
   setAgentStatus(author.id, "running");
   await expect(call("review_agent", args)).rejects.toThrow("must be done");
   setAgentStatus(author.id, "done");
-  getDb().run("UPDATE agents SET kind = 'pr_fix' WHERE id = ?", [author.id]);
+  getDb().run("UPDATE agents SET fix_target_pr_id = 'pr_test' WHERE id = ?", [author.id]);
   await expect(call("review_agent", args)).rejects.toThrow("Only normal worker");
-  getDb().run("UPDATE agents SET kind = NULL, diff_ref = NULL WHERE id = ?", [author.id]);
+  getDb().run("UPDATE agents SET fix_target_pr_id = NULL, diff_ref = NULL WHERE id = ?", [author.id]);
   await expect(call("review_agent", args)).rejects.toThrow("no diff");
   setAgentRefs(author.id, { diffRef: writeAgentArtifact(session.id, author.id, "diff", "diff"), outputRef: null });
   offered.mockReturnValueOnce({ ok: false, message: "not offered" });
@@ -157,7 +157,7 @@ test("review tools validate targets, choose models, honor overrides and expose r
   expect(spawn).not.toHaveBeenCalled();
   const review = await call("review_agent", { ...args, prompt: "Focus on races" });
   expect(review).toMatchObject({ persona: "strict", model: "b", reviews: author.id });
-  expect(getAgent(review.agentId)).toMatchObject({ kind: "review", persona: "strict", reviews_agent_id: author.id });
+  expect(getAgent(review.agentId)).toMatchObject({ workspace_type: null, fix_target_pr_id: null, persona: "strict", reviews_agent_id: author.id });
   expect(readFileSync(getAgent(review.agentId)!.prompt_ref!, "utf8")).toContain("Focus on races");
   const overridden = await call("review_agent", { ...args, model: "a" });
   expect(overridden.model).toBe("a");
@@ -173,7 +173,7 @@ test("review tools validate targets, choose models, honor overrides and expose r
   // Follow-up questions retain both the review identity and its original report.
   setAgentWorktree(review.agentId, "/tmp", "review"); setAgentStatus(review.agentId, "done"); setAgentResumeRef(review.agentId, "conversation");
   const continued = prepareContinuation(session.id, review.agentId, "Explain the race", c);
-  expect(continued.kind).toBe("review");
+  expect(agentRole(continued)).toBe("review");
   expect(continued.review_ref).toBe(getAgent(review.agentId)!.review_ref);
 });
 
@@ -217,7 +217,7 @@ test("remote reviews target each open session PR", async () => {
   const result = startRemoteReview(c, session.id, { persona: "strict", prompt: "races" });
   expect(result.reviews.map(r => r.number)).toEqual([1, 2]);
   for (const review of result.reviews) {
-    expect(getAgent(review.agentId)).toMatchObject({ kind: "review", persona: "strict", session_pr_id: review.prId, reviews_agent_id: null, project_name: "app", model: "b" });
+    expect(getAgent(review.agentId)).toMatchObject({ workspace_type: null, fix_target_pr_id: null, persona: "strict", session_pr_id: review.prId, reviews_agent_id: null, project_name: "app", model: "b" });
     expect(readFileSync(getAgent(review.agentId)!.prompt_ref!, "utf8")).toContain("Extra focus:\nraces");
   }
   expect(listSessionPrs(session.id)).toHaveLength(4);
@@ -237,7 +237,7 @@ test("remote review with prId targets only that open PR and refuses others", asy
   const byNumber = (n: number) => [...listSessionPrs(session.id), ...listSessionPrs(other.id)].find(pr => pr.number === n)!;
   const result = startRemoteReview(c, session.id, { persona: "strict", prId: byNumber(2).id });
   expect(result.reviews.map(r => r.number)).toEqual([2]);
-  expect(getAgent(result.reviews[0]!.agentId)).toMatchObject({ kind: "review", session_pr_id: byNumber(2).id });
+  expect(getAgent(result.reviews[0]!.agentId)).toMatchObject({ workspace_type: null, fix_target_pr_id: null, session_pr_id: byNumber(2).id });
   for (const prId of [byNumber(3).id, byNumber(4).id, "missing"])
     expect(() => startRemoteReview(c, session.id, { persona: "strict", prId })).toThrow("is not an open PR of this session");
 });

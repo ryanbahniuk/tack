@@ -1,4 +1,5 @@
 import { spawnDisplacedRestore } from "../screenshot/restore-runner";
+import { isScreenshotAgent } from "../db";
 import { unbootSession } from "../boot";
 import { unbootForAgent } from "../screenshot/boot";
 import { recordNotPublished } from "../screenshot/publish";
@@ -54,7 +55,7 @@ export function stopAgent(agentId: string): void {
   if (a.status === "running" || a.status === "pending") setAgentStatus(agentId, "stopped");
   // The wrapper finalizes on SIGTERM too, but it may never have started (no tmux
   // and nobody attached), so release what the session booted here as well.
-  if (a.kind === "screenshot") {
+  if (isScreenshotAgent(a)) {
     try { returnClientsToSupervisor(a.session_id, a.id); } catch {}
     killScreenshotTmux(a.id);
     try { recordNotPublished(a.session_id, a.id); } catch {}
@@ -113,7 +114,7 @@ export async function unholdSession(sessionId: string, config?: TackConfig): Pro
 export function archiveSession(sessionId: string): void {
   try { for (const result of unbootSession(null, sessionId)) if (result.error) console.error(result.error); } catch (error) { console.error(error); }
   // Attended screenshot sessions are never resumed headless; they just stop.
-  for (const a of listAgents(sessionId)) if (a.kind !== "screenshot") markAgentInterrupted(a.id);
+  for (const a of listAgents(sessionId)) if (!isScreenshotAgent(a)) markAgentInterrupted(a.id);
   stopSession(sessionId); // SIGTERMs the PR watcher too; an archived session is never re-watched
   tmuxKillSession(sessionId);
   for (const agent of listAgents(sessionId)) tmuxKillWorkspaceSession(agent.id);

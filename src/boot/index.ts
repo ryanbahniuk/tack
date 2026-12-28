@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import { agentRole, type AgentRole } from "../db";
+import { isPrFixAgent, isScreenshotAgent } from "../db";
 import type { Project, TackConfig } from "../config/schema";
 import { claimBootLink, releasePrimaryLock, finalizeBootLink, deleteOwnedBootLink, getBootLink, listAgents, listBootLinks, listSessionPrs, type AgentRow, type BootLink } from "../db";
 import { acquirePrimaryForBranch, dependencyCheckoutPath, ensureDependencyCheckout, headBranch, primaryWorktreePath } from "../worktree/worktree";
@@ -13,7 +15,7 @@ export type BootOutcome = {
   displaced?: { sessionId: string; agentId: string | null; worktreePath?: string | null };
   dependencyOf?: string; defaultBranch?: string; choices?: BootChoice[];
 };
-export type BootChoice = { agentId: string; kind: AgentRow["kind"]; branch: string | null; prNumber: number | null };
+export type BootChoice = { agentId: string; kind: AgentRole | null; branch: string | null; prNumber: number | null };
 export type BootOptions = { projects?: string[]; agents?: Record<string, string>; steal?: boolean; onProgress?: (message: string) => void; restoreCheckouts?: string[]; restart?: boolean };
 function workerPids(row: BootLink): Record<string, number> {
   try { return JSON.parse(row.worker_pids ?? "{}") as Record<string, number>; } catch { return {}; }
@@ -28,7 +30,7 @@ function teardown(row: BootLink): void {
 /** Worktrees that make a project bootable without naming an agent. PR-fix and
  * screenshot agents only ever boot by explicit agent id. */
 function autoBootable(a: ReturnType<typeof listAgents>[number]): boolean {
-  return a.kind !== "pr_fix" && a.kind !== "screenshot" && !!a.worktree_path && existsSync(a.worktree_path);
+  return !isPrFixAgent(a) && !isScreenshotAgent(a) && !!a.worktree_path && existsSync(a.worktree_path);
 }
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 class BootChoiceError extends Error { constructor(message: string, readonly candidates: AgentRow[]) { super(message); } }
@@ -141,7 +143,7 @@ function bootProject(config: TackConfig, sessionId: string, project: Project, ag
       }
     }
     const prs = error instanceof BootChoiceError ? listSessionPrs(sessionId) : [];
-    const choices = error instanceof BootChoiceError ? error.candidates.map(a => ({ agentId: a.id, kind: a.kind, branch: a.branch, prNumber: prs.find(p => p.id === a.session_pr_id)?.number ?? prs.find(p => p.agent_id === a.id)?.number ?? null })) : undefined;
+    const choices = error instanceof BootChoiceError ? error.candidates.map(a => ({ agentId: a.id, kind: agentRole(a), branch: a.branch, prNumber: prs.find(p => p.id === a.session_pr_id)?.number ?? prs.find(p => p.agent_id === a.id)?.number ?? null })) : undefined;
     return [{ project: project.name, status: "failed", error: message(error), ...(choices ? { choices } : {}), ...extra() }];
   } finally {
     unlock?.();

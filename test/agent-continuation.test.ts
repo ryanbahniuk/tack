@@ -164,11 +164,11 @@ for (const reason of ["eligible", "reuse disabled", "fresh requested", "head is 
 
 test("lineage selection skips runtime and post-fix failures; continuation row reuses cwd with a per-run diff", async () => {
   const { session, project, config, a, pr } = fixture();
-  const good = createAgent({ sessionId: session.id, projectName: "app", model: model.key, runtime: "codex", kind: "pr_fix", sessionPrId: pr.id });
+  const good = createAgent({ sessionId: session.id, projectName: "app", model: model.key, runtime: "codex", prFix: true, sessionPrId: pr.id });
   setAgentStatus(good.id, "done"); markAgentPostFixed(good.id, "pushed", "sha");
   setAgentResumeRef(good.id, "latest"); setAgentWorktree(good.id, "/tmp", "lineage-branch");
   for (const outcome of ["failed", "push_rejected"] as const) {
-    const bad = createAgent({ sessionId: session.id, projectName: "app", kind: "pr_fix", sessionPrId: pr.id });
+    const bad = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id });
     setAgentStatus(bad.id, outcome === "failed" ? "failed" : "done"); markAgentPostFixed(bad.id, outcome);
   }
   expect(prLineageHead(pr)!.id).toBe(good.id);
