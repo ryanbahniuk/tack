@@ -13,7 +13,7 @@ import { commitSubject } from "../worktree/commit-message";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { loadConfig, modelForPersona, modelForRole, resolveModel, resolvePersona } from "../config/load";
+import { loadConfig, modelForPersona, modelForRole, resolveModel, resolvePersona, runtimeHasPreActionGate, ungatedWriteWarning } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { readConfigView } from "./config-tools";
 import { readDiffPage } from "./diff-pages";
@@ -637,6 +637,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (offered.ok === false) throw new Error(`Refusing to spawn: ${offered.message}`);
 
       const preflight = computePreflight(config, m);
+      const gate = persona.permissions.access === "write" && !runtimeHasPreActionGate(m.runtime) ? { gateWarning: ungatedWriteWarning(persona.name, [m]) } : {};
       const siblings = listAgents(session.id);
       // Validate declared dependencies point at real agents in this session.
       const unknownDeps = (dependsOn ?? []).filter((id) => !siblings.some((s) => s.id === id));
@@ -649,7 +650,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           origin: "supervisor", conflict: targetPr!.mergeable === "CONFLICTING", baseBranch: targetPr!.base_branch,
           title: targetPr!.title, model: m, guidance: prompt,
         });
-        return text({ agentId: result.agent.id, project, persona: persona.name, model: m.name, runtime: m.runtime, sessionPrId, lineage: result.lineage });
+        return text({ agentId: result.agent.id, project, persona: persona.name, model: m.name, runtime: m.runtime, sessionPrId, lineage: result.lineage, ...gate });
       }
 
       // Warn (don't block) when this unit's declared touch-set overlaps a sibling in
@@ -677,6 +678,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         model: m.name,
         runtime: m.runtime,
         dependsOn: dependsOn ?? [],
+        ...gate,
         ...(overlap.length
           ? {
               warning:

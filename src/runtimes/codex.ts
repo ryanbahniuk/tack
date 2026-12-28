@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { gatewayCommand, gatewayEnv, checkGatewayLauncher } from "./gateway";
 import { isHttpMcpServer, ModelSchema, type Model } from "../config/schema";
 import { versionFromId } from "./catalog";
@@ -267,7 +267,7 @@ export class CodexRuntime implements Runtime {
     const posture = opts.readOnly
       ? ["-s", "read-only", "-c", 'approval_policy="on-request"', "-c", 'approvals_reviewer="auto_review"']
       : ["--approve-for-me", ...codexSandboxFlags(opts.sandbox)];
-    const flags = ["--json", "--skip-git-repo-check", ...(opts.model.launcher ? [] : ["-m", opts.model.id]), ...posture, ...sharedFlags(opts)];
+    const flags = ["--json", "--skip-git-repo-check", ...(opts.model.launcher ? [] : ["-m", opts.model.id]), ...posture, ...untrustedProjectFlags(opts.cwd), ...sharedFlags(opts, true)];
     // Continuation: `codex exec resume <id>` accepts only a subset of exec's flags
     // (no `--approve-for-me`, `-s` or `--add-dir` — it exits 2 on them), but exec's
     // own options may precede the subcommand, so the posture is identical either way.
@@ -293,12 +293,38 @@ export function codexSandboxFlags(sandbox?: RunOptions["sandbox"]): string[] {
   return flags;
 }
 
+/**
+ * Marks the run's cwd, git toplevel and main checkout untrusted for this invocation, so
+ * codex skips project `.codex/config.toml`, `.codex/hooks.json` and `.rules` that an
+ * agent could plant in the worktree (a worktree inherits its main checkout's trust).
+ * Codex keys trust by realpath and merges this table into the user's `projects`.
+ * Untrusted projects also lose AGENTS.md, which `contextFlags` points the agent back to.
+ */
+export function untrustedProjectFlags(cwd: string, git: (args: string[]) => string | null = (args) => gitOut(cwd, args)): string[] {
+  const roots = new Set<string>();
+  const add = (path: string | null) => {
+    if (!path) return;
+    try { roots.add(realpathSync(path)); } catch {}
+  };
+  add(cwd);
+  add(git(["rev-parse", "--show-toplevel"]));
+  const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (common && basename(common) === ".git") add(dirname(common));
+  if (!roots.size) roots.add(cwd);
+  return ["-c", `projects={${[...roots].map((root) => `${tomlString(root)}={trust_level="untrusted"}`).join(",")}}`];
+}
+
+function gitOut(cwd: string, args: string[]): string | null {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 10_000 });
+  return r.status === 0 && typeof r.stdout === "string" && r.stdout.trim() ? r.stdout.trim() : null;
+}
+
 /** Flags common to `exec` and the TUI: effort, add-dirs, context, MCP servers. */
-function sharedFlags(opts: RunOptions): string[] {
+function sharedFlags(opts: RunOptions, headless = false): string[] {
   const flags: string[] = [];
   if (opts.model.effort && !opts.model.launcher) flags.push("-c", `model_reasoning_effort=${tomlString(opts.model.effort)}`);
   for (const dir of opts.addDirs ?? []) flags.push("--add-dir", dir);
-  flags.push(...contextFlags(opts.contextFile));
+  flags.push(...contextFlags(opts.contextFile, headless));
   // Codex gives stdio MCP servers only a small default env; claude gives them all of it.
   // Names only: the argv is logged.
   const launchEnv = { ...process.env, ...opts.env, ...gatewayEnv(opts.model, opts.env) };
@@ -345,13 +371,20 @@ function tomlKey(k: string): string {
  * stays on disk (SPEC §4: long context never goes on the command line); we pass only
  * a short directive to read it first.
  */
-function contextFlags(contextFile: string | undefined): string[] {
-  if (!contextFile) return [];
-  const directive =
-    `Tack, the supervisor coordinating this run, wrote your operating context to ${contextFile}. ` +
-    "Before doing anything else, read that file in full and follow it for the rest of the session.";
-  return ["-c", `developer_instructions=${tomlString(directive)}`];
+function contextFlags(contextFile: string | undefined, headless = false): string[] {
+  const parts = [
+    ...(contextFile
+      ? [`Tack, the supervisor coordinating this run, wrote your operating context to ${contextFile}. ` +
+          "Before doing anything else, read that file in full and follow it for the rest of the session."]
+      : []),
+    ...(headless ? [CODEX_AGENTS_MD_DIRECTIVE] : []),
+  ];
+  return parts.length ? ["-c", `developer_instructions=${tomlString(parts.join(" "))}`] : [];
 }
+
+export const CODEX_AGENTS_MD_DIRECTIVE =
+  "This repository's AGENTS.md files are not loaded automatically in this run. Read the AGENTS.md at the repository root, " +
+  "and any AGENTS.md in a directory you change, before editing, and follow them.";
 
 // --- Defensive field extraction across Codex event shapes -------------------
 // Current shape first, then the older `msg`-wrapped / PascalCase shapes.

@@ -31,6 +31,15 @@ const BROWSER_DENY = BROWSER_MCP_SERVERS.map((server) => `mcp__${server}`);
  */
 const PERMISSION_ARGS = ["--permission-mode", "auto", "--permission-prompts", "none"];
 
+/**
+ * Headless runs load user settings only: an agent can write `<cwd>/.claude/settings*.json`,
+ * whose hooks would run outside the sandbox on the next run there. That also drops the
+ * project CLAUDE.md, so the cwd is re-added as an `--add-dir` with
+ * `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, which loads its CLAUDE.md but no settings.
+ */
+export const HEADLESS_SETTING_SOURCES = ["--setting-sources", "user"];
+export const HEADLESS_ENV = { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" };
+
 const AGENT_SANDBOX_SETTINGS = {
   sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false },
   permissions: { blockReadsOutsideWorkingDirectories: true },
@@ -50,7 +59,17 @@ function humanSandboxPaths(sandbox?: RunOptions["sandbox"]) {
   return { readPaths, writePaths: human.writePaths };
 }
 
-export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
+/**
+ * Hook files other runtimes load from a worktree that a Claude writer could plant.
+ * Claude itself ignores project settings (`HEADLESS_SETTING_SOURCES`), but grok reads
+ * `.grok/hooks/*.json` with no switch to turn it off.
+ */
+export function plantableHookPaths(worktree: string): string[] {
+  const root = resolve(worktree);
+  return [join(root, ".grok", "hooks"), join(root, ".claude", "settings.json"), join(root, ".claude", "settings.local.json")];
+}
+
+export function agentSandboxSettings(sandbox?: RunOptions["sandbox"], worktree?: string) {
   const domains = sandbox?.allowedDomains ?? [];
   const network = {
     ...(domains.length ? { allowedDomains: domains } : {}),
@@ -63,6 +82,7 @@ export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
   const readOnly = [...new Set(human.readPaths)].filter((path) => !human.writePaths.some((write) => pathWithin(path, write)));
   const commands = [...new Set((sandbox?.unsandboxedCommands ?? []).flatMap((c) => /[*?\[\]{}]/.test(c) ? [c] : [c, `${c} *`]))];
   const protectedPaths = [CONFIG_PATH, DB_PATH];
+  const hookPaths = worktree ? plantableHookPaths(worktree) : [];
   return {
     ...AGENT_SANDBOX_SETTINGS,
     permissions: {
@@ -70,13 +90,14 @@ export function agentSandboxSettings(sandbox?: RunOptions["sandbox"]) {
       deny: [
         ...protectedPaths.flatMap((path) => [`Read(/${resolve(path)})`, `Edit(/${resolve(path)})`]),
         ...readOnly.map((path) => `Edit(/${resolve(path).replace(/\/+$/, "")}/**)`),
+        ...hookPaths.map((path) => path.endsWith(".json") ? `Edit(/${path})` : `Edit(/${path}/**)`),
       ],
     },
     sandbox: {
       ...AGENT_SANDBOX_SETTINGS.sandbox,
       ...(commands.length ? { excludedCommands: commands } : {}),
       ...(hasNetwork ? { network } : {}),
-      filesystem: { ...(reads.length ? { allowRead: reads } : {}), ...(writes.length ? { allowWrite: writes } : {}), denyRead: protectedPaths, denyWrite: [...protectedPaths, ...readOnly] },
+      filesystem: { ...(reads.length ? { allowRead: reads } : {}), ...(writes.length ? { allowWrite: writes } : {}), denyRead: protectedPaths, denyWrite: [...protectedPaths, ...readOnly, ...hookPaths] },
     },
   };
 }
@@ -105,7 +126,7 @@ export class ClaudeRuntime implements Runtime {
       for await (const raw of streamJson(cmd, {
         cwd: opts.cwd,
         baseEnv: opts.baseEnv,
-        env: gatewayEnv(opts.model, opts.env),
+        env: { ...gatewayEnv(opts.model, opts.env), ...HEADLESS_ENV },
         logPath: opts.logPath,
         signal: opts.signal,
         // Pass the prompt on stdin: with `-p` and a non-TTY stdin (always, when
@@ -412,7 +433,7 @@ export class ClaudeRuntime implements Runtime {
 
   private buildCmd(opts: RunOptions): string[] {
     const m = opts.model;
-    const cmd = [opts.bin, "-p", "--output-format", "stream-json", "--verbose", ...(m.launcher ? [] : ["--model", m.id])];
+    const cmd = [opts.bin, "-p", "--output-format", "stream-json", "--verbose", ...(m.launcher ? [] : ["--model", m.id]), ...HEADLESS_SETTING_SOURCES, "--add-dir", opts.cwd];
     // Read-only supervisor vs autonomous worktree agent. Read-only runs also
     // forbid the native subagent tool (named "Task" or "Agent" across CLI
     // versions): investigation delegates through Tack's own coordination MCP, so
@@ -430,7 +451,7 @@ export class ClaudeRuntime implements Runtime {
     } else {
       cmd.push(...PERMISSION_ARGS);
       if (!opts.enableChrome) cmd.push("--disallowedTools", BROWSER_DENY.join(","));
-      const settings = agentSandboxSettings(opts.sandbox);
+      const settings = agentSandboxSettings(opts.sandbox, opts.cwd);
       cmd.push("--settings", JSON.stringify({
         ...settings,
         ...(opts.gateCheck ? { hooks: { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: shellJoin([opts.gateCheck.command, ...opts.gateCheck.args]) }] }] } } : {}),

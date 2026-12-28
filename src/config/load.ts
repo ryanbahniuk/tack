@@ -1,7 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { ZodError } from "zod";
 import { CONFIG_PATH, expandHome } from "../paths";
-import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection } from "./schema";
+import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, ConfigSchema, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection, type RuntimeKind } from "./schema";
 import { connectionOfKind, withBuiltInConnections } from "../publish/connections";
 import { validateBootDependencies } from "../boot/dependencies";
 import { modelFamily } from "../runtimes/catalog";
@@ -95,7 +95,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   }
   for (const persona of personas) {
     if (persona.permissions.access !== "write") continue;
-    const ungated = persona.model.map((key) => byKey.get(key)!).filter((m) => m.runtime !== "claude");
+    const ungated = persona.model.map((key) => byKey.get(key)!).filter((m) => !runtimeHasPreActionGate(m.runtime));
     if (ungated.length) warnUngatedWriteOnce(persona.name, ungated);
   }
   for (const name of ["builder", "monitor"]) if (!names.has(name)) throw new Error(`Required persona "${name}" is missing.`);
@@ -297,9 +297,23 @@ export function modelForPersona(config: TackConfig, persona: ResolvedPersona,
   return resolveModel(config, keys.length === 1 ? keys[0]! : keys[Math.floor(rng() * keys.length)]!);
 }
 
+/**
+ * Whether write runs on this runtime get the `tack gate check` PreToolUse hook. Only
+ * claude: codex 0.163 loads `-c hooks…` but leaves them untrusted without a persisted
+ * `trusted_hash`, and its only bypass (`--dangerously-bypass-hook-trust`) would also run
+ * hooks an agent plants in the worktree. Grok has no gate.
+ */
+export function runtimeHasPreActionGate(runtime: RuntimeKind): boolean {
+  return runtime === "claude";
+}
+
+export function ungatedWriteWarning(persona: string, models: Pick<Model, "key" | "runtime">[]): string {
+  return `personas.${persona}: models ${models.map((m) => `${m.key} (${m.runtime})`).join(", ")} run without the pre-action gate; only claude models are gated.`;
+}
+
 const warnedUngatedWrite = new Set<string>();
 function warnUngatedWriteOnce(persona: string, models: Model[]): void {
-  const message = `! personas.${persona}: models ${models.map((m) => `${m.key} (${m.runtime})`).join(", ")} run without the pre-action gate; only claude models are gated.`;
+  const message = `! ${ungatedWriteWarning(persona, models)}`;
   if (warnedUngatedWrite.has(message)) return;
   warnedUngatedWrite.add(message);
   console.warn(message);

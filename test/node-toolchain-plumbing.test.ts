@@ -6,7 +6,7 @@ import { prepareAgent, runAgent } from "../src/agent/execute";
 import { runAgentTask } from "../src/agent/task";
 import { ConfigSchema } from "../src/config/schema";
 import { createSession, deleteSession, setAgentWorktree } from "../src/db";
-import { ClaudeRuntime } from "../src/runtimes/claude";
+import { ClaudeRuntime, HEADLESS_ENV } from "../src/runtimes/claude";
 import { CodexRuntime } from "../src/runtimes/codex";
 import { GrokRuntime, GROK_ENV } from "../src/runtimes/grok";
 import * as proc from "../src/runtimes/proc";
@@ -100,7 +100,7 @@ for (const Runtime of [ClaudeRuntime, CodexRuntime, GrokRuntime]) test(`${Runtim
     model: { key: "m", provider: "p", name: "M", version: "1", runtime: kind, id: "m" },
   })) {}
   expect(stream).toHaveBeenCalledTimes(1);
-  expect(stream.mock.calls[0]![1].env).toEqual(kind === "grok" ? { ...GROK_ENV, ...env } : env);
+  expect(stream.mock.calls[0]![1].env).toEqual(kind === "grok" ? { ...GROK_ENV, ...env } : kind === "claude" ? { ...env, ...HEADLESS_ENV } : env);
 });
 
 test("restart guidance retries earlier sandbox, toolchain and installer blockers under current instructions", () => {

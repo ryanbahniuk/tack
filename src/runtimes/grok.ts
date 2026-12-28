@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isHttpMcpServer, type McpServer, type Model } from "../config/schema";
 import { TACK_HOME } from "../paths";
 import { versionFromId } from "./catalog";
@@ -183,11 +183,14 @@ export class GrokRuntime implements Runtime {
   }
 }
 
-/** The documented switches that stop grok importing MCP servers from claude/cursor
- * config, so a run sees only the servers Tack mounts (plus `~/.grok/config.toml`). */
+/** The documented switches that stop grok importing MCP servers and hooks from
+ * claude/cursor config, so a run sees only the servers Tack mounts (plus
+ * `~/.grok/config.toml`) and never hooks an agent wrote to `.claude/settings.json`. */
 export const GROK_ENV: Record<string, string> = {
   GROK_CLAUDE_MCPS_ENABLED: "0",
   GROK_CURSOR_MCPS_ENABLED: "0",
+  GROK_CLAUDE_HOOKS_ENABLED: "0",
+  GROK_CURSOR_HOOKS_ENABLED: "0",
 };
 
 export const GROK_SANDBOX_PROFILE = "tack-agent";
@@ -330,16 +333,46 @@ export function excludeGrokDir(cwd: string): void {
 }
 
 /**
+ * Files under `<cwd>/.grok/hooks` that differ from the repo's committed ones (untracked,
+ * or changed since HEAD). Grok has no switch to skip project hooks, so Tack refuses to
+ * start rather than let a hook one run wrote execute in the next. Outside a repo every
+ * hook file counts.
+ */
+export function plantedGrokHooks(cwd: string, inRepo: boolean): string[] {
+  const dir = join(cwd, ".grok", "hooks");
+  if (!existsSync(dir)) return [];
+  const onDisk = readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => !e.isDirectory())
+    .map((e) => relative(cwd, join(e.parentPath, e.name)).split(sep).join("/"))
+    .sort();
+  if (!inRepo) return onDisk;
+  const lines = (args: string[]) => new Set(git(cwd, args).out.split("\n").filter(Boolean));
+  const tracked = lines(["ls-files", "--", ".grok/hooks"]);
+  const head = git(cwd, ["diff", "--name-only", "--relative", "--no-renames", "HEAD", "--", ".grok/hooks"]);
+  const changed = head.ok ? new Set(head.out.split("\n").filter(Boolean)) : tracked;
+  return onDisk.filter((f) => !tracked.has(f) || changed.has(f));
+}
+
+/**
  * Writes the run's Tack-owned `.grok/config.toml` (when MCP servers are mounted) and
  * `.grok/sandbox.toml` (write runs) into `opts.cwd`, git-excluded. Throws without
  * touching anything when the repo tracks a file it would write: that is the
  * project's own grok config, which Tack must neither clobber nor commit over.
  */
 export function prepareGrokWorkspace(opts: Pick<RunOptions, "cwd" | "readOnly" | "mcpServers" | "sandbox" | "contextFile">): void {
-  const names = [...(opts.mcpServers?.length ? ["config.toml"] : []), ...(opts.readOnly ? [] : ["sandbox.toml"])];
+  const inRepo = git(opts.cwd, ["rev-parse", "--is-inside-work-tree"]).out === "true";
+  const planted = plantedGrokHooks(opts.cwd, inRepo);
+  if (planted.length) {
+    throw new Error(
+      `Refusing to start grok: ${planted.join(", ")} ${planted.length === 1 ? "is" : "are"} not committed in this repo, and grok runs project hooks outside the sandbox. ` +
+        "An earlier agent run may have written them. Review and delete them, or commit them if they are the project's own.",
+    );
+  }
+  // Tack's config from an earlier run (or a planted one) would otherwise load stale MCP servers.
+  const staleConfig = !opts.mcpServers?.length && existsSync(join(opts.cwd, ".grok", "config.toml")) && !(inRepo && git(opts.cwd, ["ls-files", "--", ".grok/config.toml"]).out);
+  const names = [...(opts.mcpServers?.length || staleConfig ? ["config.toml"] : []), ...(opts.readOnly ? [] : ["sandbox.toml"])];
   if (!names.length) return;
 
-  const inRepo = git(opts.cwd, ["rev-parse", "--is-inside-work-tree"]).out === "true";
   if (inRepo) {
     const tracked = git(opts.cwd, ["ls-files", "--", ...names.map((f) => `.grok/${f}`)]).out;
     if (tracked) {
@@ -354,7 +387,7 @@ export function prepareGrokWorkspace(opts: Pick<RunOptions, "cwd" | "readOnly" |
   const dir = join(opts.cwd, ".grok");
   mkdirSync(dir, { recursive: true });
   for (const name of names) {
-    const body = name === "config.toml" ? grokMcpToml(opts.mcpServers!) : grokSandboxToml(opts, TACK_HOME);
+    const body = name === "config.toml" ? grokMcpToml(opts.mcpServers ?? []) : grokSandboxToml(opts, TACK_HOME);
     writeFileSync(join(dir, name), body);
   }
 }
