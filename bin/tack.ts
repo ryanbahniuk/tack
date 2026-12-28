@@ -30,7 +30,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG_PATH, collapseHome, expandHome } from "../src/paths";
 import { ensureConfigExists } from "../src/config/ensure";
 import { STARTER_CONFIG } from "../src/config/starter";
-import { ConfigError, loadConfig, modelForRole, resolveModel, roleModelKeys } from "../src/config/load";
+import { ConfigError, loadConfig, modelForRole, modelForPersona, resolvePersona, resolveModel, roleModelKeys } from "../src/config/load";
 import { formatConfigFile } from "../src/config/format";
 import { currentConfigVersion } from "../src/process/version";
 import {
@@ -1116,7 +1116,7 @@ const agent = defineCommand({
   args: {
     project: { type: "positional", description: "Project name from config" },
     prompt: { type: "positional", description: "Task for the agent" },
-    model: { type: "string", description: "Model key (defaults to roles.agent; random pick when several are set)" },
+    model: { type: "string", description: "Model key (defaults to the builder persona; random pick when several are set)" },
   },
   async run({ args }) {
     const config = await ensureCwdProject(await loadConfig());
@@ -1125,7 +1125,7 @@ const agent = defineCommand({
       console.error(pc.red(`Unknown project "${args.project}". Run \`tack projects\`.`));
       process.exit(1);
     }
-    const model = args.model ? resolveModel(config, args.model) : modelForRole(config, "agent");
+    const model = args.model ? resolveModel(config, args.model) : modelForPersona(config, resolvePersona(config, "builder"));
     const session = createSession({ title: String(args.prompt).slice(0, 80) });
     // Stash the prompt so the background titler can replace the truncated title.
     writeSupervisorPrompt(session.id, String(args.prompt));

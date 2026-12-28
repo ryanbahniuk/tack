@@ -272,3 +272,14 @@ test("supervisor refuses opening PRs for monitor and read personas", async () =>
   for (const agent of [reader, monitor])
     await expect(call("open_pr", { agentId: agent.id, title: "No", body: "No" })).rejects.toThrow("does not have permission to open a PR");
 });
+
+
+test("reserved personas cannot review agents or PRs", async () => {
+  const { startPersonaReview, startRemoteReview } = await import("../src/session/review");
+  const c = await config();
+  const session = createSession({}); sessions.push(session.id);
+  for (const persona of ["monitor", "fixer", "verifier"]) {
+    expect(() => startPersonaReview(c, session.id, { agentId: "missing", persona })).toThrow("cannot be used for reviews");
+    expect(() => startRemoteReview(c, session.id, { persona })).toThrow("cannot be used for reviews");
+  }
+});

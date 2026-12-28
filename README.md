@@ -457,7 +457,7 @@ chat, use `/review <persona> [focus…]` and `/pr-fix [on|off]`.
   Zero checks counts as green, and a failed check fetch defers promotion. If a human
   later moves the PR back to draft, Tack respects that.
 - **Fixes.** New review feedback, failing CI on the PR head (`fixCi`) or a merge
-  conflict spawns a `pr_fix` agent (from `roles.agent`). CI fixes wait for the suite
+  conflict spawns a `pr_fix` agent (from the `fixer` persona, or `builder` when unset). CI fixes wait for the suite
   to settle and include bounded failed-job logs from GitHub Actions and CircleCI (needs
   `CIRCLECI_TOKEN`, `CIRCLE_TOKEN` or `circleci setup`). Agents fix from the log and
   verify with credential-free local checks (no ECR pulls or Docker builds); without a
@@ -487,7 +487,7 @@ Screenshots are taken in an **attended** Claude Code session that drives your re
 Chrome through the Claude in Chrome extension, so you need Chrome open, the
 extension installed and signed in, and a Claude Code version with `--chrome`. The
 PR's project needs [`boot`](#projects), and the session only runs on a claude model
-(`roles.agent` when it is one, otherwise your first configured claude model).
+(the `verifier` persona when configured, otherwise the first eligible builder model or configured claude model).
 
 ```bash
 tack session verify <session> --pr <n> --prompt "what to verify" [--frontend <project>] [--model <key>] [--replace]
@@ -698,7 +698,7 @@ export default ({
   ],
 
   // Roles reference model `key`s
-  roles: { supervisor: "opus-5", agent: "gpt-6.1-sol", summary: "sonnet-5" },
+  roles: { supervisor: "opus-5", summary: "sonnet-5" },
 
   runtimes: {},
   readAllowlist: [],
@@ -719,8 +719,8 @@ export default ({
 | `projects` | `[]` | Repos the supervisor can reason over. |
 | `projectsDir` | unset | Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `~/.tack/repos/<owner>/<repo>`. |
 | `models` | `[]` | Models available to roles and personas. |
-| `roles` | **required** | `supervisor`, `agent`, `summary`: model key(s). |
-| `personas` | `[]` | Reviewer lenses for persona reviews. |
+| `roles` | **required** | `supervisor`, `summary`, optional `projection` (defaults to supervisor): model key(s). |
+| `personas` | `[]` | Named agent personas, including optional fixer and verifier. |
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
 | `agentSandbox` | unset | `{ allowedDomains, allowLocalBinding, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use. `allowLocalBinding` (default `false`, Claude only) opens all localhost ports on macOS; Codex and Grok ignore it (see [Agent sandbox](#agent-sandbox)). Changed by ops with confirmation or via `tack config edit`. |
@@ -954,7 +954,7 @@ models: [
     runtime: "codex", gateway: "openrouter", id: "openai/x", effort: "high",
   },
 ],
-roles: { supervisor: "router-opus", agent: "router-claude" },
+roles: { supervisor: "router-opus", summary: "router-claude" },
 ```
 
 Use an OpenRouter model ID available to your account (`openai/x` is a placeholder).

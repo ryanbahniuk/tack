@@ -1,7 +1,7 @@
 import { bootDependencies } from "../boot/dependencies";
 import { isScreenshotAgent } from "../db";
 import { prepareAgent } from "../agent/execute";
-import type { TackConfig } from "../config/schema";
+import { VERIFIER_PERSONA, type TackConfig } from "../config/schema";
 import { getAgent, getDb, getSession, listAgents, listSessionPrs, releasePrimaryLock, setAgentError, setAgentStatus, setAgentWorktree } from "../db";
 import { checkModelOffered } from "../runtimes/availability";
 import { acquirePrimaryWorktree, ensurePrWorktree } from "../worktree/worktree";
@@ -57,7 +57,7 @@ export function startScreenshot(
   if (busy && !replace)
     throw new Error(`Screenshot session ${busy.id} is already ${busy.status} for ${tag}; the human attaches with \`${screenshotAttachCommand(sessionId, busy.id)}\`. To start over, call screenshot_pr again with \`replace: true\`, or end it with \`stop_screenshot\`.`);
   const m = screenshotModel(config, model);
-  const offered = (deps.checkModel ?? checkModelOffered)(config, m);
+  const offered = (deps.checkModel ?? checkModelOffered)(config, m, { persona: !model && config.personas.some(p => p.name === VERIFIER_PERSONA) ? VERIFIER_PERSONA : undefined });
   if (!offered.ok) throw new Error(`Refusing to screenshot: ${offered.message}`);
   if (busy) (deps.stop ?? stopScreenshot)(sessionId, busy.id);
   const agent = prepareAgent({ session, project, model: m, workspaceType: "screenshot", sessionPrId: pr.id, prompt: prompt.trim() });

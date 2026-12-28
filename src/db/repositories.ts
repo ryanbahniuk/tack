@@ -202,6 +202,7 @@ export function isPrFixAgent(agent: Pick<AgentRow, "fix_target_pr_id" | "workspa
 }
 
 export const MONITOR_PERSONA = "monitor";
+export { FIXER_PERSONA, VERIFIER_PERSONA } from "../config/schema";
 
 export function isMonitorAgent(agent: Pick<AgentRow, "persona">): boolean {
   return agent.persona === MONITOR_PERSONA;
@@ -626,7 +627,7 @@ export function createAgent(input: {
     input.promptRef ?? null,
     input.touches && input.touches.length ? JSON.stringify(input.touches) : null,
     input.dependsOn && input.dependsOn.length ? JSON.stringify(input.dependsOn) : null,
-    input.workspaceType ? null : prFix ? "builder" : input.persona ?? "builder",
+    input.workspaceType ? null : input.persona ?? "builder",
     input.workspaceType ?? null,
     input.reviewsAgentId ?? null,
     input.sessionPrId ?? null,
@@ -1224,13 +1225,13 @@ export type PrFixReuseSnapshot = Pick<AgentRow,
   "id" | "status" | "model" | "runtime" | "error" | "pid" | "finished_at" | "updated_at" | "diff_base" |
   "continuation_prompt_ref" | "continuation_started_at" | "post_fixed_at" | "fix_outcome" |
   "fix_pushed_sha" | "fix_origin" | "resume_ref" | "continues_agent_id" | "worktree_path" | "branch" |
-  "touches" | "depends_on">;
+  "touches" | "depends_on" | "persona">;
 
 const PR_FIX_SNAPSHOT_COLUMNS = [
   "status", "model", "runtime", "error", "pid", "finished_at", "updated_at", "diff_base",
   "continuation_prompt_ref", "continuation_started_at", "post_fixed_at", "fix_outcome",
   "fix_pushed_sha", "fix_origin", "resume_ref", "continues_agent_id", "worktree_path", "branch",
-  "touches", "depends_on",
+  "touches", "depends_on", "persona",
 ] as const;
 
 /**
@@ -1247,7 +1248,7 @@ const PR_FIX_SNAPSHOT_COLUMNS = [
 export function claimPrFixAgentForReuse(
   id: string,
   next: {
-    continuationPromptRef: string; model: string; runtime: RuntimeKind; origin: "auto" | "supervisor" | "dependency";
+    continuationPromptRef: string; model: string; runtime: RuntimeKind; persona: string; origin: "auto" | "supervisor" | "dependency";
     touches?: string[] | null; dependsOn?: string[] | null;
   },
 ): PrFixReuseSnapshot | null {
@@ -1260,13 +1261,13 @@ export function claimPrFixAgentForReuse(
     .prepare(
       `UPDATE agents SET continuation_prompt_ref = ?, continuation_started_at = NULL, model = ?, runtime = ?, error = NULL,
               status = 'pending', finished_at = NULL, post_fixed_at = NULL, fix_outcome = NULL,
-              fix_pushed_sha = NULL, fix_origin = ?, touches = ?, depends_on = ?, updated_at = ?
+              fix_pushed_sha = NULL, fix_origin = ?, touches = ?, depends_on = ?, persona = ?, updated_at = ?
         WHERE id = ? AND fix_target_pr_id IS NOT NULL AND post_fixed_at IS NOT NULL AND status NOT IN ('pending', 'running')`,
     )
     .run(next.continuationPromptRef, next.model, next.runtime, next.origin,
       next.touches?.length ? JSON.stringify(next.touches) : null,
       next.dependsOn?.length ? JSON.stringify(next.dependsOn) : null,
-      nowIso(), id);
+      next.persona, nowIso(), id);
   return claimed.changes ? before : null;
 }
 

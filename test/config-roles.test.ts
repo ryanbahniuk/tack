@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setRoleInConfig } from "../src/config/edit";
 import { formatConfigSource } from "../src/config/format";
-import { loadConfig, modelForRole, roleModelKeys } from "../src/config/load";
+import { loadConfig, modelForRole, roleModelKeys, modelForPersona, resolvePersona } from "../src/config/load";
 import type { Roles } from "../src/config/schema";
 import { STARTER_CONFIG } from "../src/config/starter";
 
@@ -31,7 +31,7 @@ describe("role config", () => {
     expect(config.roles).toEqual({ supervisor: ["a"], summary: ["c"], projection: ["a"] });
     expect(config.draftPrs).toBe(true);
     expect(config.prWatch.autoReady).toBe(true);
-    expect(roleModelKeys(config, "agent")).toEqual(["b"]);
+    expect(resolvePersona(config, "builder").model).toEqual(["b"]);
   });
 
   test("projection role and default connection defaults and overrides", async () => {
@@ -139,7 +139,7 @@ describe("role config", () => {
   test("picks equal-width random buckets including both ends", async () => {
     const config = await loadConfig(configFile({ supervisor: "a", agent: ["a", "b", "c"], summary: "c" }));
     for (const [rng, key] of [[0, "a"], [0.32, "a"], [1 / 3, "b"], [0.5, "b"], [2 / 3, "c"], [0.999999, "c"]] as const) {
-      expect(modelForRole(config, "agent", () => rng).key).toBe(key);
+      expect(modelForPersona(config, resolvePersona(config, "builder"), { rng: () => rng }).key).toBe(key);
     }
     expect(modelForRole(config, "supervisor", () => { throw new Error("single candidate must not roll"); }).key).toBe("a");
   });

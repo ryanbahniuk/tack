@@ -99,3 +99,10 @@ describe("codex errorMessage", () => {
     expect(errorMessage("something broke")).toBe("something broke");
   });
 });
+
+
+test("not-offered persona models name the persona", () => {
+  const result = checkModelOffered(config, SOL, { persona: "fixer", lister: lister([]) });
+  expect(result.ok).toBe(false);
+  if (result.ok === false) expect(result.message).toContain('persona "fixer" uses model');
+});

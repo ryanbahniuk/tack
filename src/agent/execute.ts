@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
-import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel, runtimeHasPreActionGate } from "../config/load";
+import { effectiveAgentSandbox, modelForPersona, agentPersona, resolveModel, runtimeHasPreActionGate } from "../config/load";
 import { unreadablePathDirs } from "../config/path-access";
 import { blockedTlsTrust } from "../config/tls-trust";
 import { claudeReadDenies } from "../config/claude-policy";
@@ -112,14 +112,14 @@ export async function* runAgent(
   if (!session) throw new Error(`Agent ${agentId} has no session`);
   const project = config.projects.find((p) => p.name === agent.project_name);
   if (!project) throw new Error(`Agent ${agentId} references unknown project "${agent.project_name}"`);
-  const model = agent.model ? resolveModel(config, agent.model) : modelForRole(config, "agent");
+  const model = agent.model ? resolveModel(config, agent.model) : modelForPersona(config, agentPersona(config, agent));
 
   // Backstop for spawns that don't go through `spawn_agent`'s check (PR-watch fix
   // agents, `tack agent`, retries): a model the login doesn't offer fails the agent
   // right away — before a worktree or a runtime run — with the remediation inline,
   // instead of a late `model_not_found` buried in the log. Unknown never blocks.
   const preflight = usablePreflight(options.preflight, model.key, model.runtime) ? options.preflight : undefined;
-  const offered = preflight ? { ok: preflight.modelOffered } : checkModelOffered(config, model);
+  const offered = preflight ? { ok: preflight.modelOffered } : checkModelOffered(config, model, { persona: agent.model ? undefined : agentPersona(config, agent).name });
   if (offered.ok === false) {
     setAgentError(agent.id, offered.message);
     setAgentStatus(agent.id, "failed");
@@ -166,8 +166,8 @@ export async function* runAgent(
     getDb().prepare(isPrFixAgent(agent) && worktree.path === primaryWorktreePath(agent.session_id, project.name)
       ? "UPDATE agents SET diff_base = ? WHERE id = ?" : "UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
     const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
-    const agentPersona = resolvePersona(config, agent.persona ?? "builder");
-    const persona = isReviewAgent(agent) ? agentPersona : undefined;
+    const resolvedPersona = agentPersona(config, agent);
+    const persona = isReviewAgent(agent) ? resolvedPersona : undefined;
     const shared = latestSharedContext(session.id);
     const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
     const gitPaths = worktreeGitPaths(worktree.path);
@@ -258,10 +258,10 @@ export async function* runAgent(
       fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
       contextFile,
       agentSandbox: true,
-      ...(agentPersona.permissions.access === "write" && runtimeHasPreActionGate(model.runtime) ? { gateCheck: selfCommand(["gate", "check", session.id, agent.id]) } : {}),
+      ...(resolvedPersona.permissions.access === "write" && runtimeHasPreActionGate(model.runtime) ? { gateCheck: selfCommand(["gate", "check", session.id, agent.id]) } : {}),
       mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }],
       logPath,
-      ...(agentPersona.permissions.access === "read" ? { readOnly: true, disallowShell: true } : { sandbox: { ...sandbox, ...(agentPersona.permissions.network === "none" ? { allowedDomains: [], allowLocalBinding: false, unsandboxedCommands: [] } : {}) } }),
+      ...(resolvedPersona.permissions.access === "read" ? { readOnly: true, disallowShell: true } : { sandbox: { ...sandbox, ...(resolvedPersona.permissions.network === "none" ? { allowedDomains: [], allowLocalBinding: false, unsandboxedCommands: [] } : {}) } }),
       signal: options.signal,
     })) {
       if (firstEvent) { firstEvent = false; setPhase("waiting for first response"); }

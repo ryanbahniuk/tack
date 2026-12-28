@@ -3,8 +3,8 @@
 export const STARTER_CONFIG = `// Tack config. \`roles\` pins each function to a model by \`key\`; \`models\` maps a
 // model key to its provider/name/version, runtime (claude | codex | grok), and the id
 // passed to that CLI. Codex and grok models must carry \`pricing\` (USD per 1M
-// tokens) to get a cost, since they report tokens only. grok is for headless roles
-// (agent, summary) only. Claude reports cost directly and
+// tokens) to get a cost, since they report tokens only. grok is for headless use
+// (personas and summary) only. Claude reports cost directly and
 // ignores pricing.
 export default ({
   // Allow remote hosts to start and stop work on this box (off by default).
@@ -68,6 +68,8 @@ export default ({
   personas: [
     { name: "builder", description: "Implement the assigned task.", model: "opus-5", runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } },
     // Omit runtime to mix runtimes; each spawn picks one model: model: ["opus-5", "gpt-6.1-sol"]. Non-claude picks skip the pre-action gate.
+    // { name: "fixer", description: "Address PR feedback and CI failures.", model: "sonnet-5", runtime: "claude", permissions: { access: "write", canOpenPr: false, network: "sandbox" } },
+    // { name: "verifier", description: "Verify UI changes in Chrome.", model: "sonnet-5", runtime: "claude", permissions: {} },
     { name: "monitor", description: "Look for security issues and misalignment.", model: "sonnet-5", runtime: "claude", permissions: {}, background: true },
   ],
 

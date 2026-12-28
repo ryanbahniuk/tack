@@ -3,8 +3,8 @@ import { isScreenshotAgent } from "../db";
 import { launchArgv } from "../runtimes/gateway";
 import { SCREENSHOT_WAITING_FOR_ATTACH } from "./activity";
 import { join } from "node:path";
-import type { Model, TackConfig } from "../config/schema";
-import { resolveModel, roleModelKeys } from "../config/load";
+import { VERIFIER_PERSONA, type Model, type TackConfig } from "../config/schema";
+import { resolveModel, resolvePersona, modelForPersona } from "../config/load";
 import {
   getAgent, getSessionPr, setAgentActivity, setAgentCost, setAgentError, setAgentPid, setAgentRefs, setAgentResumeRef,
   setAgentStatus, setAgentUsage, releasePrimaryLock, updatePrimaryLockPid, type AgentRow,
@@ -36,7 +36,7 @@ export const SCREENSHOT_ATTACH_NOTE =
 /**
  * The model for an attended screenshot session. Claude in Chrome is a Claude Code
  * feature, so only claude models qualify: an explicit key must be one, otherwise
- * the first claude candidate of `roles.agent`, then the first configured claude model.
+ * the verifier persona, then the first claude model of builder or the configured models.
  */
 export function screenshotModel(config: TackConfig, explicit?: string): Model {
   if (explicit) {
@@ -46,7 +46,9 @@ export function screenshotModel(config: TackConfig, explicit?: string): Model {
       throw new Error(`Screenshots use Claude in Chrome, which only Claude Code offers; ${model.key} runs on ${model.runtime}. Pick a claude model.`);
     return model;
   }
-  const fromRole = roleModelKeys(config, "agent").map((k) => resolveModel(config, k)).find((m) => m.runtime === "claude" && !m.gateway);
+  const verifier = config.personas.find(p => p.name === VERIFIER_PERSONA);
+  if (verifier) return modelForPersona(config, verifier);
+  const fromRole = resolvePersona(config, "builder").model.map((k) => resolveModel(config, k)).find((m) => m.runtime === "claude" && !m.gateway);
   const model = fromRole ?? config.models.find((m) => m.runtime === "claude" && !m.gateway);
   if (!model) throw new Error("Screenshots use Claude in Chrome, which only Claude Code offers, and no claude model is configured. Add one to `models`.");
   return model;
@@ -286,6 +288,7 @@ export async function runScreenshotSession(config: TackConfig, agentId: string, 
       sessionId: agent.session_id, agentId, projectName: agent.project_name,
       pr: { number: pr.number, url: pr.url, headBranch: pr.head_branch ?? "" },
       prompt: readArtifact(agent.prompt_ref),
+      personaDescription: config.personas.find(p => p.name === VERIFIER_PERSONA)?.description,
       frontend: readFrontend(agent.session_id, agentId),
       carriedChecks: readChecks(agent.session_id, agentId),
       ...(changedFiles ? { changedFiles } : {}),
