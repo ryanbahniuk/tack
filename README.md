@@ -917,7 +917,7 @@ models. Reviews prefer a model different from the author's when one is available
 | --- | --- | --- |
 | `dashboard.shellAfterEdit` | `true` | Open a workspace shell after the editor. |
 | `dashboard.shellInTmux` | `true` | Host workspace shells in Tack’s tmux server so they can be parked and reattached. |
-| `dashboard.panes` | `{ sessions: 80, hold: 20, inbox: 80, prs: 20 }` | Board pane heights in whole percents (1–99). Left column: sessions above hold; right column: inbox above PRs. `sessions + hold` and `inbox + prs` must each equal 100. Narrow terminals stack sessions, hold and PRs in one column: PRs take `prs`% and sessions and hold share the rest. |
+| `dashboard.panes` | `{ sessions: 80, hold: 20, inbox: 80, prs: 20 }` | Board pane heights in whole percents (1–99). Left column: sessions above hold; right column: inbox above PRs. Give one side of a column and the other is 100 minus it; give both and they must add up to 100. Narrow terminals stack sessions, hold and PRs in one column: PRs take `prs`% and sessions and hold share the rest. |
 
 ### PR watch and PR settings
 

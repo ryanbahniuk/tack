@@ -269,14 +269,17 @@ export const McpServerSchema = z
       : { name: s.name, command: s.command!, args: s.args ?? [], ...(s.env ? { env: s.env } : {}) },
   );
 
-const panePercent = (fallback: number) => z.number().int().min(1).max(99).default(fallback);
+const panePercent = z.number().int().min(1).max(99).optional();
+
+const paneColumn = (top: number | undefined, bottom: number | undefined, fallback: [number, number]): [number, number] =>
+  top === undefined && bottom === undefined ? fallback : [top ?? 100 - bottom!, bottom ?? 100 - top!];
 
 const DashboardPanesSchema = z
-  .object({
-    sessions: panePercent(DEFAULT_PANES.sessions),
-    hold: panePercent(DEFAULT_PANES.hold),
-    inbox: panePercent(DEFAULT_PANES.inbox),
-    prs: panePercent(DEFAULT_PANES.prs),
+  .object({ sessions: panePercent, hold: panePercent, inbox: panePercent, prs: panePercent })
+  .transform((p): PaneSizes => {
+    const [sessions, hold] = paneColumn(p.sessions, p.hold, [DEFAULT_PANES.sessions, DEFAULT_PANES.hold]);
+    const [inbox, prs] = paneColumn(p.inbox, p.prs, [DEFAULT_PANES.inbox, DEFAULT_PANES.prs]);
+    return { sessions, hold, inbox, prs };
   })
   .superRefine((p, ctx) => {
     if (p.sessions + p.hold !== 100)

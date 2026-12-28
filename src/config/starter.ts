@@ -117,7 +117,7 @@ export default ({
   // supervisor fix_pr runs are exempt. All fields optional.
   // Continue eligible PR conversations in their existing worktree.
   // Board pane heights in percent: sessions over hold on the left, inbox over PRs on
-  // the right. Each column must add up to 100.
+  // the right. Set one side of a column and the other gets the rest of 100.
   dashboard: { shellAfterEdit: true, shellInTmux: true, panes: { sessions: 80, hold: 20, inbox: 80, prs: 20 } },
   agentReuse: { enabled: true, maxIdleHours: 24 },
 
