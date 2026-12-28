@@ -1,4 +1,5 @@
 import type { AgentRow } from "../db";
+import { isManualWorkspace, isPrFixAgent, isReviewAgent, isScreenshotAgent } from "../db";
 import { agentTouches } from "../db";
 import type { TackConfig } from "../config/schema";
 import { changedFiles, headBranch, primaryWorktreePath } from "../worktree/worktree";
@@ -90,7 +91,7 @@ export function sessionFileCollisions(agents: AgentRow[], config: TackConfig): F
   // Manual workspaces count as workers here (the human's edits collide like anyone's),
   // but a human editing files never bumps the row's `updated_at`, so the cache key
   // can't see their changes — always recompute while one exists.
-  const uncacheable = agents.some((a) => a.kind === "manual" && a.worktree_path);
+  const uncacheable = agents.some((a) => isManualWorkspace(a) && a.worktree_path);
   const key = cacheKey(agents);
   const cached = uncacheable ? undefined : collisionCache.get(key);
   if (cached) return cached;
@@ -100,13 +101,13 @@ export function sessionFileCollisions(agents: AgentRow[], config: TackConfig): F
   const byProject = new Map<string, Map<string, Set<string>>>();
   const counted = new Set<string>();
   // Workers first: a manual row opened on a worker's branch is the same work, not a second author.
-  for (const a of [...agents].sort((x, y) => Number(x.kind === "manual") - Number(y.kind === "manual"))) {
+  for (const a of [...agents].sort((x, y) => Number(isManualWorkspace(x)) - Number(isManualWorkspace(y)))) {
     if (!a.worktree_path || !a.branch) continue;
     // PR-fix agents build ON TOP of an existing PR branch (and are diffed against its
     // head), so overlapping the agent that produced that PR is the point, not a
     // collision between sibling branches. Review and screenshot agents never ship
     // their changes.
-    if (a.kind === "pr_fix" || a.kind === "review" || a.kind === "screenshot") continue;
+    if (isPrFixAgent(a) || isReviewAgent(a) || isScreenshotAgent(a)) continue;
     const repo = projectPath.get(a.project_name);
     if (!repo) continue;
     const branchKey = `${a.project_name}\0${a.branch}`;
@@ -114,7 +115,7 @@ export function sessionFileCollisions(agents: AgentRow[], config: TackConfig): F
     counted.add(branchKey);
     const shared = a.worktree_path === primaryWorktreePath(a.session_id, a.project_name);
     const files = changedFiles(repo, a.branch, a.worktree_path,
-      { fromRefs: shared && (a.kind !== "manual" || headBranch(a.worktree_path) !== a.branch) });
+      { fromRefs: shared && (!isManualWorkspace(a) || headBranch(a.worktree_path) !== a.branch) });
     let fileMap = byProject.get(a.project_name);
     if (!fileMap) byProject.set(a.project_name, (fileMap = new Map()));
     for (const f of files) {

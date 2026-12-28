@@ -37,7 +37,7 @@ test("working agents must never bypass signing; reviewers do not commit", () => 
   const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
   try {
     for (const kind of ["agent", "pr_fix", "review"] as const) {
-      buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", kind });
+      buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", review: kind === "review", prFix: kind === "pr_fix" });
       if (kind === "review") expect(written).not.toContain("never bypass");
       else for (const rule of ["never bypass", "--no-gpg-sign", "commit.gpgsign=false", "gpg.format=…", "git config", "GIT_CONFIG_*", "in-progress merge"]) expect(written).toContain(rule);
     }
@@ -49,7 +49,7 @@ test("every agent kind sees the default sandbox between coordination and finishi
   const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
   try {
     for (const kind of ["agent", "pr_fix", "review"] as const) {
-      buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", kind });
+      buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", review: kind === "review", prFix: kind === "pr_fix" });
       expect(written).toContain("no network access");
       expect(written).toContain("Only your worktree is writable");
       expect(written.indexOf("## Coordination")).toBeLessThan(written.indexOf("## Sandbox"));

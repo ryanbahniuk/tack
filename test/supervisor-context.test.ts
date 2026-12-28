@@ -102,7 +102,7 @@ describe("persona contexts", () => {
   test("review context preserves persona instructions and reports without commits", async () => {
     const { buildAgentContext } = await import("../src/context/build");
     const description = "Strict reviewer.\n\n  Preserve this formatting verbatim.";
-    buildAgentContext({ sessionId: "ses_test", agentId: "review", projectName: "test", kind: "review",
+    buildAgentContext({ sessionId: "ses_test", agentId: "review", projectName: "test", review: true,
       persona: { name: "strict", description, whenToUse: "Use for code; skip docs" }, reviewedAgent: { id: "author", branch: "tack/ses/author", base: "abc123" },
       sharedContext: "The intended behavior.",
     });
@@ -119,7 +119,7 @@ describe("persona contexts", () => {
 test("working agents receive commit message guidance", async () => {
   const { buildAgentContext } = await import("../src/context/build");
   for (const kind of ["agent", "pr_fix"] as const) {
-    buildAgentContext({ sessionId: "ses_test", agentId: "agent", projectName: "test", kind });
+    buildAgentContext({ sessionId: "ses_test", agentId: "agent", projectName: "test", prFix: kind === "pr_fix" });
     expect(written).toContain("recent `git log`");
     expect(written).toContain("imperative, specific subject (at most 72 characters)");
     expect(written).toContain("Never mention agent IDs, Tack, the");

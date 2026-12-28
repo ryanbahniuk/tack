@@ -40,18 +40,20 @@ import { buildScreenshotSessionContext } from "../src/context/build";
 import { agentLabel, dashboardLaunchCommand, screenshotAttachable } from "../src/cli/dashboard";
 import { ClaudeRuntime, supportsChromeFlag } from "../src/runtimes/claude";
 import type { Model } from "../src/config/schema";
+import { createRoleAgent, roleFields, type TestRole } from "./agent-roles";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const JPEG = Buffer.from("ffd8ffe000104a464946000101", "hex");
 const sessions: string[] = [];
 afterEach(() => { for (const id of sessions.splice(0)) deleteSession(id); });
 
-function fixture(opts: { state?: string; kind?: AgentRow["kind"] } = {}) {
+function fixture(opts: { state?: string; kind?: TestRole } = {}) {
   const session = createSession({ title: "shots" });
   sessions.push(session.id);
   upsertSessionPr({ sessionId: session.id, url: "https://github.com/acme/web/pull/12", projectName: "web", number: 12, state: opts.state ?? "open", headBranch: "feature" });
   const pr = listSessionPrs(session.id)[0]!;
-  const agent = createAgent({ sessionId: session.id, projectName: "web", kind: "kind" in opts ? opts.kind : "screenshot", sessionPrId: pr.id, model: "m" });
+  const role = "kind" in opts ? opts.kind ?? null : "screenshot";
+  const agent = createRoleAgent({ sessionId: session.id, projectName: "web", ...(role ? { sessionPrId: pr.id } : {}), model: "m" }, role);
   return { session, pr, agent };
 }
 
@@ -390,8 +392,8 @@ describe("publishing screenshots to the PR", () => {
 
 describe("exclusions", () => {
   test("resolveBootTarget ignores screenshot worktrees unless named", () => {
-    const worker = { id: "w", project_name: "web", worktree_path: "/w", kind: null } as AgentRow;
-    const shot = { ...worker, id: "s", worktree_path: "/s", kind: "screenshot" } as AgentRow;
+    const worker = { id: "w", project_name: "web", worktree_path: "/w", ...roleFields(null) } as AgentRow;
+    const shot = { ...worker, id: "s", worktree_path: "/s", ...roleFields("screenshot") } as AgentRow;
     expect(resolveBootTarget([worker, shot], "web", undefined, () => true)).toMatchObject({ ok: true, agent: { id: "w" } });
     expect(resolveBootTarget([shot], "web", undefined, () => true)).toMatchObject({ ok: false, reason: "none" });
     expect(resolveBootTarget([worker, shot], "web", "s", () => true)).toMatchObject({ ok: true, path: "/s" });
@@ -633,7 +635,7 @@ describe("startScreenshot", () => {
       expect(launched).toEqual(["/wt/shot"]);
       expect(runner).not.toHaveBeenCalled();
       const row = getAgent(result.agentId)!;
-      expect(row).toMatchObject({ kind: "screenshot", status: "pending", session_pr_id: agent.session_pr_id, worktree_path: "/wt/shot", branch: "tack/shot" });
+      expect(row).toMatchObject({ workspace_type: "screenshot", status: "pending", session_pr_id: agent.session_pr_id, worktree_path: "/wt/shot", branch: "tack/shot" });
       expect(readArtifact(row.prompt_ref)).toContain("the settings page");
     } finally { runner.mockRestore(); }
   });
@@ -1109,10 +1111,10 @@ describe("coordination server", () => {
 });
 
 test("the dashboard attaches to pending or running screenshot sessions", () => {
-  expect(screenshotAttachable({ kind: "screenshot", status: "running" })).toBe(true);
-  expect(screenshotAttachable({ kind: "screenshot", status: "pending" })).toBe(true);
-  expect(screenshotAttachable({ kind: "screenshot", status: "done" })).toBe(false);
-  expect(screenshotAttachable({ kind: null, status: "running" })).toBe(false);
+  expect(screenshotAttachable({ workspace_type: "screenshot", status: "running" })).toBe(true);
+  expect(screenshotAttachable({ workspace_type: "screenshot", status: "pending" })).toBe(true);
+  expect(screenshotAttachable({ workspace_type: "screenshot", status: "done" })).toBe(false);
+  expect(screenshotAttachable({ workspace_type: null, status: "running" })).toBe(false);
   expect(dashboardLaunchCommand({ kind: "screenshot", sessionId: "ses_1", agentId: "agt_1" }).args.slice(-4)).toEqual(["screenshot", "ses_1", "--attach", "agt_1"]);
 });
 

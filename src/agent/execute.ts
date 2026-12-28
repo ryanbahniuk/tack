@@ -29,7 +29,6 @@ import {
   getSessionPr,
   getPrimaryLock,
   releasePrimaryLock,
-  type AgentKind,
   type AgentRow,
   type SessionRow,
 } from "../db";
@@ -58,8 +57,9 @@ export function prepareAgent(input: {
   touches?: string[];
   /** Sibling agent ids that must finish before this agent starts. */
   dependsOn?: string[];
-  /** Specialized agents fork from the PR head or the reviewed worker's local head. */
-  kind?: AgentKind | null;
+  /** PR fixes and reviews fork from the PR head or the reviewed worker's local head. */
+  prFix?: boolean;
+  workspaceType?: "screenshot" | null;
   persona?: string | null;
   reviewsAgentId?: string | null;
   /** The session PR a `pr_fix` agent is fixing. */
@@ -74,7 +74,8 @@ export function prepareAgent(input: {
     runtime: input.model.runtime,
     touches: input.touches ?? null,
     dependsOn: input.dependsOn ?? null,
-    kind: input.kind ?? (input.fixOrigin ? "pr_fix" : input.reviewsAgentId || input.sessionPrId ? "review" : null),
+    prFix: input.prFix,
+    workspaceType: input.workspaceType ?? null,
     persona: input.persona,
     reviewsAgentId: input.reviewsAgentId,
     sessionPrId: input.sessionPrId ?? null,
@@ -190,7 +191,8 @@ export async function* runAgent(
       tlsTrustBlocked: model.runtime === "claude" ? blockedTlsTrust(denies) : [],
       runtime: model.runtime,
       sharedContext: shared ? readArtifact(shared.body_ref) : undefined,
-      kind: isReviewAgent(agent) ? "review" : isPrFixAgent(agent) ? "pr_fix" : null,
+      review: isReviewAgent(agent),
+      prFix: isPrFixAgent(agent),
       persona,
       reviewedPr: isReviewAgent(agent) && !reviewed && agent.session_pr_id ? (() => {
         const pr = getSessionPr(agent.session_pr_id!);

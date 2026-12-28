@@ -4,7 +4,7 @@ import { nudgePrWatch } from "../src/agent/execute";
 import type { AgentRow } from "../src/db";
 import type { TackConfig } from "../src/config/schema";
 
-const fix = { kind: "pr_fix", workspace_type: null, fix_target_pr_id: "pr", status: "done", post_fixed_at: null, fix_outcome: null, session_id: "session", session_pr_id: "pr" } as AgentRow;
+const fix = { workspace_type: null, fix_target_pr_id: "pr", status: "done", post_fixed_at: null, fix_outcome: null, session_id: "session", session_pr_id: "pr" } as AgentRow;
 
 test("waiting includes post-fix unless signing is blocked or the watcher is disabled", () => {
   expect(agentWaitTerminal(fix, true)).toBe(false);
@@ -19,6 +19,6 @@ test("completed fix nudges its PR watcher without propagating failures", async (
   nudgePrWatch(fix, config, trigger);
   await Promise.resolve();
   expect(trigger).toHaveBeenCalledWith("session", config, undefined, { prId: "pr" });
-  nudgePrWatch({ ...fix, kind: null, fix_target_pr_id: null }, config, trigger);
+  nudgePrWatch({ ...fix, fix_target_pr_id: null }, config, trigger);
   expect(trigger).toHaveBeenCalledTimes(1);
 });

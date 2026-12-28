@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import "../src/runtimes/restore-gateway-env";
+import { isManualWorkspace } from "../src/db";
 import { gatewayAuth, preGatewayEnv } from "../src/runtimes/gateway";
 import { openUrl } from "../src/cli/open-url";
 import { projectionPublishedDecision } from "../src/supervisor/projection-hook";
@@ -1568,7 +1569,7 @@ const sessionShow = defineCommand({
       const alive = a.status === "running";
       const statusColor = alive ? pc.yellow : a.status === "done" ? pc.green : a.status === "failed" ? pc.red : pc.gray;
       console.log(
-        a.kind === "manual"
+        isManualWorkspace(a)
           ? `  ${pc.cyan(a.id)}  ${pc.blue("manual".padEnd(8))} ${pc.dim("human workspace")}  ${usd(a.cost)}  ${pc.dim(a.project_name)}`
           : `  ${pc.cyan(a.id)}  ${statusColor(a.status.padEnd(8))} ${pc.dim(`${a.runtime}:${a.model}`)}  ${usd(a.cost)}  ${pc.dim(a.project_name)}`,
       );
@@ -1992,7 +1993,7 @@ const sessionShell = defineCommand({
     if (!target.ok) {
       console.error(pc.red(target.message));
       for (const a of target.candidates ?? [])
-        console.error(`${a.id}  ${a.kind === "manual" ? (a.session_pr_id ? "PR workspace  " : "scratch  ") : ""}${a.project_name}  ${a.status}  ${a.branch ?? "(no branch)"}  ${a.worktree_path}`);
+        console.error(`${a.id}  ${isManualWorkspace(a) ? (a.session_pr_id ? "PR workspace  " : "scratch  ") : ""}${a.project_name}  ${a.status}  ${a.branch ?? "(no branch)"}  ${a.worktree_path}`);
       if (target.projects?.length) console.error(`Projects: ${target.projects.join(", ")}`);
       return process.exit(1);
     }

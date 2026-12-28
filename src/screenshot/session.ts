@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { isScreenshotAgent } from "../db";
 import { launchArgv } from "../runtimes/gateway";
 import { SCREENSHOT_WAITING_FOR_ATTACH } from "./activity";
 import { join } from "node:path";
@@ -148,7 +149,7 @@ export function killScreenshotTmux(agentId: string): void {
  */
 export async function attachScreenshotSession(config: TackConfig, sessionId: string, agentId: string): Promise<number> {
   const agent = getAgent(agentId);
-  if (!agent || agent.session_id !== sessionId || agent.kind !== "screenshot")
+  if (!agent || agent.session_id !== sessionId || !isScreenshotAgent(agent))
     throw new Error(`${agentId} is not a screenshot session in ${sessionId}.`);
   const name = tmuxSessionName(screenshotTmuxId(agentId));
   if (tmuxAvailable() && tmuxHasSession(name)) {
@@ -199,7 +200,7 @@ async function waitForTmuxClient(): Promise<void> {
  */
 export function finalizeScreenshotSession(config: TackConfig, agentId: string, outcome: { ok: boolean; reason?: string }, cleanup: ScreenshotSessionDeps["cleanup"] = {}): void {
   const agent = getAgent(agentId);
-  if (agent?.kind !== "screenshot") return;
+  if (!agent || !isScreenshotAgent(agent)) return;
   try {
     recordNotPublished(agent.session_id, agentId);
     const publish = readScreenshotPublish(agent.session_id, agentId);
@@ -241,7 +242,7 @@ function recoverCost(agent: AgentRow, model: Model, cwd: string, sessionRef: str
  */
 export async function runScreenshotSession(config: TackConfig, agentId: string, deps: ScreenshotSessionDeps = {}): Promise<{ code: number; status: string }> {
   const agent = getAgent(agentId);
-  if (!agent || agent.kind !== "screenshot") throw new Error(`${agentId} is not a screenshot session.`);
+  if (!agent || !isScreenshotAgent(agent)) throw new Error(`${agentId} is not a screenshot session.`);
   if (isTerminalAgentStatus(agent.status)) return { code: 1, status: agent.status };
   if (agent.status === "running" && agent.pid !== process.pid && isAlive(agent.pid))
     throw new Error(`Screenshot session ${agentId} is already running (pid ${agent.pid}).`);

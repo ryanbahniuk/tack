@@ -1,4 +1,5 @@
 import { computePreflight } from "../agent/preflight";
+import { agentRole } from "../db";
 import type { TackConfig } from "../config/schema";
 import { resolvePersona, resolveModel, modelForPersona } from "../config/load";
 import { getAgent, getSession, listSessionPrs } from "../db";
@@ -15,7 +16,7 @@ export function startPersonaReview(config: TackConfig, sessionId: string, { agen
     if (!target || target.session_id !== sessionId) throw new Error("Reviewed agent is not in this session.");
     // Manual workspaces are refused too: they have no captured diff until open_pr, and
     // the human's in-progress edits keep moving under a reviewer.
-    if (target.kind) throw new Error("Only normal worker agents can be reviewed; review, PR-fix, screenshot and manual-workspace rows cannot.");
+    if (agentRole(target)) throw new Error("Only normal worker agents can be reviewed; review, PR-fix, screenshot and manual-workspace rows cannot.");
     if (target.status !== "done") throw new Error("Reviewed agent must be done; use wait_for_agents first.");
     if (!readArtifact(target.diff_ref).trim()) throw new Error("Reviewed agent has no diff to review.");
     if (!target.branch || !target.diff_base) throw new Error("Reviewed agent has no local branch/baseline.");
@@ -24,7 +25,7 @@ export function startPersonaReview(config: TackConfig, sessionId: string, { agen
     const m = model ? resolveModel(config, model) : modelForPersona(config, persona, { avoidKey: target.model });
     const offered = checkModelOffered(config, m);
     if (!offered.ok) throw new Error(`Refusing to review: ${offered.message}`);
-    const agent = prepareAgent({ session, project, model: m, kind: "review", persona: name,
+    const agent = prepareAgent({ session, project, model: m, persona: name,
       reviewsAgentId: target.id,
       prompt: `Review agent ${target.id}'s work using your persona and the shared contract. Report findings with report_review.` +
         (prompt ? `\n\nExtra focus:\n${prompt}` : ""),
@@ -52,7 +53,7 @@ export function startRemoteReview(config: TackConfig, sessionId: string, { perso
       const m = model ? resolveModel(config, model) : modelForPersona(config, persona, { avoidKey: author?.model });
       const offered = checkModelOffered(config, m);
       if (!offered.ok) throw new Error(`Refusing to review: ${offered.message}`);
-      const agent = prepareAgent({ session, project, model: m, kind: "review", persona: name, sessionPrId: pr.id,
+      const agent = prepareAgent({ session, project, model: m, persona: name, sessionPrId: pr.id,
         prompt: `Review PR #${pr.number} (${pr.url}) using your persona and the shared contract. Report findings with report_review.` +
           (prompt ? `\n\nExtra focus:\n${prompt}` : ""),
       });

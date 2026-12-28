@@ -35,11 +35,11 @@ test("incremental reads preserve offsets and split UTF-8", () => {
 });
 
 describe("agent view resolution", () => {
-  const agent = { id: "a", session_id: "s", kind: null, status: "running", output_ref: "/output" } as AgentRow;
+  const agent = { id: "a", session_id: "s", workspace_type: null, status: "running", output_ref: "/output" } as AgentRow;
   test("follows active agents and excludes manual workspaces", () => {
     expect(agentViewTarget(agent, () => false)).toEqual({ kind: "follow" });
     expect(agentViewTarget({ ...agent, status: "pending" }, () => false)).toEqual({ kind: "follow" });
-    expect(agentViewTarget({ ...agent, kind: "manual" }, () => true)).toEqual({ kind: "none" });
+    expect(agentViewTarget({ ...agent, workspace_type: "manual" }, () => true)).toEqual({ kind: "none" });
   });
   test("pages final output then transcript, or reports none", () => {
     const done = { ...agent, status: "done" as const };

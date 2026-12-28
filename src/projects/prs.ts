@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { isPrFixAgent, isScreenshotAgent } from "../db";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -258,7 +259,7 @@ export async function refreshSessionPrs(config: TackConfig, sessionIds: string[]
   const sessionsByProject = new Map<string, Map<string, string>>();
   for (const sessionId of sessionIds) {
     for (const a of listAgents(sessionId)) {
-      if (a.kind === "pr_fix" || a.kind === "screenshot") continue;
+      if (isPrFixAgent(a) || isScreenshotAgent(a)) continue;
       if (!sessionsByProject.has(a.project_name)) sessionsByProject.set(a.project_name, new Map());
       sessionsByProject.get(a.project_name)!.set(sessionId, a.id);
     }

@@ -18,6 +18,7 @@ import {
   type SessionPrRow,
   type SessionRow,
 } from "../../db";
+import { isPrFixAgent } from "../../db";
 import type { TackConfig } from "../../config/schema";
 import { sessionServersFromRows, type SessionServer } from "../../boot";
 import { isAlive } from "../../process/self";
@@ -123,7 +124,7 @@ export function snapshot(showArchived: boolean, config: TackConfig | null, { pro
               dependency: listPrDependencies(session.id).find(d => d.downstream_pr_id === pr.id && ["waiting_merge", "waiting_release", "bump_queued"].includes(d.status))?.package,
               fixing: agents.some(
                 (a) =>
-                  a.kind === "pr_fix" &&
+                  isPrFixAgent(a) &&
                   a.session_pr_id === pr.id &&
                   (a.status === "pending" || a.status === "running" || (a.status === "done" && !a.post_fixed_at)),
               ),
@@ -153,8 +154,8 @@ export function compareViews(a: View, b: View): number {
  * per attempt); every other agent passes through in order. */
 export function collapsePrFixAgents(agents: readonly AgentRow[]): AgentRow[] {
   const newest = new Map<string, string>();
-  for (const a of agents) if (a.kind === "pr_fix" && a.session_pr_id) newest.set(a.session_pr_id, a.id);
-  return agents.filter((a) => a.kind !== "pr_fix" || !a.session_pr_id || newest.get(a.session_pr_id) === a.id);
+  for (const a of agents) if (isPrFixAgent(a) && a.session_pr_id) newest.set(a.session_pr_id, a.id);
+  return agents.filter((a) => !isPrFixAgent(a) || !a.session_pr_id || newest.get(a.session_pr_id) === a.id);
 }
 
 /** A cheap content fingerprint of the whole view, so the 1s poll only re-renders

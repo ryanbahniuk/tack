@@ -13,6 +13,8 @@ import {
   prFeedbackSourceIds,
   listAgents,
   recordPrFeedbackDecision,
+  isPrFixAgent,
+  isReviewAgent,
 } from "../db";
 import { loadConfig } from "../config/load";
 import type { TackConfig } from "../config/schema";
@@ -75,7 +77,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
   // A screenshot session is an attended Claude session, mounted with only its own
   // tools. Booting and publishing run here, in Tack's process; its servers are torn
   // down when this exits.
-  if (getAgent(agentId)?.kind === "screenshot") {
+  if (getAgent(agentId)?.workspace_type === "screenshot") {
     let config: Promise<TackConfig> | null = null;
     const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
     registerScreenshotTools(server, sessionId, agentId, { loadConfig: load, ...deps.screenshot });
@@ -115,7 +117,8 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     async () => {
       const rows = listAgents(sessionId).map((a) => ({
         id: a.id,
-        ...(a.kind ? { kind: a.kind } : {}),
+        ...(a.persona ? { persona: a.persona } : {}),
+        ...(a.workspace_type ? { workspace_type: a.workspace_type } : {}),
         project: a.project_name,
         status: a.status,
         model: a.model,
@@ -186,7 +189,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     },
   }, async (report) => {
     const agent = getAgent(agentId);
-    if (agent?.kind !== "review" || agent.session_id !== sessionId)
+    if (!agent || !isReviewAgent(agent) || agent.session_id !== sessionId)
       throw new Error("report_review is only available to review agents in this session.");
     if (agent.review_ref) throw new Error("Review already reported; call report_review exactly once.");
     const ref = writeAgentArtifact(sessionId, agentId, "review", JSON.stringify(report, null, 2));
@@ -197,7 +200,8 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
   // PR-fix agents only: the channel through which a fix agent hands its per-comment
   // verdicts back to the PR watcher. The agent never talks to GitHub; the watcher
   // reads these rows after the run, pushes, and posts each reply.
-  if (getAgent(agentId)?.kind === "pr_fix") {
+  const self = getAgent(agentId);
+  if (self && isPrFixAgent(self)) {
     server.registerTool("report_pr_description", {
       description: "Report the full updated PR description for Tack to apply on GitHub.",
       inputSchema: { body: z.string().min(1) },

@@ -1,4 +1,5 @@
 import React from "react";
+import { isManualWorkspace, isPrFixAgent, isReviewAgent, isScreenshotAgent } from "../../db";
 import { Text } from "ink";
 import type { AgentRow, PrCiStatus, PrReviewStatus, SessionJiraTicketRow, SessionPrRow } from "../../db";
 import type { SessionServer } from "../../boot";
@@ -108,20 +109,20 @@ export function oneLine(s: string, max: number): string {
 }
 
 export function fixRunCount(a: AgentRow, v: Pick<View, "fixRuns">): number {
-  return a.kind === "pr_fix" && a.session_pr_id ? v.fixRuns[a.session_pr_id] ?? 0 : 0;
+  return isPrFixAgent(a) && a.session_pr_id ? v.fixRuns[a.session_pr_id] ?? 0 : 0;
 }
 
 export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
-  if (a.kind === "manual") {
+  if (isManualWorkspace(a)) {
     const pr = prs.find(p => p.id === a.session_pr_id);
     if (!pr) return "workspace · scratch";
     const branch = pr.head_branch ?? a.branch;
     return branch == null ? "workspace" : `workspace · ${branch}`;
   }
-  if (a.kind === "review") return `review:${a.persona ?? "?"}`;
+  if (isReviewAgent(a)) return `review:${a.persona ?? "?"}`;
   const pr = prs.find((p) => p.id === a.session_pr_id);
-  if (a.kind === "screenshot") return `screenshot #${pr?.number ?? "?"}`;
-  if (a.kind !== "pr_fix") return "Agent";
+  if (isScreenshotAgent(a)) return `screenshot #${pr?.number ?? "?"}`;
+  if (!isPrFixAgent(a)) return "Agent";
   return `pr-fix #${pr?.number ?? "?"}`;
 }
 
@@ -205,7 +206,7 @@ export function ticketRollup(tickets: SessionJiraTicketRow[]): React.ReactElemen
 /** Resolve the same view for the picker action and its output hint. */
 export function agentViewTarget(a: AgentRow, exists: (path: string) => boolean):
   { kind: "follow" } | { kind: "page"; ref: string } | { kind: "none" } {
-  if (a.kind === "manual") return { kind: "none" };
+  if (isManualWorkspace(a)) return { kind: "none" };
   if (!isTerminalAgentStatus(a.status)) return { kind: "follow" };
   const refs = [a.output_ref, agentArtifactPath(a.session_id, a.id, "output"), agentArtifactPath(a.session_id, a.id, "transcript")];
   const ref = refs.find((path): path is string => !!path && exists(path));

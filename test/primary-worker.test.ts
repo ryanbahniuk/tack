@@ -14,7 +14,7 @@ import * as configLoad from "../src/config/load";
 import { ConfigSchema, type Model, type TackConfig } from "../src/config/schema";
 import {
   acquirePrimaryLock, approveSessionPlan, createSession, deleteSession, getAgent, getPrimaryLock,
-  releasePrimaryLock, setAgentResumeRef, type AgentKind,
+  releasePrimaryLock, setAgentResumeRef,
 } from "../src/db";
 import { runSupervisorServer } from "../src/mcp/supervisor-server";
 import * as prs from "../src/projects/prs";
@@ -74,8 +74,8 @@ function fixture() {
     { name: "critic", description: "Critic", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } },
   ];
   const path = primaryWorktreePath(session.id, "app");
-  const worker = (kind?: AgentKind, reviews?: string) =>
-    prepareAgent({ session, project, model, prompt: "Task", ...(kind ? { kind, reviewsAgentId: reviews, persona: "critic" } : {}) });
+  const worker = (reviews?: string) =>
+    prepareAgent({ session, project, model, prompt: "Task", ...(reviews ? { reviewsAgentId: reviews, persona: "critic" } : {}) });
   const branchOf = (id: string) => `tack/${session.id}/${id}`;
   return { repo, session, project, config, path, worker, branchOf };
 }
@@ -168,7 +168,7 @@ test("a local review sees the reviewed branch tip with the reviewed diff_base", 
   const author = worker();
   mockRuntime(({ cwd }) => { if (!existsSync(join(cwd, "work.txt"))) writeFileSync(join(cwd, "work.txt"), "work\n"); });
   await run(author.id, config);
-  const review = worker("review", author.id);
+  const review = worker(author.id);
   await run(review.id, config);
   expect(getAgent(review.id)!.worktree_path).toBe(path);
   expect(getAgent(review.id)!.diff_base).toBe(getAgent(author.id)!.diff_base);

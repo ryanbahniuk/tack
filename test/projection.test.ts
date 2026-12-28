@@ -49,7 +49,7 @@ describe("session digest and authoring", () => {
   });
   test("digest includes bounded sources and no raw diff", () => {
     const session = createSession({ title: "Widget" });
-    const agent = { id: "agent", project_name: "repo", kind: null, status: "done", model: "a", runtime: "codex", error: null, prompt_ref: "prompt", output_ref: "output", diff_ref: "diff" };
+    const agent = { id: "agent", project_name: "repo", workspace_type: null, status: "done", model: "a", runtime: "codex", error: null, prompt_ref: "prompt", output_ref: "output", diff_ref: "diff" };
     const digest = buildSessionDigest(session, { agents: (() => Array(40).fill(agent)) as never, contract: (() => ({ version: 3, body_ref: "contract" })) as never, prs: (() => []) as never, tickets: (() => []) as never, read: (path) => path === "diff" ? patch : "x".repeat(100000), date: () => "2026-01-02" });
     expect(digest).toContain("Shared contract (v3)"); expect(digest).toContain("a.ts +2 -1");
     expect(digest).not.toContain("secret patch line"); expect(digest.length).toBeLessThan(60000); expect(digest).toContain("As of: 2026-01-02");
@@ -345,7 +345,7 @@ describe("migration from session READMEs", () => {
         .toEqual({ name: "primary_worktree_locks" });
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 41 ORDER BY version").all()).toEqual([
         { version: 41, name: "primary_worktree_locks" }, { version: 42, name: "session_pr_review_only" },
-        { version: 43, name: "session_pr_author" }, { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" },
+        { version: 43, name: "session_pr_author" }, { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" }, { version: 50, name: "drop_agent_kind" },
       ]);
     } finally { db.close(); }
   });
@@ -361,7 +361,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT review_only, author_login FROM session_prs").all()).toEqual([]);
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 42 ORDER BY version").all()).toEqual([
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
-        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" },
+        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" }, { version: 50, name: "drop_agent_kind" },
       ]);
     } finally { db.close(); }
   });
@@ -383,7 +383,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
         { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
-        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" },
+        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" }, { version: 50, name: "drop_agent_kind" },
       ]);
       migrate(db);
       expect(db.query("SELECT COUNT(*) AS count FROM session_projections").get()).toEqual({ count: 1 });
@@ -407,7 +407,7 @@ describe("migration from session READMEs", () => {
       expect(db.query("SELECT version, name FROM _migrations WHERE version >= 40 ORDER BY version").all()).toEqual([
         { version: 40, name: "session_projections" }, { version: 41, name: "primary_worktree_locks" },
         { version: 42, name: "session_pr_review_only" }, { version: 43, name: "session_pr_author" },
-        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" },
+        { version: 44, name: "session_supervisor_routed_model" }, { version: 45, name: "remote_mirror" }, { version: 46, name: "remote_request_ids" }, { version: 47, name: "agent_persona_records" }, { version: 48, name: "agent_fix_target" }, { version: 49, name: "run_flags" }, { version: 50, name: "drop_agent_kind" },
       ]);
     } finally { db.close(); }
   });

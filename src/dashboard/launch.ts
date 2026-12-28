@@ -15,8 +15,8 @@ export type Launch =
   | { kind: "follow"; agentId: string }
   | { kind: "screenshot"; sessionId: string; agentId: string };
 
-export function screenshotAttachable(a: Pick<AgentRow, "kind" | "status">): boolean {
-  return a.kind === "screenshot" && (a.status === "pending" || a.status === "running");
+export function screenshotAttachable(a: Pick<AgentRow, "workspace_type" | "status">): boolean {
+  return a.workspace_type === "screenshot" && (a.status === "pending" || a.status === "running");
 }
 
 export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "create" | "resume" | "screenshot" | "projectionEdit" }>) {

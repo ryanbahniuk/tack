@@ -142,12 +142,12 @@ test("waiting screenshots take precedence over lost connections and retain real 
   const session = createSession({});
   try {
     const base = createAgent({ sessionId: session.id, projectName: "p" });
-    const older = { ...base, id: "agt_old", kind: "screenshot" as const, status: "pending" as const, activity: "waiting for the human to attach", created_at: "2026-01-01", session_pr_id: "pr1" };
+    const older = { ...base, id: "agt_old", workspace_type: "screenshot" as const, status: "pending" as const, activity: "waiting for the human to attach", created_at: "2026-01-01", session_pr_id: "pr1" };
     const newer = { ...older, id: "agt_new", created_at: "2026-01-02", session_pr_id: "missing" };
     expect(screenshotAwaitingAttach(older)).toBe(true);
     expect(screenshotAwaitingAttach({ ...older, activity: "attended" })).toBe(false);
     expect(screenshotAwaitingAttach({ ...older, status: "completed" })).toBe(false);
-    expect(screenshotAwaitingAttach({ ...older, kind: "task" })).toBe(false);
+    expect(screenshotAwaitingAttach({ ...older, workspace_type: null })).toBe(false);
     const failed = { ...base, status: "failed" as const };
     const prs = [{ id: "pr1", number: 12 }] as import("../src/db/repositories").SessionPrRow[];
     const row = { session, agents: [newer, failed, older], prs };
