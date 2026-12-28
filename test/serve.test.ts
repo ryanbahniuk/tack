@@ -103,7 +103,7 @@ function harness(opts: { lockHolder?: object; loadConfig?: () => Promise<TackCon
   return { path, events, lines, signals, done };
 }
 
-describe("tack serve", () => {
+describe("tack host serve", () => {
   test("SIGTERM stops duties, releases the lock and exits 0", async () => {
     const h = harness();
     expect(existsSync(h.path)).toBe(true);
@@ -113,7 +113,7 @@ describe("tack serve", () => {
     expect(h.events).toEqual(["start initial", "stop"]);
     expect(existsSync(h.path)).toBe(false);
     expect(h.signals.count()).toBe(0);
-    expect(h.lines[0]).toStartWith("2026-03-04T05:06:07.000Z starting tack serve");
+    expect(h.lines[0]).toStartWith("2026-03-04T05:06:07.000Z starting tack host serve");
     expect(h.lines.some(l => l.includes("SIGTERM: stopping"))).toBe(true);
   });
 
@@ -140,7 +140,7 @@ describe("tack serve", () => {
     const h = harness({ lockHolder: { pid: 4242, kind: "serve" } });
     expect(await h.done).toBe(1);
     expect(h.events).toEqual([]);
-    expect(h.lines.some(l => l.startsWith("ERR") && l.includes("another tack serve (pid 4242)"))).toBe(true);
+    expect(h.lines.some(l => l.startsWith("ERR") && l.includes("another tack host serve (pid 4242)"))).toBe(true);
     expect(existsSync(h.path)).toBe(true);
   });
 

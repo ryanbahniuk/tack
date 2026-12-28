@@ -231,7 +231,7 @@ The dashboard is a tmux session (tmux 3.0 or newer is required) on Tack's privat
 - `tab` / `shift-tab`, or your tmux prefix with an arrow key, move between panes. Resize panes with tmux as usual. If you launched the dashboard from inside your own tmux, press the prefix twice.
 - `prefix d` detaches and leaves everything running for the next `tack dashboard`. `q` closes the dashboard and all view sessions; in a view attached on its own it closes only that view, or just detaches you if the dashboard is also showing it.
 - Opening a session, editor, shell or pager takes over the whole terminal and returns to the dashboard afterwards.
-- PR and Jira polling, watcher restarts and the base cache run in the `tack dashboard` process, so they pause while it is detached. On a box running [`tack serve`](#remote-hosts), serve runs them instead and the dashboard leaves them alone.
+- PR and Jira polling, watcher restarts and the base cache run in the `tack dashboard` process, so they pause while it is detached. On a box running [`tack host serve`](#remote-hosts), serve runs them instead and the dashboard leaves them alone.
 - Sessions are recreated after you update Tack or change the config.
 
 Ops source tools list, search and read the running Tack build; compiled builds embed the source. Run `bun run compile` to build a standalone binary.
@@ -521,8 +521,8 @@ Nothing listens on a port.
 
 | Command | Where | What it does |
 | --- | --- | --- |
-| `tack serve` | Box | Print a readiness report, then run the box's background duties in the foreground until stopped. |
-| `tack serve --check` | Box | Print the readiness report and exit (status 1 when not ready). |
+| `tack host serve` | Box | Print a readiness report, then run the box's background duties in the foreground until stopped. |
+| `tack host serve --check` | Box | Print the readiness report and exit (status 1 when not ready). |
 | `tack host add <name> [--ssh <alias>] [--remote-tack-bin <path>] [--remote-tack-home <path>]` | Laptop | Add the box to your config and check it over SSH. |
 | `tack host check <name>` | Laptop | Check the box over SSH: tack, claude/codex, git, gh auth, `TACK_HOME`, remote MCP, projects and writes. Installs nothing. |
 | `tack session create --host <name> "<problem>"` | Laptop | Create a session on the box (needs `remoteWrites`). |
@@ -553,10 +553,10 @@ Nothing listens on a port.
    default and only the box owner can turn it on. Reading and `tack session resume --host`
    work without it.
 
-3. Check the box, then run `tack serve`:
+3. Check the box, then run `tack host serve`:
 
    ```bash
-   tack serve --check
+   tack host serve --check
    ```
 
    It prints the Tack version, hostname, `TACK_HOME`, configured projects, claude and codex,
@@ -564,20 +564,20 @@ Nothing listens on a port.
    writable `TACK_HOME` and at least one of claude or codex, the same rule `tack host check`
    applies from the laptop.
 
-`tack serve` runs the background work a laptop's `tack dashboard` normally runs: PR watch
+`tack host serve` runs the background work a laptop's `tack dashboard` normally runs: PR watch
 (polling PRs and restarting PR watchers), Jira watch, session monitors and the base cache.
 Without it, nothing on a headless box restarts those. It opens no port and writes only short
 timestamped lifecycle lines. `SIGINT` or `SIGTERM` stops it; `SIGHUP` reloads the config.
 
 Only one process per `TACK_HOME` runs these duties, tracked by `TACK_HOME/duties.lock`. If
 you also open `tack dashboard` on the box, it leaves the duties to serve and takes them
-over if serve stops. `tack serve` started while a dashboard holds them waits and takes
-over when the dashboard exits. A second `tack serve` refuses to start.
+over if serve stops. `tack host serve` started while a dashboard holds them waits and takes
+over when the dashboard exits. A second `tack host serve` refuses to start.
 
 Run it in tmux:
 
 ```bash
-tmux new -d -s tack-serve 'tack serve'
+tmux new -d -s tack-serve 'tack host serve'
 tmux attach -t tack-serve      # see its log; prefix d to detach
 ```
 
@@ -586,11 +586,11 @@ Or as a systemd user service that starts at boot. Create
 
 ```ini
 [Unit]
-Description=Tack background duties (tack serve)
+Description=Tack background duties (tack host serve)
 After=network-online.target
 
 [Service]
-ExecStart=%h/.bun/bin/tack serve
+ExecStart=%h/.bun/bin/tack host serve
 ExecReload=/bin/kill -HUP $MAINPID
 Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
 # Environment=TACK_HOME=%h/.tack
@@ -659,7 +659,7 @@ Pass `--remote-tack-bin <path>` if `tack` isn't on the box's non-interactive PAT
 | `tack host check` says tack is not found on the non-interactive PATH | Put the PATH export at the **top** of the box's `~/.bashrc` (see [Linux setup](#linux-setup-ubuntudebian)), or `tack host add … --remote-tack-bin /home/me/.bun/bin/tack`. |
 | `version-mismatch` | Update Tack on both machines (`git pull && bun install` in each checkout). |
 | Remote create, continue or stop says writes are disabled | Set `remoteWrites: true` in the box's config with `tack config edit` on the box. |
-| `tack serve` says another tack serve already runs duties | One is already running (tmux or systemd). Stop it, or leave it running; only one is needed. |
+| `tack host serve` says another tack host serve already runs duties | One is already running (tmux or systemd). Stop it, or leave it running; only one is needed. |
 | `Permission denied (publickey)` or `Host key verification failed` | Set up key auth in `~/.ssh/config` and SSH in by hand once to accept the host key. |
 
 ---
@@ -1179,7 +1179,7 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | `tack host check` says tack is not found on the non-interactive PATH | PATH export at the top of the box's `~/.bashrc`, or `--remote-tack-bin` (see [Remote hosts](#remote-hosts)). |
 | Remote host reports `version-mismatch` | Update Tack on both machines. |
 | Remote writes are disabled | `remoteWrites: true` in the box's config (`tack config edit` on the box). |
-| `tack serve` refuses: another serve holds the duties lock | One is already running for that `TACK_HOME`; stop it or keep it. |
+| `tack host serve` refuses: another serve holds the duties lock | One is already running for that `TACK_HOME`; stop it or keep it. |
 
 ---
 

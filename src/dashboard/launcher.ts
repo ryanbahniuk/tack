@@ -121,7 +121,7 @@ export async function runDashboard(): Promise<void> {
       },
       handoff: runHandoff,
       teardown: () => teardownDashboard(),
-      // While `tack serve` holds the duties lock this waits quietly and takes over if it frees.
+      // While `tack host serve` holds the duties lock this waits quietly and takes over if it frees.
       duties: (current) => current ? startExclusiveDuties(current, "dashboard").stop : async () => {},
     });
   } catch (err) {

@@ -82,7 +82,7 @@ export interface PreflightReport {
 
 const RUNTIME_LABELS = new Set(["claude", "codex"]);
 
-/** The host readiness rule, shared by `tack host check` and `tack serve`. One runtime is enough to run sessions. */
+/** The host readiness rule, shared by `tack host check` and `tack host serve`. One runtime is enough to run sessions. */
 export function preflightOk(checks: PreflightCheck[]): boolean {
   return checks.every((c) => c.ok || RUNTIME_LABELS.has(c.label)) && checks.some((c) => c.ok && RUNTIME_LABELS.has(c.label));
 }
