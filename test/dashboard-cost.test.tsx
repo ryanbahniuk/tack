@@ -80,7 +80,8 @@ test("session with a reported agent shows supervisor plus agent cost, and only r
     await ui.press(" ");
     const pane = ui.listPane();
     expect(pane.find(line => line.includes(session.id))).toMatch(/\S \$0\.7500/);
-    const agentLines = pane.filter(line => line.includes("├─"));
+    expect(pane.find(line => line.includes("├─ Supervisor"))).toContain("$0.5000");
+    const agentLines = pane.filter(line => line.includes("├─ Agent"));
     expect(agentLines).toHaveLength(2);
     expect(agentLines.filter(line => line.includes("$0.2500"))).toHaveLength(1);
     expect(agentLines.filter(line => line.includes("$"))).toHaveLength(1);

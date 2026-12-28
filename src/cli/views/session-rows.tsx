@@ -7,7 +7,7 @@ import { isAlive } from "../../process/self";
 import { SPINNER_FRAMES, renderStatus, statusLabel, type RowStatus } from "../dashboard-status";
 import { agentDisplayStatus } from "../liveness";
 import type { View } from "./data";
-import { PrBadges, agentLabel, fixRunCount, oneLine, prHasConflicts, prRollup, prStateDisplay, relativeTime, serverColor, serverGlyph, sessionDot, ticketRollup, ticketStatusDisplay, usd, workingLabel, wrapTitle } from "./format";
+import { AgentCost, PrBadges, agentLabel, fixRunCount, oneLine, prHasConflicts, prRollup, prStateDisplay, relativeTime, serverColor, serverGlyph, sessionDot, ticketRollup, ticketStatusDisplay, usd, workingLabel, wrapTitle } from "./format";
 
 /** Flatten only structural Boxes; each Text is a line unit, including expanded
  * agent activity/errors, PRs and tickets. Truncation keeps these units one row. */
@@ -49,6 +49,7 @@ export const TITLE_INDENT = "    ";
 export function sessionRowLines(v: View, selected: boolean, frame: number, config: TackConfig | null, width: number, status?: RowStatus) {
   const titleLines = selected ? wrapTitle(v.session.title ?? "", width - TITLE_INDENT.length) : [];
   const dot = sessionDot(v);
+  const supervisorModel = [v.session.runtime, v.session.supervisor_model].filter(Boolean).join(":");
   return flattenSessionLines(
     <Box key={v.session.id} flexDirection="column">
       <Text>
@@ -80,6 +81,19 @@ export function sessionRowLines(v: View, selected: boolean, frame: number, confi
       </Text>
       {titleLines.map((line, i) => <Text key={`title-${i}`} dimColor>{TITLE_INDENT}{line}</Text>)}
       {selected && v.projections.map(p => <Text key={p.id}>    {p.connection}: {p.url ?? "(not published)"}{p.hand_edited ? " ✎" : ""}</Text>)}
+      {selected && v.costReported ? (
+        <Text>
+          {"    ├─ Supervisor"}
+          {supervisorModel ? <Text dimColor> {supervisorModel}{v.session.supervisor_routed_model ? ` → ${v.session.supervisor_routed_model}` : ""}</Text> : null}
+          <Text color="green"> {usd(v.supervisorCost)}</Text>
+        </Text>
+      ) : null}
+      {selected && v.costReported && v.connectorCost > 0 ? (
+        <Text>
+          {"    ├─ Connections"}
+          <Text color="green"> {usd(v.connectorCost)}</Text>
+        </Text>
+      ) : null}
       {selected &&
         v.shownAgents.map((a) => {
           const display = agentDisplayStatus(a);
@@ -96,7 +110,7 @@ export function sessionRowLines(v: View, selected: boolean, frame: number, confi
                     {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                   </Text>
                 ) : null}
-                {a.cost_source != null ? <Text color="green"> {usd(a.cost)}{a.cost_source === "routed" ? <Text dimColor> (routed rates)</Text> : null}</Text> : null}
+                <AgentCost agent={a} view={v} />
                 {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
                 {a.attempt > 0 ? <Text color="yellow"> ↻{a.attempt}</Text> : null}
               </Text>

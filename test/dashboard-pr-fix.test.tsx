@@ -5,9 +5,12 @@ import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "./dashboard-view";
 import { collapsePrFixAgents } from "../src/cli/dashboard";
+import { snapshot } from "../src/cli/views/data";
+import { displayedAgentCost } from "../src/cli/views/format";
 import {
-  createAgent, createSession, deleteSession, getSession, insertPrFixRun, listSessionPrs, setAgentCost, setAgentError,
-  setAgentStatus, upsertSessionPr, type AgentRow,
+  createAgent, createSession, deleteSession, finishConnectorRun, getSession, insertConnectorRun, insertPrFixRun,
+  listSessionPrs, setAgentCost, setAgentError, setAgentStatus, setSessionCost, setSessionRoutedModel, upsertSessionPr,
+  type AgentRow,
 } from "../src/db";
 import * as repositories from "../src/db/repositories";
 
@@ -109,4 +112,90 @@ test("agents panel lists the collapsed agents and its cursor selects the row it 
     ui.cleanup();
     deleteSession(session.id);
   }
+});
+
+/** Supervisor $1.50, a connector run $0.75, a worker $0.25 and two fix records for
+ * PR #181 ($2.00 + $0.50): $5.00 in total. */
+function costedSession({ connector = true } = {}) {
+  const session = createSession({ title: "Costed", runtime: "claude", supervisorModel: "opus" });
+  setSessionCost(session.id, 1.5);
+  setSessionRoutedModel(session.id, "opus-routed");
+  const worker = createAgent({ sessionId: session.id, projectName: "app", model: "sonnet", runtime: "claude" });
+  setAgentStatus(worker.id, "done");
+  setAgentCost(worker.id, 0.25, "claude");
+  upsertSessionPr({ sessionId: session.id, agentId: worker.id, projectName: "app", number: 181,
+    url: "https://example.com/pull/181", state: "open", headBranch: "pr-181" });
+  const pr = listSessionPrs(session.id).find(p => p.head_branch === "pr-181")!;
+  const fixes = [2, 0.5].map(cost => {
+    const fix = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id,
+      model: "gpt-6.1-terra", runtime: "codex" });
+    setAgentStatus(fix.id, "done");
+    setAgentCost(fix.id, cost, "pricing");
+    return fix;
+  });
+  if (connector) {
+    const runId = `con_${session.id}`;
+    insertConnectorRun({ id: runId, sessionId: session.id, connector: "jira", mode: "read", model: "haiku", taskRef: "t", transcriptRef: "x" });
+    finishConnectorRun(runId, { status: "done", outputRef: "o", cost: 0.75, costSource: "claude", input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  }
+  return { session, worker, fixes };
+}
+
+function viewOf(sessionId: string) {
+  const list = spyOn(repositories, "listSessions").mockImplementation(() => [getSession(sessionId)!]);
+  try { return snapshot(false, null, { probes: false })[0]!; } finally { list.mockRestore(); }
+}
+
+test("session tree lists the supervisor and connections cost lines above the agents", async () => {
+  const { session } = costedSession();
+  const ui = await mount(session.id);
+  try {
+    await ui.press(" ");
+    expect(ui.lines().find(l => l.includes(session.id))).toContain("$5.0000");
+    const tree = ui.lines().filter(l => l.includes("├─"));
+    expect(tree[0]).toMatch(/├─ Supervisor claude:opus → opus-routed \$1\.5000/);
+    expect(tree[1]).toMatch(/├─ Connections \$0\.7500/);
+    expect(tree.find(l => l.includes("Agent"))).toContain("$0.2500");
+  } finally {
+    ui.cleanup();
+    deleteSession(session.id);
+  }
+});
+
+test("session tree hides the connections line when the session has no connector cost", async () => {
+  const { session } = costedSession({ connector: false });
+  const ui = await mount(session.id);
+  try {
+    await ui.press(" ");
+    expect(ui.lines().some(l => l.includes("├─ Supervisor"))).toBe(true);
+    expect(ui.lines().some(l => l.includes("Connections"))).toBe(false);
+  } finally {
+    ui.cleanup();
+    deleteSession(session.id);
+  }
+});
+
+test("a collapsed pr-fix row shows the summed cost of every fix record for its PR, in the tree and the agents panel", async () => {
+  const { session, fixes } = costedSession();
+  expect(viewOf(session.id).fixCosts).toEqual({ [fixes[0]!.session_pr_id!]: 2.5 });
+  const ui = await mount(session.id);
+  try {
+    await ui.press(" ");
+    expect(ui.lines().filter(l => l.includes("pr-fix #181"))).toEqual([expect.stringContaining("$2.5000")]);
+    await ui.press("v");
+    expect(ui.lines().filter(l => l.includes("pr-fix #181"))).toEqual([expect.stringContaining("$2.5000")]);
+  } finally {
+    ui.cleanup();
+    deleteSession(session.id);
+  }
+});
+
+test("supervisor, connections and displayed agent-row costs add up to the session header total", () => {
+  const { session } = costedSession();
+  try {
+    const v = viewOf(session.id);
+    const rows = v.shownAgents.reduce((sum, a) => sum + (displayedAgentCost(a, v) ?? 0), 0);
+    expect(v.cost).toBeCloseTo(5);
+    expect(v.supervisorCost + v.connectorCost + rows).toBeCloseTo(v.cost);
+  } finally { deleteSession(session.id); }
 });

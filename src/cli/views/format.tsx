@@ -87,6 +87,17 @@ export function fixRunCount(a: AgentRow, v: Pick<View, "fixRuns">): number {
   return isPrFixAgent(a) && a.session_pr_id ? v.fixRuns[a.session_pr_id] ?? 0 : 0;
 }
 
+export function displayedAgentCost(a: AgentRow, v: Pick<View, "fixCosts">): number | null {
+  if (a.cost_source == null) return null;
+  return isPrFixAgent(a) && a.session_pr_id ? v.fixCosts[a.session_pr_id] ?? a.cost : a.cost;
+}
+
+export function AgentCost({ agent, view }: { agent: AgentRow; view: Pick<View, "fixCosts"> }) {
+  const cost = displayedAgentCost(agent, view);
+  if (cost == null) return null;
+  return <Text color="green"> {usd(cost)}{agent.cost_source === "routed" ? <Text dimColor> (routed rates)</Text> : null}</Text>;
+}
+
 export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
   if (isManualWorkspace(a)) {
     const pr = prs.find(p => p.id === a.session_pr_id);
