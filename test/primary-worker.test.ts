@@ -107,7 +107,8 @@ for (const outcome of ["success", "failure", "thrown error"] as const) {
     else await run(agent.id, config);
     expect(getPrimaryLock(session.id, "app")).toBeNull();
     expect(git(path, "status", "--porcelain")).toBe("");
-    expect(git(repo, "log", "-1", "--format=%s", branchOf(agent.id))).toBe(`WIP: uncommitted changes from ${agent.id}`);
+    expect(git(repo, "log", "-1", "--format=%s", branchOf(agent.id))).toBe("Park uncommitted changes");
+    expect(git(repo, "log", "-1", "--format=%(trailers:key=Tack-Parked,valueonly)", branchOf(agent.id))).toBe(agent.id);
     expect(readArtifact(getAgent(agent.id)!.diff_ref)).toContain("leftover");
   });
 }
@@ -229,7 +230,7 @@ test("opening a worker in the primary is refused while any holder, itself includ
   expect(() => openManualPrimary(config, session.id, "app", undefined, { ...getAgent(agent.id)!, branch: branchOf(agent.id) })).toThrow(agent.id);
 });
 
-test("open_pr checks the worker's branch out under its lock, releases it, and names another holder", async () => {
+test("open_pr checks the worker's branch out under its lock, rewords its parked commit to the PR title, releases it, and names another holder", async () => {
   const { repo, session, config, path, worker, branchOf } = fixture();
   const first = worker(), second = worker();
   mockRuntime(({ cwd }) => writeFileSync(join(cwd, headBranch(cwd) === branchOf(first.id) ? "one.txt" : "two.txt"), "x\n"));
@@ -250,8 +251,10 @@ test("open_pr checks the worker's branch out under its lock, releases it, and na
   await expect(openPr({ agentId: first.id, title: "One", body: "" }))
     .rejects.toThrow("primary worktree for app is held by agt_busy; wait_for_agents and retry open_pr");
   releasePrimaryLock(session.id, "app", "agt_busy");
-  await openPr({ agentId: first.id, title: "One", body: "" });
+  expect(git(repo, "log", "-1", "--format=%s", branchOf(first.id))).toBe("Park uncommitted changes");
+  await openPr({ agentId: first.id, title: "One", body: "Explains the change." });
   expect(seen).toEqual([`${branchOf(first.id)}:${first.id}`]);
+  expect(git(repo, "log", "--format=%B", `origin/main..${branchOf(first.id)}`)).toBe("One\n\nExplains the change.");
   expect(getPrimaryLock(session.id, "app")).toBeNull();
   expect(git(repo, "rev-parse", "--verify", branchOf(first.id))).toBeTruthy();
 });

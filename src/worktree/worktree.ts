@@ -93,8 +93,12 @@ export function parkPrimary(path: string, branch: string, agentId: string): void
   git(["add", "-A"], path);
   const staged = spawnSync("git", ["diff", "--cached", "--quiet"], { cwd: path }).status !== 0;
   if (!staged && !tryResolveCommit(path, "MERGE_HEAD")) return;
-  git(["-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", `WIP: uncommitted changes from ${agentId}`], path);
+  git(["-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", "Park uncommitted changes", "-m", `Tack-Parked: ${agentId}`], path);
   if (headBranch(path) !== branch) git(["update-ref", prFixBackupRef(agentId, `park-${Date.now()}`), "HEAD"], path);
+}
+
+export function isParkedCommitMessage(message: string): boolean {
+  return /^Tack-Parked: \S+$/m.test(message) || /^WIP: uncommitted changes from agt_[A-Za-z0-9]+$/.test(message.split("\n")[0]!.trim());
 }
 
 /** Dirt on a worker or review branch can only be a dead holder's, so it is safe to
@@ -545,6 +549,62 @@ export async function squashPrBranch(repoPath: string, options: { headBranch: st
   } catch (error) { return { status: "error", error: (error instanceof Error ? error.message : String(error)).split("\n")[0]! }; }
 }
 
+async function gitOrThrow(cwd: string, args: string[], opts: Parameters<typeof gitAsync>[2] = {}): Promise<string> {
+  const result = await gitAsync(args, cwd, opts);
+  if (result.code !== 0) throw new Error((result.err || result.out || "git failed").split("\n")[0]);
+  return result.out;
+}
+
+type RawCommit = { sha: string; headers: string; message: Uint8Array; tree: string; parents: string[]; authorEnv: Record<string, string | undefined> };
+
+async function readRawCommit(cwd: string, sha: string): Promise<RawCommit> {
+  const object = await gitAsync(["cat-file", "commit", sha], cwd, { raw: true });
+  if (object.code !== 0) throw new Error((object.err || "git cat-file failed").split("\n")[0]);
+  const separator = object.bytes.findIndex((b, i) => b === 10 && object.bytes[i + 1] === 10);
+  if (separator < 0) throw new Error(`Invalid commit ${sha}`);
+  const headers = new TextDecoder().decode(object.bytes.subarray(0, separator));
+  const tree = /^tree (.+)$/m.exec(headers)?.[1];
+  const author = /^author (.*) <([^<>]*)> (\d+) ([+-]\d{4})$/m.exec(headers);
+  if (!tree || !author) throw new Error(`Invalid commit ${sha}`);
+  return {
+    sha, headers, message: object.bytes.slice(separator + 2), tree,
+    parents: [...headers.matchAll(/^parent (.+)$/gm)].map(m => m[1]!),
+    authorEnv: { ...process.env, GIT_AUTHOR_NAME: author[1], GIT_AUTHOR_EMAIL: author[2], GIT_AUTHOR_DATE: `${author[3]} ${author[4]}` },
+  };
+}
+
+export async function rewordParkedCommits(
+  worktreePath: string, branch: string, message: string,
+): Promise<{ status: "ok"; reworded: number; collapsed: number } | { status: "error"; error: string }> {
+  try {
+    const run = (args: string[], opts: Parameters<typeof gitAsync>[2] = {}) => gitOrThrow(worktreePath, args, opts);
+    const oldTip = await run(["rev-parse", "--verify", `refs/heads/${branch}`]);
+    const list = await run(["rev-list", "--topo-order", "--reverse", `refs/heads/${branch}`, "--not", "--remotes=origin"]);
+    const commits: RawCommit[] = [];
+    for (const sha of list ? list.split("\n") : []) commits.push(await readRawCommit(worktreePath, sha));
+    const parked = new Set(commits.filter(c => c.parents.length <= 1 && isParkedCommitMessage(new TextDecoder().decode(c.message))).map(c => c.sha));
+    if (!parked.size) return { status: "ok", reworded: 0, collapsed: 0 };
+    const text = message.endsWith("\n") ? message : `${message}\n`;
+    const mapped = new Map<string, string>();
+    const rebuiltParents = new Map<string, string[]>();
+    const absorbed = new Set<string>();
+    for (const commit of commits) {
+      const isParked = parked.has(commit.sha);
+      const only = commit.parents.length === 1 ? commit.parents[0]! : null;
+      let parents = commit.parents.map(p => mapped.get(p) ?? p);
+      if (isParked && only && parked.has(only)) { parents = rebuiltParents.get(only)!; absorbed.add(only); }
+      if (!isParked && !commit.parents.some(p => mapped.has(p))) continue;
+      const sha = await run(["commit-tree", commit.tree, ...parents.flatMap(p => ["-p", p])], { stdin: isParked ? text : commit.message, env: commit.authorEnv });
+      mapped.set(commit.sha, sha);
+      rebuiltParents.set(commit.sha, parents);
+    }
+    await run(["update-ref", `refs/heads/${branch}`, mapped.get(oldTip) ?? oldTip, oldTip]);
+    return { status: "ok", reworded: parked.size - absorbed.size, collapsed: absorbed.size };
+  } catch (err) {
+    return { status: "error", error: (err instanceof Error ? err.message : String(err)).split("\n")[0]! };
+  }
+}
+
 export async function ensureSignedCommits(
   worktreePath: string, branch: string,
 ): Promise<{ status: "skipped" } | { status: "ok"; resigned: number } | { status: "error"; error: string; unsigned: number }> {
@@ -552,34 +612,22 @@ export async function ensureSignedCommits(
   try {
     const config = await gitAsync(["config", "--type=bool", "--get", "commit.gpgsign"], worktreePath);
     if (config.code !== 0 || config.out !== "true") return { status: "skipped" };
-    const run = async (args: string[], opts: Parameters<typeof gitAsync>[2] = {}) => {
-      const result = await gitAsync(args, worktreePath, opts);
-      if (result.code !== 0) throw new Error((result.err || result.out || "git failed").split("\n")[0]);
-      return result.out;
-    };
+    const run = (args: string[], opts: Parameters<typeof gitAsync>[2] = {}) => gitOrThrow(worktreePath, args, opts);
     const oldTip = await run(["rev-parse", "--verify", `refs/heads/${branch}`]);
     const list = await run(["rev-list", "--topo-order", "--reverse", `refs/heads/${branch}`, "--not", "--remotes=origin"]);
-    const commits = [] as { sha: string; headers: string; message: Uint8Array; signed: boolean }[];
+    const commits = [] as (RawCommit & { signed: boolean })[];
     for (const sha of list ? list.split("\n") : []) {
-      const object = await gitAsync(["cat-file", "commit", sha], worktreePath, { raw: true });
-      if (object.code !== 0) throw new Error((object.err || "git cat-file failed").split("\n")[0]);
-      const separator = object.bytes.findIndex((b, i) => b === 10 && object.bytes[i + 1] === 10);
-      if (separator < 0) throw new Error(`Invalid commit ${sha}`);
-      const headers = new TextDecoder().decode(object.bytes.subarray(0, separator));
-      const signed = /^(?:gpgsig|gpgsig-sha256) /m.test(headers);
+      const commit = await readRawCommit(worktreePath, sha);
+      const signed = /^(?:gpgsig|gpgsig-sha256) /m.test(commit.headers);
       if (!signed) unsigned++;
-      commits.push({ sha, headers, message: object.bytes.slice(separator + 2), signed });
+      commits.push({ ...commit, signed });
     }
     const mapped = new Map<string, string>();
     let resigned = 0;
     for (const commit of commits) {
-      const tree = /^tree (.+)$/m.exec(commit.headers)?.[1];
-      const parents = [...commit.headers.matchAll(/^parent (.+)$/gm)].map(m => m[1]!);
-      if (commit.signed && !parents.some(p => mapped.has(p))) continue;
-      const author = /^author (.*) <([^<>]*)> (\d+) ([+-]\d{4})$/m.exec(commit.headers);
-      if (!tree || !author) throw new Error(`Invalid commit ${commit.sha}`);
-      const args = ["commit-tree", tree, ...parents.flatMap(p => ["-p", mapped.get(p) ?? p]), "-S"];
-      const sha = await run(args, { stdin: commit.message, env: { ...process.env, GIT_AUTHOR_NAME: author[1], GIT_AUTHOR_EMAIL: author[2], GIT_AUTHOR_DATE: `${author[3]} ${author[4]}` } });
+      if (commit.signed && !commit.parents.some(p => mapped.has(p))) continue;
+      const args = ["commit-tree", commit.tree, ...commit.parents.flatMap(p => ["-p", mapped.get(p) ?? p]), "-S"];
+      const sha = await run(args, { stdin: commit.message, env: commit.authorEnv });
       mapped.set(commit.sha, sha);
       resigned++;
     }
