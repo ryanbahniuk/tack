@@ -620,6 +620,12 @@ network) is re-run by its runner with exponential backoff (`attempt` counts the
 retries); non-transient failures are left failed with the reason recorded for the
 dashboard. The agent's live `activity` (its latest tool call) is stamped as events
 stream, so `tack dashboard` shows what each running agent is doing now.
+Tack's own fetches, pushes, `ls-remote` and clones never prompt on the terminal, where
+a prompt would draw over the dashboard and freeze it. `src/worktree/git-env.ts` gives each
+of them `GIT_TERMINAL_PROMPT=0`, and also `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` unless
+the user set `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` (resolved from the
+command's directory), so a fetch or push that cannot authenticate fails fast instead of
+waiting. `process.env` is not changed, so human shells and agents see the user's own setup.
 
 `tack agent <project> "<task>"` runs a single agent inline (no supervisor) — the
 quickest way to validate the runtime pipeline.

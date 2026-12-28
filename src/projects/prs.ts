@@ -15,6 +15,7 @@ import {
   type SessionPrRow,
 } from "../db";
 import { sessionIdFromPrBranch } from "../worktree/worktree";
+import { networkGitEnvAsync, type GitEnv } from "../worktree/git-env";
 
 interface GhPr {
   mergedAt?: string | null;
@@ -85,8 +86,8 @@ interface ProcResult {
  * must never block on `spawnSync`. Never throws for a non-zero exit — callers decide
  * — but a missing binary still surfaces as a rejected spawn, which callers catch.
  */
-async function run(cmd: string[], cwd: string, input?: string): Promise<ProcResult> {
-  const proc = Bun.spawn(cmd, { cwd, env: process.env, stdin: input === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
+async function run(cmd: string[], cwd: string, input?: string, env: GitEnv = process.env): Promise<ProcResult> {
+  const proc = Bun.spawn(cmd, { cwd, env, stdin: input === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
   if (input !== undefined) { proc.stdin!.write(input); proc.stdin!.end(); }
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -116,7 +117,7 @@ export async function pushBranch(
   remoteBranch: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const r = await run(["git", "push", "origin", `${localBranch}:refs/heads/${remoteBranch}`], repoPath);
+    const r = await run(["git", "push", "origin", `${localBranch}:refs/heads/${remoteBranch}`], repoPath, undefined, await networkGitEnvAsync(repoPath));
     if (r.code === 0) return { ok: true };
     return { ok: false, error: lastLine(r.stderr || r.stdout) };
   } catch (err) {

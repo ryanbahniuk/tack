@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SNAPSHOTS_DIR, WORKTREES_DIR } from "../paths";
 import { acquirePrimaryLock, releasePrimaryLock, type PrimaryWorktreeLock } from "../db";
+import { networkGitEnv, networkGitEnvAsync, type GitEnv } from "./git-env";
 
 export interface Worktree {
   repo: string;
@@ -16,8 +17,8 @@ export interface Worktree {
   base: string;
 }
 
-function git(args: string[], cwd: string): string {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+function git(args: string[], cwd: string, env?: GitEnv): string {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", ...(env ? { env } : {}) });
   if (r.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout || "").trim()}`);
   }
@@ -61,7 +62,7 @@ export function acquirePrimaryWorktree(repo: string, sessionId: string, project:
   try {
     assertRepoRoot(repo);
     parkLeftovers(path, sessionId, project);
-    git(["fetch", "origin", `+refs/heads/${prBranch}:refs/remotes/origin/${prBranch}`], repo);
+    git(["fetch", "origin", `+refs/heads/${prBranch}:refs/remotes/origin/${prBranch}`], repo, networkGitEnv(repo));
     const base = git(["rev-parse", `refs/remotes/origin/${prBranch}^{commit}`], repo);
     const branch = `tack/${sessionId}/primary`;
     const backup = prFixBackupRef(holder, `${Date.now()}-${process.pid}`);
@@ -184,7 +185,7 @@ export async function uniquePrBranch(repo: string, candidate: string, taken: Ite
   const names = new Set(taken);
   try {
     const result = await gitAsync(["ls-remote", "--heads", "origin", `${candidate}*`], repo,
-      { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+      { timeoutMs: FETCH_TIMEOUT_MS, env: await networkGitEnvAsync(repo) });
     if (result.code === 0 && !result.timedOut) {
       for (const line of result.out.split("\n")) {
         const ref = line.split(/\s+/)[1];
@@ -270,12 +271,16 @@ export function remoteDefaultBranch(repo: string): string | null {
 
 /** Fetch argv + env shared by the sync (agent worktree) and async (supervisor
  * snapshot) paths, so both refresh the default branch the same way. */
-export function defaultBranchFetch(remoteRef: string): { args: string[]; env: Record<string, string | undefined> } {
-  return {
-    args: ["fetch", "--quiet", "origin", remoteRef.slice("origin/".length)],
-    // Never block on a credential prompt; a headless run has no one to answer it.
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-  };
+export function defaultBranchFetch(repo: string, remoteRef: string): { args: string[]; env: GitEnv } {
+  return { args: defaultBranchFetchArgs(remoteRef), env: networkGitEnv(repo) };
+}
+
+export async function defaultBranchFetchAsync(repo: string, remoteRef: string): Promise<{ args: string[]; env: GitEnv }> {
+  return { args: defaultBranchFetchArgs(remoteRef), env: await networkGitEnvAsync(repo) };
+}
+
+function defaultBranchFetchArgs(remoteRef: string): string[] {
+  return ["fetch", "--quiet", "origin", remoteRef.slice("origin/".length)];
 }
 
 /**
@@ -291,15 +296,12 @@ export function resolveStartPoint(repo: string, project?: string, config?: TackC
   const remoteRef = remoteDefaultBranch(repo);
   if (remoteRef) {
     const fresh = !!project && !!config?.baseCache?.enabled && isBaseCacheFresh(project, config.baseCache.maxAgeSeconds * 1000, remoteRef) && !!tryResolveCommit(repo, `refs/remotes/${remoteRef}`);
-    const { args, env } = defaultBranchFetch(remoteRef);
-    if (!fresh) onPhase?.(`fetching ${remoteRef}`);
-    const fetch = fresh ? null : spawnSync("git", args, {
-      cwd: repo,
-      encoding: "utf8",
-      timeout: FETCH_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "pipe"],
-      env,
-    });
+    let fetch: ReturnType<typeof spawnSync> | null = null;
+    if (!fresh) {
+      onPhase?.(`fetching ${remoteRef}`);
+      const { args, env } = defaultBranchFetch(repo, remoteRef);
+      fetch = spawnSync("git", args, { cwd: repo, encoding: "utf8", timeout: FETCH_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"], env });
+    }
     const sha = tryResolveCommit(repo, `refs/remotes/${remoteRef}`);
     if (sha && fetch?.status === 0 && project) { try { recordBaseCacheFreshness(project, remoteRef, sha); } catch {} }
     if (sha) return sha;
@@ -363,7 +365,7 @@ export function createPrWorktree(repo: string, sessionId: string, agentId: strin
   const branch = `tack/${sessionId}/${agentId}`;
   // Explicit refspec so the remote-tracking ref is updated regardless of the repo's
   // fetch config (equivalent to `git fetch origin <prBranch>` with default config).
-  git(["fetch", "origin", `+refs/heads/${prBranch}:refs/remotes/origin/${prBranch}`], repo);
+  git(["fetch", "origin", `+refs/heads/${prBranch}:refs/remotes/origin/${prBranch}`], repo, networkGitEnv(repo));
   const start = `refs/remotes/origin/${prBranch}`;
   const base = git(["rev-parse", start], repo);
   // --no-track: the local branch name differs from the PR branch, and we never want
@@ -377,7 +379,7 @@ export function createPrWorktree(repo: string, sessionId: string, agentId: strin
 /** Check out a PR branch under its remote name so ordinary git push works. */
 export function createManualPrWorktree(repo: string, sessionId: string, agentId: string, branch: string): Worktree {
   assertRepoRoot(repo);
-  git(["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], repo);
+  git(["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], repo, networkGitEnv(repo));
   const remote = `refs/remotes/origin/${branch}`;
   git(["worktree", "prune"], repo);
   if (tryResolveCommit(repo, `refs/heads/${branch}`)) {
@@ -446,7 +448,7 @@ export function remoteReviewStart(repo: string, headBranch: string, baseBranch: 
   const base = baseBranch ?? remoteDefaultBranch(repo)?.replace(/^origin\//, "");
   if (!base) throw new Error("Cannot determine the remote default branch for review");
   for (const ref of new Set([headBranch, base]))
-    git(["fetch", "origin", `+refs/heads/${ref}:refs/remotes/origin/${ref}`], repo);
+    git(["fetch", "origin", `+refs/heads/${ref}:refs/remotes/origin/${ref}`], repo, networkGitEnv(repo));
   const head = `refs/remotes/origin/${headBranch}`;
   return { startPoint: head, base: git(["merge-base", `refs/remotes/origin/${base}`, head], repo) };
 }
@@ -517,7 +519,7 @@ export async function squashPrBranch(repoPath: string, options: { headBranch: st
       if (result.code !== 0) throw new Error((result.err || result.out || "git failed").split("\n")[0]);
       return result.out;
     };
-    await run(["fetch", "origin", ...[options.headBranch, base].map(b => `+refs/heads/${b}:refs/remotes/origin/${b}`)], { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    await run(["fetch", "origin", ...[options.headBranch, base].map(b => `+refs/heads/${b}:refs/remotes/origin/${b}`)], { timeoutMs: FETCH_TIMEOUT_MS, env: await networkGitEnvAsync(repoPath) });
     const oldHead = await run(["rev-parse", "--verify", `refs/remotes/origin/${options.headBranch}^{commit}`]);
     const baseSha = await run(["rev-parse", "--verify", `refs/remotes/origin/${base}^{commit}`]);
     const merge = await gitAsync(["merge-tree", "--write-tree", baseSha, oldHead], repoPath);
@@ -534,7 +536,7 @@ export async function squashPrBranch(repoPath: string, options: { headBranch: st
     const list = subjects ? subjects.split("\n") : [];
     const message = typeof options.message === "function" ? options.message(list) : options.message;
     const sha = await run(["commit-tree", tree, "-p", baseSha, "-S"], { stdin: message });
-    const push = await gitAsync(["push", `--force-with-lease=refs/heads/${options.headBranch}:${oldHead}`, "origin", `${sha}:refs/heads/${options.headBranch}`], repoPath, { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const push = await gitAsync(["push", `--force-with-lease=refs/heads/${options.headBranch}:${oldHead}`, "origin", `${sha}:refs/heads/${options.headBranch}`], repoPath, { timeoutMs: FETCH_TIMEOUT_MS, env: await networkGitEnvAsync(repoPath) });
     if (push.code !== 0) {
       if (/stale info|fetch first|cannot lock ref .* is at .* but expected/i.test(push.err + push.out)) throw new Error("the PR branch moved since it was fetched; nothing was pushed");
       throw new Error((push.err || push.out || "git push failed").split("\n")[0]);
@@ -634,7 +636,7 @@ export async function syncBranchWithBase(
   const fetch = await gitAsync(
     ["fetch", "--quiet", "origin", `+refs/heads/${resolvedBase}:${remoteRef}`],
     repo,
-    { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
+    { timeoutMs: FETCH_TIMEOUT_MS, env: await networkGitEnvAsync(repo) },
   );
   result.fetched = fetch.code === 0 && !fetch.timedOut;
   const target = await gitAsync(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], repo);
@@ -711,7 +713,7 @@ export async function syncSnapshot(repo: string, sessionId: string, project: str
   let fetched = false;
   const remoteRef = remoteDefaultBranch(repo);
   if (remoteRef) {
-    const { args, env } = defaultBranchFetch(remoteRef);
+    const { args, env } = await defaultBranchFetchAsync(repo, remoteRef);
     const f = await gitAsync(args, repo, { timeoutMs: FETCH_TIMEOUT_MS, env });
     fetched = f.code === 0 && !f.timedOut;
     sha = tryResolveCommit(repo, `refs/remotes/${remoteRef}`);
@@ -746,13 +748,13 @@ export function syncProjectsPrSnapshot(repo: string, sessionId: string, project:
 async function refreshProjectsPrSnapshot(repo: string, sessionId: string, project: string, number: number): Promise<SnapshotSync & { baseRef: string; mergeBase: string }> {
   assertRepoRoot(repo);
   const ref = `refs/tack/pr/${number}`;
-  const f = await gitAsync(["fetch", "origin", `+refs/pull/${number}/head:${ref}`], repo, { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const f = await gitAsync(["fetch", "origin", `+refs/pull/${number}/head:${ref}`], repo, { timeoutMs: FETCH_TIMEOUT_MS, env: await networkGitEnvAsync(repo) });
   const fetched = f.code === 0 && !f.timedOut;
   const sha = tryResolveCommit(repo, ref);
   if (!sha) throw new Error(`Cannot fetch PR #${number}: ${f.err.split(/\r?\n/)[0] || "no local PR ref exists"}`);
   const baseRef = remoteDefaultBranch(repo);
   if (!baseRef) throw new Error(`Cannot determine default branch for PR #${number}`);
-  const baseFetch = defaultBranchFetch(baseRef);
+  const baseFetch = await defaultBranchFetchAsync(repo, baseRef);
   await gitAsync(baseFetch.args, repo, { timeoutMs: FETCH_TIMEOUT_MS, env: baseFetch.env });
   const base = await gitAsync(["merge-base", sha, baseRef], repo);
   if (base.code !== 0 || !base.out) throw new Error(`Cannot determine merge base for PR #${number}`);
@@ -800,8 +802,8 @@ async function refreshPrSnapshot(repo: string, path: string,
   assertRepoRoot(repo);
   const baseBranch = pr.baseBranch || remoteDefaultBranch(repo)?.replace(/^origin\//, "");
   if (!baseBranch) throw new Error(`cannot determine the base branch of PR #${pr.number} in ${repo}`);
+  const env = await networkGitEnvAsync(repo);
   const fetch = async (source: string, ref: string) => {
-    const { env } = defaultBranchFetch(`origin/${baseBranch}`);
     const r = await gitAsync(["fetch", "--quiet", "origin", `+${source}:${ref}`], repo, { timeoutMs: FETCH_TIMEOUT_MS, env });
     return r.code === 0 && !r.timedOut;
   };
@@ -969,7 +971,7 @@ export async function fastForwardPrWorktree(path: string, headBranch: string): P
   if (status.code !== 0) return { reason: "worktree unavailable" };
   if (status.out) return { reason: "dirty worktree" };
   const fetch = await gitAsync(["fetch", "origin", `+refs/heads/${headBranch}:refs/remotes/origin/${headBranch}`], path,
-    { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    { timeoutMs: FETCH_TIMEOUT_MS, env: await networkGitEnvAsync(path) });
   if (fetch.code !== 0) return { reason: "remote head fetch failed" };
   const remote = `refs/remotes/origin/${headBranch}`;
   // merge --ff-only alone accepts a local branch ahead of the PR; such private
@@ -1028,7 +1030,7 @@ export async function resetPrWorktree(repo: string, sessionId: string, agentId: 
   const remote = `refs/remotes/origin/${headBranch}`;
   const fail = (step: string, r: { err: string; out: string }) => ({ reason: `${step} failed: ${(r.err || r.out).trim()}` });
   const fetch = await gitAsync(["fetch", "origin", `+refs/heads/${headBranch}:${remote}`], repo,
-    { timeoutMs: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    { timeoutMs: FETCH_TIMEOUT_MS, env: await networkGitEnvAsync(repo) });
   if (fetch.code !== 0 || fetch.timedOut) return { reason: "remote head fetch failed" };
   const head = await gitAsync(["rev-parse", "--verify", `${remote}^{commit}`], repo);
   if (head.code !== 0) return fail("resolve remote head", head);
