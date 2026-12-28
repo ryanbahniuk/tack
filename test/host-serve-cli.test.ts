@@ -20,6 +20,18 @@ describe("serve lives under the host group", () => {
     expect(result.output).toContain(`No config at ${result.configPath}. Run \`tack init\` first.`);
   });
 
+  test("`tack host serve stop` with nothing running exits 0 and says not running", () => {
+    const result = tack("host", "serve", "stop");
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain("not running");
+  });
+
+  test("`tack host serve status` with nothing running exits 1", () => {
+    const result = tack("host", "serve", "status");
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("not running");
+  });
+
   test("top-level `tack serve` is no longer a command", () => {
     const result = tack("serve", "--check");
     expect(result.exitCode).not.toBe(0);

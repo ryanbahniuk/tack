@@ -6,6 +6,9 @@ import pc from "picocolors";
 import type { RuntimeKind, TackConfig } from "../config/schema";
 import { startExclusiveDuties, type DutiesLockRecord } from "../duties/lock";
 import { TACK_HOME } from "../paths";
+import { isAlive } from "../process/self";
+import { claimServePid, readServePid, releaseServePid, type ServePidDeps } from "./pidfile";
+import { SERVE_LOG_ENV, shouldRunForeground, startDaemon } from "./daemon";
 import { preflightOk, type PreflightCheck } from "../remote/preflight";
 import { TACK_VERSION } from "../remote/protocol";
 import { quietRuntimeDriftWarnings, runtimeBin, runtimeVersion } from "../runtimes/resolve";
@@ -133,6 +136,7 @@ export interface ServeDeps {
   log?: (line: string) => void;
   error?: (line: string) => void;
   now?: () => Date;
+  pidFile?: Omit<ServePidDeps, "now" | "log">;
 }
 
 /** Runs duties in the foreground until SIGINT/SIGTERM; resolves to the exit code. */
@@ -145,14 +149,22 @@ export function runServe(initial: TackConfig, deps: ServeDeps): Promise<number> 
 
   return new Promise((resolve) => {
     let finished = false;
+    let claimed = false;
     const unsubscribe: (() => void)[] = [];
     const finish = (code: number) => {
       if (finished) return;
       finished = true;
       unsubscribe.forEach((off) => off());
+      if (claimed) releaseServePid(deps.pidFile);
       resolve(code);
     };
     log(`starting tack host serve ${TACK_VERSION} (pid ${process.pid})`);
+    const other = readServePid(deps.pidFile?.path);
+    if (other && other.pid !== (deps.pidFile?.pid ?? process.pid) && (deps.pidFile?.alive ?? isAlive)(other.pid)) {
+      error(`another tack host serve (pid ${other.pid}) is running; stop it first with tack host serve stop`);
+      finish(1);
+      return;
+    }
     const duties = (deps.start ?? startExclusiveDuties)(initial, "serve", {
       onWait: (holder) => log(`waiting for the duties lock held by ${holderLabel(holder)}`),
       onAcquire: () => log("acquired the duties lock; running background duties"),
@@ -163,6 +175,13 @@ export function runServe(initial: TackConfig, deps: ServeDeps): Promise<number> 
     });
     if (finished) return;
     let stopping: Promise<void> | undefined;
+    const claim = claimServePid({ ...deps.pidFile, now: deps.now, log: process.env[SERVE_LOG_ENV] ?? null });
+    if (!claim.claimed) {
+      error(claim.holder ? `another tack host serve (pid ${claim.holder.pid}) is running; stop it first with tack host serve stop` : "could not claim the serve pid file; try again");
+      stopping = duties.stop().catch(() => {}).then(() => finish(1));
+      return;
+    }
+    claimed = true;
     const stop = (signal: ServeSignal) => {
       if (stopping) return;
       log(`${signal}: stopping`);
@@ -190,11 +209,12 @@ export function runServe(initial: TackConfig, deps: ServeDeps): Promise<number> 
   });
 }
 
-export async function serveCommand(config: TackConfig, opts: { check?: boolean; loadConfig: () => Promise<TackConfig> }): Promise<number> {
+export async function serveCommand(config: TackConfig, opts: { check?: boolean; foreground?: boolean; loadConfig: () => Promise<TackConfig> }): Promise<number> {
   const report = serveReadiness(config);
   for (const line of formatReadiness(report)) console.log(line);
   if (opts.check) return report.ok ? 0 : 1;
   console.log("");
+  if (!shouldRunForeground(opts)) return startDaemon();
   quietRuntimeDriftWarnings();
   return runServe(config, { loadConfig: opts.loadConfig });
 }
