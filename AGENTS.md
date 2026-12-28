@@ -43,7 +43,7 @@ src/agent/               execute.ts (prepare/run + activity/error), continue.ts 
 src/supervisor/          supervise.ts (runner), context.ts (system context), conflicts.ts (overlap/collision detection), write-guard.ts (publishable-page write scope)
 src/context/build.ts     per-agent context file
 src/context/user-guidance.ts  launch-time personal guidance injection
-src/worktree/            session-scoped worktrees, background base cache, supervisor snapshots (syncSnapshot) + PR branch nomenclature; prune.ts (`tack prune`: leaked refs of deleted sessions)
+src/worktree/            session-scoped worktrees, background base cache, git-env.ts (non-prompting env for Tack's network git), supervisor snapshots (syncSnapshot) + PR branch nomenclature; prune.ts (`tack prune`: leaked refs of deleted sessions)
 src/projects/            prs.ts (gh-based PR discovery + PR-watch fetch/normalize/reply), jira.ts (ticket status and watcher writes via the Atlassian MCP), summarize.ts (auto-describe a repo)
 src/jirawatch/           watch.ts (per-session Jira watcher) + completion.ts
 src/monitor/             runner.ts (per-session `tack __monitor`: event-feed passes, ensure/spawn) + supervisor-feed.ts (Claude supervisor transcript tail)

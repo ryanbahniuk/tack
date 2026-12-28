@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { REPOS_DIR, expandHome } from "../paths";
+import { networkGitEnv } from "../worktree/git-env";
 
 export interface GitHubRepoRef {
   owner: string;
@@ -49,12 +50,15 @@ export function sameGitHubRepo(remoteUrl: string, ref: GitHubRepoRef): boolean {
     && remote.repo.toLowerCase() === ref.repo.toLowerCase();
 }
 
+const NETWORK_GIT = new Set(["clone", "fetch", "push", "ls-remote"]);
+
 export const defaultRunner: CommandRunner = (cmd, args, cwd) => {
+  const network = cmd === "git" && NETWORK_GIT.has(args[0] ?? "");
   const r = spawnSync(cmd, args, {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: network ? networkGitEnv(cwd ?? process.cwd()) : process.env,
   });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr || (r.error?.message ?? "") };
 };
@@ -83,8 +87,9 @@ export function materializeRepo(
     }
     return { status: "skipped", reason: `${dest} exists and is not a clone of ${slug}` };
   }
-  mkdirSync(dirname(dest), { recursive: true });
-  const clone = run("git", ["clone", input, dest]);
+  const parent = dirname(resolve(dest));
+  mkdirSync(parent, { recursive: true });
+  const clone = run("git", ["clone", input, resolve(dest)], parent);
   if (clone.status !== 0) {
     return { status: "skipped", reason: `git clone of ${slug} failed: ${clone.stderr.trim() || `exit ${clone.status}`}` };
   }

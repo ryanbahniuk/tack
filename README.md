@@ -960,6 +960,7 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | Auth failures mid-run | `tack runtimes doctor` shows auth state; run `claude` (then `/login`) or `codex login`, then `tack models sync`. |
 | PRs aren't discovered and the dashboard says `gh not found` | Install `gh` and run `gh auth login`. |
 | PRs look stale | `tack session poll-prs <session>` or dashboard `p`. |
+| Tack's fetches or pushes fail with `Permission denied (publickey)` or `Host key verification failed`, or agents start from an old base | Tack's own git never prompts, so ssh can't ask for a key passphrase or a new host key. It runs `ssh -o BatchMode=yes` unless you set `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`, which Tack leaves as they are. Load your key with `ssh-add`, and accept the host key once with `ssh -T git@github.com`. |
 | Session seems stuck or its supervisor exited | `tack session resume <session>`. |
 | Session or agents died after the laptop slept or the network dropped | `tack session restart <session>` (or `--all`), or dashboard `S` → `r`. |
 | `stale` badge after updating Tack | `tack session restart <session>` (or `--all`), or dashboard `S` → `r`. |
