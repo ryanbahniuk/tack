@@ -19,6 +19,33 @@ export function useTerminalSize() {
   return size;
 }
 
+export const REPAINT = "\x1b[2J\x1b[H";
+export const REPAINT_DELAY_MS = 100;
+
+/** Ink redraws by erasing as many rows as its last frame had, relative to the cursor. A resize
+ * breaks that: tmux trims rows from the top on a shrink, and Ink's first frame after the event is
+ * laid out at the old width, so it wraps onto rows Ink never counts. Once the frame at the new size
+ * is out, clear the whole screen and let Ink write that frame again from the top. */
+export function useRepaintOnResize(delay = REPAINT_DELAY_MS) {
+  const { stdout, write } = useStdout();
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resize = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => write(REPAINT), delay);
+    };
+    stdout.on("resize", resize);
+    return () => {
+      clearTimeout(timer);
+      stdout.off("resize", resize);
+    };
+  }, [stdout, write, delay]);
+}
+
+export function useKeyBar(host: ViewHost, hint: string) {
+  useEffect(() => { host.publishKeys(hint); }, [host, hint]);
+}
+
 export function useShared() {
   const [state, setState] = useState<DashboardState>(() => readState());
   useEffect(() => {

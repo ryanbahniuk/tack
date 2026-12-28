@@ -7,6 +7,7 @@ import { Dashboard } from "./dashboard-view";
 import { dashboardBodyHeight, windowSessionLines, wrapFooter } from "../src/cli/dashboard";
 import { createAgent, createSession, deleteSession, setAgentStatus, upsertSessionPr } from "../src/db";
 import * as repositories from "../src/db/repositories";
+import { REPAINT, REPAINT_DELAY_MS } from "../src/cli/views/hooks";
 
 test("body budget reserves the header, wrapped footer, margin and a spare row", () => {
   expect(dashboardBodyHeight(30, 160, ["x".repeat(180)])).toBe(25);
@@ -163,3 +164,88 @@ test("dashboard distinguishes unread work from pending prompts and sorts prompts
 });
 
 
+
+async function renderPrs(inDashboard: boolean, columns: number, rows: number, tty = false) {
+  const output = new PassThrough() as PassThrough & { columns: number; rows: number };
+  Object.assign(output, { columns, rows, isTTY: tty });
+  const input = new PassThrough();
+  Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  let raw = "", frame = "";
+  output.on("data", chunk => { raw += chunk.toString(); frame = stripVTControlCharacters(chunk.toString()); });
+  const app = render(<Dashboard view="prs" host={{ inDashboard }} config={null} onLaunch={() => {}} />, {
+    stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
+    debug: !tty, patchConsole: false, exitOnCtrlC: false,
+  });
+  await app.waitUntilRenderFlush();
+  return { app, output, raw: () => raw, frame: () => frame };
+}
+
+test("dashboard PR pane gives the heading and footer rows back to the list", async () => {
+  const sessions = Array.from({ length: 30 }, (_, i) => {
+    const session = createSession({ title: `pr session ${i}` });
+    upsertSessionPr({ sessionId: session.id, url: `https://github.com/acme/app/pull/${100 + i}`, number: 100 + i, title: `change ${i}`, state: "open", projectName: "app" });
+    return session;
+  });
+  const list = spyOn(repositories, "listSessions").mockReturnValue(sessions);
+  const shownPrs = (frame: string) => frame.split("\n").filter(line => /#1\d\d /.test(line)).length;
+  try {
+    const standalone = await renderPrs(false, 160, 20);
+    const alone = standalone.frame();
+    standalone.app.unmount();
+    const docked = await renderPrs(true, 160, 20);
+    const inPane = docked.frame();
+    docked.app.unmount();
+    expect(alone).toContain("Open PRs");
+    expect(inPane).not.toContain("Open PRs");
+    expect(inPane).not.toContain("q quit");
+    expect(shownPrs(inPane)).toBeGreaterThan(shownPrs(alone));
+    expect(inPane.trimEnd().split("\n").length).toBeLessThanOrEqual(19);
+  } finally {
+    list.mockRestore();
+    for (const session of sessions) deleteSession(session.id);
+  }
+});
+
+test("after a resize the view clears the screen and repaints its whole frame, leaving no line of the old one", async () => {
+  const session = createSession({ title: "resized session" });
+  upsertSessionPr({ sessionId: session.id, url: "https://github.com/acme/app/pull/7", number: 7, title: "Resized change ".repeat(12), state: "open", projectName: "app" });
+  const list = spyOn(repositories, "listSessions").mockReturnValue([session]);
+  const ui = await renderPrs(false, 200, 50, true);
+  try {
+    expect(stripVTControlCharacters(ui.raw())).toContain("Open PRs");
+    Object.assign(ui.output, { columns: 90, rows: 12 });
+    ui.output.emit("resize");
+    await Bun.sleep(REPAINT_DELAY_MS + 60);
+    await ui.app.waitUntilRenderFlush();
+    const raw = ui.raw();
+    const repaint = raw.lastIndexOf(REPAINT);
+    expect(repaint).toBeGreaterThan(0);
+    const repainted = stripVTControlCharacters(raw.slice(repaint + REPAINT.length)).trimEnd().split("\n");
+    expect(repainted[0]).toBe("Open PRs");
+    expect(repainted.filter(line => line === "Open PRs")).toHaveLength(1);
+    expect(repainted.length).toBeLessThanOrEqual(11);
+    expect(repainted.every(line => Bun.stringWidth(line) <= 90)).toBe(true);
+    expect(repainted.join("\n")).toContain("#7");
+  } finally {
+    ui.app.unmount();
+    list.mockRestore();
+    deleteSession(session.id);
+  }
+});
+
+test("a view repaints once per burst of resizes, not once per event", async () => {
+  const list = spyOn(repositories, "listSessions").mockReturnValue([]);
+  const ui = await renderPrs(false, 120, 30, true);
+  try {
+    for (const columns of [110, 100, 90]) {
+      Object.assign(ui.output, { columns });
+      ui.output.emit("resize");
+      await Bun.sleep(10);
+    }
+    await Bun.sleep(REPAINT_DELAY_MS + 60);
+    expect(ui.raw().split(REPAINT)).toHaveLength(2);
+  } finally {
+    ui.app.unmount();
+    list.mockRestore();
+  }
+});

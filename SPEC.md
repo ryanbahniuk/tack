@@ -828,6 +828,21 @@ windows use `window-size latest`. `s` rearranges the panes (`layout.ts`); ticket
 to-dos and remote open in their own window; a picker or confirmation zooms the pane
 that opened it.
 
+- **Pane chrome.** Each pane's border carries its title (`@tack-title`); views running in
+  the dashboard render no heading of their own and no key footer. Confirm prompts,
+  remote host lines, notices and modal hints stay in the pane.
+- **Key bar.** `tack-dashboard` has a bottom status bar showing the active pane's keys.
+  Each view publishes its hint once per change to the global `@tack-hint-<view>`;
+  `syncKeyBar` wraps it to the window width into that view's pane options
+  `@tack-keys-0..2`, which the `status-format` lines read, so focus changes need no view
+  involvement. Multi-pane windows append the focus keys once. The bar uses as many lines
+  as the longest hint needs (at most three) and is resynced on publish, relayout and
+  terminal resize.
+- **Resize repaint.** Ink erases its previous frame relative to the cursor, which a
+  resize invalidates (tmux trims rows on a shrink, and Ink's first frame after the event
+  is laid out at the old width). Views clear the screen and repaint the whole frame
+  shortly after each burst of resizes.
+
 - **Shared state** is `TACK_HOME/dashboard/state.json` (selection, range, archived
   filter, layout, notices, launcher warnings), written atomically under a lock and
   watched by every view, with a 1s poll as fallback. A missing or corrupt file reads as
