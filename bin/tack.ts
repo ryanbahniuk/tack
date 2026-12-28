@@ -2417,9 +2417,7 @@ const hostCheck = defineCommand({
   },
 });
 
-const host = defineCommand({ meta: { name: "host", description: "Manage remote Tack hosts" }, subCommands: { add: hostAdd, check: hostCheck } });
-
-const serve = defineCommand({
+const hostServe = defineCommand({
   meta: { name: "serve", description: "Host Tack on this box: print a readiness report, then run background duties until stopped" },
   args: { check: { type: "boolean", description: "Print the readiness report and exit (status 1 when not ready)", default: false } },
   async run({ args }) {
@@ -2427,6 +2425,11 @@ const serve = defineCommand({
     // Duties can leave detached children and clients holding the event loop.
     process.exit(code);
   },
+});
+
+const host = defineCommand({
+  meta: { name: "host", description: "Manage remote Tack hosts, or host Tack on this box (serve)" },
+  subCommands: { add: hostAdd, check: hostCheck, serve: hostServe },
 });
 
 const gateCheckCommand = defineCommand({
@@ -2452,7 +2455,6 @@ const main = defineCommand({
     gate,
     todo,
     host,
-    serve,
     ops,
     runtimes,
     projects,

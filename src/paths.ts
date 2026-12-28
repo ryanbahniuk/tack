@@ -29,7 +29,7 @@ export const CONTEXT_DIR = join(TACK_HOME, "context");
 /** Large agent artifacts (prompts, outputs, diffs) referenced from the DB. */
 export const ARTIFACTS_DIR = join(TACK_HOME, "artifacts");
 export const BASE_CACHE_DIR = join(TACK_HOME, "cache", "base");
-/** Pid lock naming the one process (`tack serve` or a dashboard launcher) that runs background duties. */
+/** Pid lock naming the one process (`tack host serve` or a dashboard launcher) that runs background duties. */
 export const DUTIES_LOCK = join(TACK_HOME, "duties.lock");
 /** Git worktrees, scoped per session then per project. */
 export const WORKTREES_DIR = join(TACK_HOME, "worktrees");
