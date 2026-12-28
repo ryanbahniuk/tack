@@ -105,7 +105,7 @@ export function serveReadiness(config: TackConfig, probes: ReadinessProbes = def
 
 export function formatReadiness(report: ReadinessReport): string[] {
   return [
-    pc.bold(`tack serve on ${report.hostname}`),
+    pc.bold(`tack host serve on ${report.hostname}`),
     ...report.checks.map((c) => `  ${c.ok ? pc.green("✔") : pc.red("✘")} ${c.label.padEnd(10)} ${c.detail}`),
     `    ${"projects".padEnd(10)} ${report.projects.join(", ") || "none configured (tack projects add …)"}`,
     `    ${"writes".padEnd(10)} ${report.writes ? "enabled (remoteWrites: true)" : "disabled (set remoteWrites: true with tack config edit to allow them)"}`,
@@ -152,12 +152,12 @@ export function runServe(initial: TackConfig, deps: ServeDeps): Promise<number> 
       unsubscribe.forEach((off) => off());
       resolve(code);
     };
-    log(`starting tack serve ${TACK_VERSION} (pid ${process.pid})`);
+    log(`starting tack host serve ${TACK_VERSION} (pid ${process.pid})`);
     const duties = (deps.start ?? startExclusiveDuties)(initial, "serve", {
       onWait: (holder) => log(`waiting for the duties lock held by ${holderLabel(holder)}`),
       onAcquire: () => log("acquired the duties lock; running background duties"),
       onRefused: (holder) => {
-        error(`another tack serve (pid ${holder.pid}) already runs duties for this TACK_HOME; stop it first`);
+        error(`another tack host serve (pid ${holder.pid}) already runs duties for this TACK_HOME; stop it first`);
         finish(1);
       },
     });

@@ -620,6 +620,12 @@ network) is re-run by its runner with exponential backoff (`attempt` counts the
 retries); non-transient failures are left failed with the reason recorded for the
 dashboard. The agent's live `activity` (its latest tool call) is stamped as events
 stream, so `tack dashboard` shows what each running agent is doing now.
+Tack's own fetches, pushes, `ls-remote` and clones never prompt on the terminal, where
+a prompt would draw over the dashboard and freeze it. `src/worktree/git-env.ts` gives each
+of them `GIT_TERMINAL_PROMPT=0`, and also `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` unless
+the user set `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` (resolved from the
+command's directory), so a fetch or push that cannot authenticate fails fast instead of
+waiting. `process.env` is not changed, so human shells and agents see the user's own setup.
 
 `tack agent <project> "<task>"` runs a single agent inline (no supervisor) — the
 quickest way to validate the runtime pipeline.
@@ -874,7 +880,7 @@ that opened it.
   empty.
 - **Launcher.** `tack dashboard` requires tmux ≥ 3.0, ensures the sessions, attaches in
   the foreground and runs background duties (PR, Jira and remote polling, watcher
-  restarts, monitors, base cache) unless `tack serve` holds the duties lock; it then skips
+  restarts, monitors, base cache) unless `tack host serve` holds the duties lock; it then skips
   them silently and takes them over if the lock is released or goes stale. A view hands off by writing a request for the launcher's client
   and detaching it; the launcher runs it on the full terminal and reattaches. A view
   attached on its own runs the hand-off in its own terminal.
@@ -887,7 +893,9 @@ that opened it.
 - Pane-navigation bindings saved by older versions in `@tack-dashboard-saved` are
   restored on launch.
 
-- **`tack dashboard`** — a tmux session of Ink views: live Session → Agent → PR tree, pid-based
+- **`tack dashboard`** — a tmux session of Ink views: live Session → Agent → PR tree (a selected
+  session's tree lists `Supervisor` and, when non-zero, `Connections` cost lines, and each
+  collapsed `pr-fix` row sums its PR's fix records, so row costs add up to the session total), pid-based
   liveness and a change-driven refresh loop. Live supervisors mid-turn show a cyan
   spinner and `working <elapsed>` badge, with a working count beside live in the
   header. Pending prompts show needs-input; finished agent work not yet viewed is shown separately as unread once no agent is pending or live. The spinner ticks only
@@ -1726,7 +1734,7 @@ Review-only PR links use `link_pr` with `review: true`, including for fork PRs. 
 Each host owns its sessions, worktrees, credentials, and processes. The local Tack mirrors
 state over MCP on SSH stdio; it never shares the local database or worktrees. Hosts are
 configured by name and SSH alias, with optional remote Tack binary and home. No listening
-port is required; `tack serve` (below) only keeps the box's own background duties running.
+port is required; `tack host serve` (below) only keeps the box's own background duties running.
 
 Protocol version 2 retains the read allowlist: `get_server_info`, `list_sessions`,
 `get_session`, `list_agents`, `get_agent`, `read_agent_status`, `read_shared_context`,
@@ -1752,13 +1760,13 @@ same way, and interactive remote creation attaches after the session is created.
 terminal is inside tmux, an environment marker makes the remote status hint show the doubled
 prefix. Detaching returns to the local terminal or dashboard.
 
-`tack serve` is the entry point for hosting on a box, typically headless Linux. It requires a
+`tack host serve` is the entry point for hosting on a box, typically headless Linux. It requires a
 config and prints a readiness report: Tack version, hostname, `TACK_HOME`, configured
 projects, claude and codex (resolved the way runs resolve them, or any managed install),
 git, `gh auth status` and whether `remoteWrites` is on, then the laptop-side
 `tack host add` / `tack host check` hint. Ready means the preflight rule: git, gh logged
 in, a writable or creatable `TACK_HOME`, and at least one of claude or codex.
-`tack serve --check` prints the report and exits 1 when not ready; it takes no lock. Without
+`tack host serve --check` prints the report and exits 1 when not ready; it takes no lock. Without
 `--check` it runs the background duties in the foreground with short timestamped lifecycle
 lines (start, lock wait, acquire, reload, stop) and no other output. SIGINT or SIGTERM stops
 the duties, releases the lock and exits 0; SIGHUP reloads the config and restarts the duties,
@@ -1768,8 +1776,8 @@ port and leaves the SSH stdio transport and protocol unchanged.
 Background duties run in exactly one process per `TACK_HOME`, the holder of
 `TACK_HOME/duties.lock`: JSON `{ pid, kind: "serve" | "dashboard", startedAt }`, created
 with an exclusive create. A lock whose pid is dead, or that is unreadable, is stale and
-taken over. Holders remove only a lock that still records their pid. A second `tack serve`
-facing a live serve refuses and exits non-zero. `tack serve` facing a dashboard waits,
+taken over. Holders remove only a lock that still records their pid. A second `tack host serve`
+facing a live serve refuses and exits non-zero. `tack host serve` facing a dashboard waits,
 retrying every 10s, and takes over on release or staleness. A dashboard facing serve skips
 duties without an error and retries the same way. Duties keep writing `ghMissing` and
 `jiraUnavailable` to the shared dashboard state, so a dashboard on a box running serve

@@ -1,5 +1,5 @@
 import type { Project, TackConfig } from "../config/schema";
-import { defaultBranchFetch, FETCH_TIMEOUT_MS, gitAsync } from "./worktree";
+import { defaultBranchFetchAsync, FETCH_TIMEOUT_MS, gitAsync } from "./worktree";
 import { isBaseCacheFresh, recordBaseCacheFreshness } from "./base-freshness";
 export { isBaseCacheFresh, readBaseCacheFreshness, recordBaseCacheFreshness } from "./base-freshness";
 
@@ -12,7 +12,7 @@ export async function refreshBaseCache(project: Project): Promise<void> {
     if (r.code === 0) { ref = candidate; break; }
   }
   if (!ref) return;
-  const { args, env } = defaultBranchFetch(ref);
+  const { args, env } = await defaultBranchFetchAsync(project.path, ref);
   const fetched = await gitAsync(args, project.path, { timeoutMs: FETCH_TIMEOUT_MS, env });
   if (fetched.code !== 0 || fetched.timedOut) return;
   const sha = await gitAsync(["rev-parse", "--verify", "--quiet", `refs/remotes/${ref}^{commit}`], project.path);

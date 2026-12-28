@@ -35,6 +35,8 @@ export interface View {
   shownAgents: AgentRow[];
   /** Total fix runs per session PR id, across all of that PR's fix records. */
   fixRuns: Record<string, number>;
+  /** Total cost per session PR id, across that PR's fix records that reported a cost; absent when none has. */
+  fixCosts: Record<string, number>;
   boots: string[];
   servers: SessionServer[];
   prs: SessionPrRow[];
@@ -43,6 +45,8 @@ export interface View {
   documents: SessionDocumentRow[];
   projections: ProjectionRow[];
   cost: number;
+  supervisorCost: number;
+  connectorCost: number;
   /** Supervisor cost > 0 or any agent has a cost_source; until then `cost` is just column defaults. */
   costReported: boolean;
   live: boolean;
@@ -103,6 +107,7 @@ export function snapshot(showArchived: boolean, config: TackConfig | null, { pro
         agents,
         shownAgents: collapsePrFixAgents(agents),
         fixRuns: Object.fromEntries(prs.map((pr) => [pr.id, fixRuns.get(pr.id) ?? 0])),
+        fixCosts: prFixCosts(agents),
         boots: servers.filter(s => s.state === "running").map(s => s.project),
         servers,
         prs,
@@ -111,6 +116,8 @@ export function snapshot(showArchived: boolean, config: TackConfig | null, { pro
         projections: projectionsBy.get(session.id) ?? [],
         // Same sum as `sessionTotalCost`: the supervisor's own cost plus its agents'.
         cost: (session.cost ?? 0) + (agentCost.get(session.id) ?? 0) + (connectorCosts.get(session.id) ?? 0),
+        supervisorCost: session.cost ?? 0,
+        connectorCost: connectorCosts.get(session.id) ?? 0,
         costReported: (session.cost ?? 0) > 0 || agents.some((a) => a.cost_source != null) || (connectorRuns.get(session.id) ?? []).some(r => r.cost_source != null),
         live: sessionLive(session, tmux),
         active: sessionActive(session, agents, tmux) || (connectorRuns.get(session.id) ?? []).some(r => r.status === "running"),
@@ -164,18 +171,26 @@ export function collapsePrFixAgents(agents: readonly AgentRow[]): AgentRow[] {
   return agents.filter((a) => !isPrFixAgent(a) || !a.session_pr_id || newest.get(a.session_pr_id) === a.id);
 }
 
+export function prFixCosts(agents: readonly AgentRow[]): Record<string, number> {
+  const costs: Record<string, number> = {};
+  for (const a of agents) if (isPrFixAgent(a) && a.session_pr_id && a.cost_source != null) costs[a.session_pr_id] = (costs[a.session_pr_id] ?? 0) + a.cost;
+  return costs;
+}
+
 /** A cheap content fingerprint of the whole view, so the 1s poll only re-renders
  * when something a human would see actually changed — not every tick regardless. */
 export function signature(views: View[]): string {
   return views
     .map(
       (v) =>
-        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.session.supervisor_routed_model ?? ""}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.projections.map(p => `${p.id}/${p.connection}/${p.title ?? ""}/${p.url ?? ""}/${p.hand_edited}/${p.error ?? ""}`).join(",")}:${v.cost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.supervisorWorking ? 1 : 0}:${v.agentsWorking}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
+        `${v.session.id}:${v.session.pr_watch_pid}/${isAlive(v.session.pr_watch_pid)}:${v.session.jira_watch_pid}/${isAlive(v.session.jira_watch_pid)}:${v.servers.map(s => `${s.project}/${s.state}/${s.url}`).join(",")}:${v.session.pr_fix_enabled}:${v.session.supervisor_routed_model ?? ""}:${v.stale}:${v.session.status}:${v.session.title ?? ""}:${v.projections.map(p => `${p.id}/${p.connection}/${p.title ?? ""}/${p.url ?? ""}/${p.hand_edited}/${p.error ?? ""}`).join(",")}:${v.session.runtime ?? ""}:${v.session.supervisor_model ?? ""}:${v.cost}:${v.supervisorCost}:${v.connectorCost}:${v.costReported ? 1 : 0}:${v.live ? 1 : 0}:${v.active ? 1 : 0}:${v.supervisorWorking ? 1 : 0}:${v.agentsWorking}:${v.session.supervisor_turn_started_at ?? ""}:${v.session.awaiting_input_at ?? ""}:${v.session.awaiting_reason ?? ""}:${v.session.awaiting_detail ?? ""}:${v.needsInput ? 1 : 0}:${v.unread ? 1 : 0}:${v.amendments.length}:` +
         v.agents
           .map((a) => `${a.id}/${a.status}/${a.post_fixed_at ?? ""}/${a.fix_outcome ?? ""}/${a.cost}/${a.cost_source ?? ""}/${a.activity ?? ""}/${a.error ?? ""}/${a.runtime ?? ""}/${a.model ?? ""}/${a.routed_model ?? ""}`)
           .join(",") +
         ";" +
         Object.entries(v.fixRuns).map(([pr, n]) => `${pr}=${n}`).join(",") +
+        ";" +
+        Object.entries(v.fixCosts).map(([pr, c]) => `${pr}=${c}`).join(",") +
         ";" +
         v.prs
           .map((p) => {
