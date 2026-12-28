@@ -1561,8 +1561,9 @@ supervisor never uses them to change an existing one.
 - Overlap detection compares declared `touches` by exact/directory-prefix match, not
   full globs. Amendments are adjudicated by the supervisor (the system routes them to
   it via `wait_for_agents`); `tack dashboard` surfaces them read-only.
-- Pricing can be synced from models.dev (folded into `tack models sync`) instead of
-  hand-maintained; it's the one network call Tack makes and only on demand.
+- Pricing can be synced from models.dev (folded into `tack models sync`; claude models
+  only with `--all`, since they fall back to a built-in Anthropic rate table and
+  stale seeded values are repaired offline) instead of hand-maintained; it's the one network call Tack makes and only on demand.
 - The interactive `claude attach` escape hatch is unimplemented.
 
 ## 13. Personas
