@@ -40,6 +40,7 @@ import { TASK_TIMEOUT_MS } from "./task";
 import { acquirePrimaryForBranch, acquirePrimaryWorktree, ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, localReviewStart, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath, remoteReviewStart, resolveStartPoint, sessionWorktreesRoot, worktreeDiff, type StartPoint, type Worktree } from "../worktree/worktree";
 import { routedPricing, resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
+import { freshAgentEnv } from "../runtimes/gateway";
 import { selfCommand } from "../process/self";
 import { uuid } from "../util/id";
 import { worktreeGitPaths } from "../worktree/git-paths";
@@ -237,6 +238,7 @@ export async function* runAgent(
       routedPricing: (id) => routedPricing(id, config.models),
       prompt,
       cwd: worktree.path,
+      baseEnv: freshAgentEnv(),
       ...(env ? { env } : {}),
       model,
       bin: resolved.bin,
