@@ -768,8 +768,8 @@ dashboard and `tack session` list show the model a gateway Claude supervisor was
 last routed to (`configured → routed`).
 
 Tack records the full launch environment in `TACK_PRE_GATEWAY_ENV` for every
-Tack-launched interactive session and gateway headless run. Summary-role runs start
-as fresh agents from that environment, with current `TACK_*` settings, so they use
+Tack-launched interactive session and gateway headless run. Agent, summary, connector
+and publish runs start as fresh agents from that environment, with current `TACK_*` settings, so they use
 your own authentication rather than the parent session's gateway environment. Tack
 processes inside a session also restore the gateway-affected variables. Without a
 snapshot, your own `ANTHROPIC_*` settings are kept.
