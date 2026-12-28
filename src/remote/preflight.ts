@@ -80,6 +80,13 @@ export interface PreflightReport {
   checks: PreflightCheck[];
 }
 
+const RUNTIME_LABELS = new Set(["claude", "codex"]);
+
+/** The host readiness rule, shared by `tack host check` and `tack serve`. One runtime is enough to run sessions. */
+export function preflightOk(checks: PreflightCheck[]): boolean {
+  return checks.every((c) => c.ok || RUNTIME_LABELS.has(c.label)) && checks.some((c) => c.ok && RUNTIME_LABELS.has(c.label));
+}
+
 export async function preflightHost(
   host: HostConfig,
   deps: { ssh?: SshRunner; client?: HostClientOptions } = {},
@@ -114,7 +121,5 @@ export async function preflightHost(
     if (connected) checks.push({ label: "projects", ok: true, detail: `${client.info!.projects.join(", ") || "none configured"}; writes ${client.info!.writesEnabled ? "enabled" : "disabled"}` });
     await client.close();
   }
-  // One runtime is enough to run sessions.
-  const ok = checks.every((c) => c.ok || c.label === "claude" || c.label === "codex") && (has("claude") || has("codex"));
-  return { ok, checks };
+  return { ok: preflightOk(checks), checks };
 }

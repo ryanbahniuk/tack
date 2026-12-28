@@ -18,27 +18,44 @@ export function defaultLayout(columns: number): Layout {
   return columns >= WIDE_COLUMNS ? "board" : "list";
 }
 
-export function layoutPanes(layout: Layout, width: number, height: number): PaneSpec[] {
+export interface PaneSizes {
+  sessions: number;
+  hold: number;
+  inbox: number;
+  prs: number;
+}
+
+export const DEFAULT_PANES: PaneSizes = { sessions: 80, hold: 20, inbox: 80, prs: 20 };
+
+const portion = (total: number, percent: number) => Math.max(1, Math.min(total - 2, Math.floor((total * percent) / 100)));
+
+export function layoutPanes(layout: Layout, width: number, height: number, panes: PaneSizes = DEFAULT_PANES): PaneSpec[] {
   const wide = width >= WIDE_COLUMNS;
   const side = Math.max(1, width - Math.floor(width * 0.55));
-  const cells = (share: number) => Math.max(1, Math.floor(height * share));
   switch (effectiveLayout(layout, wide)) {
     case "list": return [{ view: "sessions" }];
     case "insights": return [{ view: "insights" }];
     case "split": return [{ view: "sessions" }, { view: "insights", from: 0, direction: "-h", size: side }];
     case "inbox": return wide ? [{ view: "sessions" }, { view: "inbox", from: 0, direction: "-h", size: side }] : [{ view: "inbox" }];
     case "board": {
-      const left: PaneSpec[] = [{ view: "sessions" }];
-      if (wide) left.push({ view: "inbox", from: 0, direction: "-h", size: side });
-      const prs = left.length;
-      left.push({ view: "prs", from: 0, direction: "-v", size: Math.max(1, height - cells(0.45)) });
-      left.push({ view: "hold", from: prs, direction: "-v", size: cells(0.25) });
-      return left;
+      if (wide) return [
+        { view: "sessions" },
+        { view: "inbox", from: 0, direction: "-h", size: side },
+        { view: "hold", from: 0, direction: "-v", size: portion(height, panes.hold) },
+        { view: "prs", from: 1, direction: "-v", size: portion(height, panes.prs) },
+      ];
+      const prs = portion(height, panes.prs);
+      const rest = Math.max(1, height - prs - 1);
+      return [
+        { view: "sessions" },
+        { view: "prs", from: 0, direction: "-v", size: prs },
+        { view: "hold", from: 0, direction: "-v", size: portion(rest, (panes.hold * 100) / (panes.sessions + panes.hold)) },
+      ];
     }
   }
 }
 
-const FOCUS_ORDER: ViewName[] = ["sessions", "prs", "hold", "inbox", "insights"];
+const FOCUS_ORDER: ViewName[] = ["sessions", "hold", "inbox", "prs", "insights"];
 
 export function nextFocus(present: readonly ViewName[], current: ViewName, step: 1 | -1): ViewName {
   const order = FOCUS_ORDER.filter((view) => present.includes(view));

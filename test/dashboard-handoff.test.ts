@@ -3,7 +3,7 @@ import type { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { adoptDashboardClient } from "../src/dashboard/attached-env";
-import { startDashboardDuties } from "../src/dashboard/duties";
+import { startBackgroundDuties } from "../src/duties";
 import { launcherAlive, registerLauncherClient, takeRequest, unregisterLauncherClient, writeRequest } from "../src/dashboard/handoff-request";
 import { createViewHost, type ViewExit } from "../src/dashboard/host";
 import { runLauncherLoop, type LauncherDeps } from "../src/dashboard/launcher";
@@ -98,6 +98,13 @@ describe("launcher", () => {
     expect(run.events.filter(e => e === "duties start")).toHaveLength(2);
     expect(run.events.filter(e => e === "duties stop")).toHaveLength(2);
   });
+  test("a hand-off that changes the config records its pane sizes for the next layout", async () => {
+    reset();
+    const panes = { sessions: 70, hold: 30, inbox: 60, prs: 40 };
+    const run = launcher([handoff, detached], [{ config: { dashboard: { panes } } as TackConfig, notice: "" }]);
+    await runLauncherLoop(null, run.deps);
+    expect(readState().panes).toEqual(panes);
+  });
   test("prefix d leaves the sessions running", async () => {
     const run = launcher([detached]);
     await runLauncherLoop(null, run.deps);
@@ -153,7 +160,7 @@ describe("launcher background duties", () => {
       spyOn(jira, "refreshSessionJiraTickets").mockImplementation(async (_c, ids) => { jiraIds.push([...ids!]); return { unavailable: true } as never; }),
     ];
     const config = { projects: [], prWatch: { intervalSeconds: 3600, enabled: false }, jira: {} } as unknown as TackConfig;
-    const stop = startDashboardDuties(config);
+    const stop = startBackgroundDuties(config);
     try {
       await Bun.sleep(20);
       for (const ids of [...prIds, ...jiraIds]) {

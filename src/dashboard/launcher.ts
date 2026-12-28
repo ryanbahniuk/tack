@@ -6,10 +6,10 @@ import { loadConfig } from "../config/load";
 import { LOGS_DIR } from "../paths";
 import { quietRuntimeDriftWarnings } from "../runtimes/resolve";
 import { insideTmux, restoreLegacyPaneNav, tmuxAttachArgs, tmuxBindNewSessionKey, tmuxClientEnv, tmuxHasSession, tmuxPrefixKey, tmuxSupportsDashboard } from "../session/tmux";
-import { startDashboardDuties } from "./duties";
+import { startExclusiveDuties } from "../duties/lock";
 import { runHandoff } from "./handoff";
 import { registerLauncherClient, takeRequest, unregisterLauncherClient, type DashboardRequest } from "./handoff-request";
-import { WIDE_COLUMNS, defaultLayout } from "./layout";
+import { DEFAULT_PANES, WIDE_COLUMNS, defaultLayout, type PaneSizes } from "./layout";
 import { dashboardDir, readState, updateState } from "./state";
 import { applyLayout, ensureDashboard, syncKeyBar, teardownDashboard } from "./tmux-session";
 import { DASHBOARD_SESSION } from "./views";
@@ -19,8 +19,10 @@ export interface LauncherDeps {
   attach: () => Promise<{ request?: DashboardRequest; reattach: boolean; code: number }>;
   handoff: typeof runHandoff;
   teardown: () => void;
-  duties: typeof startDashboardDuties;
+  duties: (config: TackConfig | null) => () => Promise<void>;
 }
+
+const configuredPanes = (config: TackConfig | null): PaneSizes => config?.dashboard?.panes ?? DEFAULT_PANES;
 
 export async function runLauncherLoop(initial: TackConfig | null, deps: LauncherDeps): Promise<void> {
   let config = initial;
@@ -37,6 +39,7 @@ export async function runLauncherLoop(initial: TackConfig | null, deps: Launcher
           config = result.config;
           await stopDuties();
           stopDuties = undefined;
+          updateState({ panes: configuredPanes(config) });
         }
         updateState({ notice: result.notice ? { view: request.from, text: result.notice, at: Date.now() } : undefined });
         continue;
@@ -73,6 +76,7 @@ export async function runDashboard(): Promise<void> {
   updateState({
     wide: wide(),
     nested: insideTmux(),
+    panes: configuredPanes(config),
     ...(tmuxHasSession(DASHBOARD_SESSION) ? {} : { layout: defaultLayout(terminalSize().width), showArchived: false, range: "30d" as const, notice: undefined }),
   });
   const layout = () => readState().layout ?? defaultLayout(terminalSize().width);
@@ -117,7 +121,8 @@ export async function runDashboard(): Promise<void> {
       },
       handoff: runHandoff,
       teardown: () => teardownDashboard(),
-      duties: startDashboardDuties,
+      // While `tack serve` holds the duties lock this waits quietly and takes over if it frees.
+      duties: (current) => current ? startExclusiveDuties(current, "dashboard").stop : async () => {},
     });
   } catch (err) {
     console.error((err as Error).message);

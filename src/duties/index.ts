@@ -8,7 +8,7 @@ import { refreshSessionPrs } from "../projects/prs";
 import { isWatchablePr, spawnPrWatcher } from "../prwatch/watch";
 import { RemoteMirror } from "../remote/mirror";
 import { startBaseCacheRefresher } from "../worktree/base-cache";
-import { updateState } from "./state";
+import { updateState } from "../dashboard/state";
 
 function ensurePrWatchers(config: TackConfig, sessionIds: string[]): void {
   if (!config.prWatch.enabled) return;
@@ -35,7 +35,10 @@ function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): void {
   }
 }
 
-export function startDashboardDuties(config: TackConfig | null): () => Promise<void> {
+/** Periodic work for this box's sessions: PR and Jira refresh with their watchers, monitors,
+ * the base cache and remote mirror polling. Run it through `startExclusiveDuties` so only
+ * one process per TACK_HOME does it. Warnings land in the shared dashboard state. */
+export function startBackgroundDuties(config: TackConfig | null): () => Promise<void> {
   if (!config) return async () => {};
   const stopBaseCache = startBaseCacheRefresher(config);
   const activeIds = () => listSessions(false).filter((s) => s.status !== "archived").map((s) => s.id);

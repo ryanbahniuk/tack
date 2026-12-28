@@ -1,0 +1,200 @@
+import { spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync, readdirSync, statSync } from "node:fs";
+import { hostname } from "node:os";
+import { dirname, join } from "node:path";
+import pc from "picocolors";
+import type { RuntimeKind, TackConfig } from "../config/schema";
+import { startExclusiveDuties, type DutiesLockRecord } from "../duties/lock";
+import { TACK_HOME } from "../paths";
+import { preflightOk, type PreflightCheck } from "../remote/preflight";
+import { TACK_VERSION } from "../remote/protocol";
+import { quietRuntimeDriftWarnings, runtimeBin, runtimeVersion } from "../runtimes/resolve";
+
+export type HomeState = "writable" | "creatable" | "readonly";
+
+export interface ReadinessProbes {
+  hostname: () => string;
+  home: string;
+  homeState: (path: string) => HomeState;
+  run: (command: string, args: string[]) => { ok: boolean; out: string };
+  /** A description of the runtime binary Tack would use, or null when there is none. */
+  runtime: (config: TackConfig, kind: RuntimeKind) => string | null;
+}
+
+export interface ReadinessReport {
+  ok: boolean;
+  hostname: string;
+  checks: PreflightCheck[];
+  projects: string[];
+  writes: boolean;
+}
+
+export function homeState(path: string): HomeState {
+  if (existsSync(path)) {
+    try {
+      if (!statSync(path).isDirectory()) return "readonly";
+      accessSync(path, constants.W_OK);
+      return "writable";
+    } catch {
+      return "readonly";
+    }
+  }
+  let parent = dirname(path);
+  while (!existsSync(parent) && parent !== dirname(parent)) parent = dirname(parent);
+  try {
+    accessSync(parent, constants.W_OK);
+    return statSync(parent).isDirectory() ? "creatable" : "readonly";
+  } catch {
+    return "readonly";
+  }
+}
+
+/** Same places preflight looks: the configured or managed binary, then any managed install. */
+function localRuntime(config: TackConfig, kind: RuntimeKind): string | null {
+  const bin = runtimeBin(config, kind);
+  try {
+    return `${bin} ${runtimeVersion(bin, kind)}`;
+  } catch {}
+  const root = join(TACK_HOME, "runtimes", kind);
+  for (const version of existsSync(root) ? readdirSync(root) : []) {
+    const managed = join(root, version, "node_modules", ".bin", kind);
+    try {
+      accessSync(managed, constants.X_OK);
+      return managed;
+    } catch {}
+  }
+  return null;
+}
+
+export const defaultProbes: ReadinessProbes = {
+  hostname,
+  home: TACK_HOME,
+  homeState,
+  run: (command, args) => {
+    const r = spawnSync(command, args, { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] });
+    return { ok: !r.error && r.status === 0, out: (r.stdout || "").trim().split("\n")[0] ?? "" };
+  },
+  runtime: localRuntime,
+};
+
+export function serveReadiness(config: TackConfig, probes: ReadinessProbes = defaultProbes): ReadinessReport {
+  const runtime = (kind: RuntimeKind): PreflightCheck => {
+    const found = probes.runtime(config, kind);
+    return { label: kind, ok: found !== null, detail: found ?? "not found" };
+  };
+  const git = probes.run("git", ["--version"]);
+  const gh = probes.run("gh", ["--version"]);
+  const ghAuth = gh.ok && probes.run("gh", ["auth", "status"]).ok;
+  const state = probes.homeState(probes.home);
+  const checks: PreflightCheck[] = [
+    { label: "tack", ok: true, detail: TACK_VERSION },
+    runtime("claude"),
+    runtime("codex"),
+    { label: "git", ok: git.ok, detail: git.ok ? git.out : "not found" },
+    { label: "gh auth", ok: ghAuth, detail: ghAuth ? "logged in" : gh.ok ? "not logged in (run gh auth login)" : "gh not found" },
+    { label: "TACK_HOME", ok: state !== "readonly", detail: `${probes.home} (${state === "creatable" ? "does not exist yet, can be created" : state === "writable" ? "writable" : "not writable"})` },
+  ];
+  return {
+    ok: preflightOk(checks),
+    hostname: probes.hostname(),
+    checks,
+    projects: config.projects.map((p) => p.name),
+    writes: config.remoteWrites === true,
+  };
+}
+
+export function formatReadiness(report: ReadinessReport): string[] {
+  return [
+    pc.bold(`tack serve on ${report.hostname}`),
+    ...report.checks.map((c) => `  ${c.ok ? pc.green("✔") : pc.red("✘")} ${c.label.padEnd(10)} ${c.detail}`),
+    `    ${"projects".padEnd(10)} ${report.projects.join(", ") || "none configured (tack projects add …)"}`,
+    `    ${"writes".padEnd(10)} ${report.writes ? "enabled (remoteWrites: true)" : "disabled (set remoteWrites: true with tack config edit to allow them)"}`,
+    "",
+    report.ok
+      ? pc.green("Ready to host.")
+      : pc.red("Not ready: fix the ✘ checks above (one of claude or codex is enough)."),
+    pc.dim("On your laptop: tack host add <name> --ssh <alias>, then tack host check <name>."),
+  ];
+}
+
+export type ServeSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
+/** Subscribes to a signal and returns the unsubscribe. */
+export type SignalSource = (signal: ServeSignal, handler: () => void) => () => void;
+
+const processSignals: SignalSource = (signal, handler) => {
+  process.on(signal, handler);
+  return () => { process.off(signal, handler); };
+};
+
+export interface ServeDeps {
+  loadConfig: () => Promise<TackConfig>;
+  signals?: SignalSource;
+  start?: typeof startExclusiveDuties;
+  log?: (line: string) => void;
+  error?: (line: string) => void;
+  now?: () => Date;
+}
+
+/** Runs duties in the foreground until SIGINT/SIGTERM; resolves to the exit code. */
+export function runServe(initial: TackConfig, deps: ServeDeps): Promise<number> {
+  const stamp = (message: string) => `${(deps.now?.() ?? new Date()).toISOString()} ${message}`;
+  const log = (message: string) => (deps.log ?? console.log)(stamp(message));
+  const error = (message: string) => (deps.error ?? console.error)(stamp(message));
+  const signals = deps.signals ?? processSignals;
+  const holderLabel = (h: DutiesLockRecord) => `${h.kind} pid ${h.pid}`;
+
+  return new Promise((resolve) => {
+    let finished = false;
+    const unsubscribe: (() => void)[] = [];
+    const finish = (code: number) => {
+      if (finished) return;
+      finished = true;
+      unsubscribe.forEach((off) => off());
+      resolve(code);
+    };
+    log(`starting tack serve ${TACK_VERSION} (pid ${process.pid})`);
+    const duties = (deps.start ?? startExclusiveDuties)(initial, "serve", {
+      onWait: (holder) => log(`waiting for the duties lock held by ${holderLabel(holder)}`),
+      onAcquire: () => log("acquired the duties lock; running background duties"),
+      onRefused: (holder) => {
+        error(`another tack serve (pid ${holder.pid}) already runs duties for this TACK_HOME; stop it first`);
+        finish(1);
+      },
+    });
+    if (finished) return;
+    let stopping: Promise<void> | undefined;
+    const stop = (signal: ServeSignal) => {
+      if (stopping) return;
+      log(`${signal}: stopping`);
+      stopping = duties.stop()
+        .catch((err) => error(`error while stopping duties: ${(err as Error).message}`))
+        .then(() => { log("stopped"); finish(0); });
+    };
+    let reloading = Promise.resolve();
+    const reload = () => {
+      if (stopping) return;
+      reloading = reloading.then(async () => {
+        log("SIGHUP: reloading config");
+        let next: TackConfig;
+        try {
+          next = await deps.loadConfig();
+        } catch (err) {
+          error(`config reload failed, keeping the previous duties: ${(err as Error).message}`);
+          return;
+        }
+        await duties.reload(next);
+        log(duties.holding() ? "config reloaded; duties restarted" : "config reloaded");
+      });
+    };
+    unsubscribe.push(signals("SIGINT", () => stop("SIGINT")), signals("SIGTERM", () => stop("SIGTERM")), signals("SIGHUP", reload));
+  });
+}
+
+export async function serveCommand(config: TackConfig, opts: { check?: boolean; loadConfig: () => Promise<TackConfig> }): Promise<number> {
+  const report = serveReadiness(config);
+  for (const line of formatReadiness(report)) console.log(line);
+  if (opts.check) return report.ok ? 0 : 1;
+  console.log("");
+  quietRuntimeDriftWarnings();
+  return runServe(config, { loadConfig: opts.loadConfig });
+}
