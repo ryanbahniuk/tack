@@ -74,15 +74,19 @@ test("spawn refuses unknown, monitor and runtime-mismatched personas before reco
   expect(listAgents(session.id)).toHaveLength(0);
 });
 
-test("spawn allows a codex-only write persona, which runs without the claude pre-action gate", async () => {
+test("spawn allows a codex-only write persona and warns that it runs without the claude pre-action gate", async () => {
   const c = config();
   c.personas.push({ name: "codex-writer", description: "Write with codex", runtime: "codex", runtimes: ["codex"], model: ["codex"], permissions: { access: "write", canOpenPr: false, network: "none" } });
   const { call } = await fixture(c);
   const result = await call({ project: "app", prompt: "task", persona: "codex-writer" });
   expect(result.isError).not.toBe(true);
   const data = JSON.parse(body(result));
-  expect(data).toMatchObject({ persona: "codex-writer", runtime: "codex" });
+  expect(data).toMatchObject({ persona: "codex-writer", runtime: "codex", gateWarning: "personas.codex-writer: models codex (codex) run without the pre-action gate; only claude models are gated." });
   expect(getAgent(data.agentId)).toMatchObject({ persona: "codex-writer", model: "codex", runtime: "codex" });
+  const gated = JSON.parse(body(await call({ project: "app", prompt: "task", persona: "builder" })));
+  expect(gated).not.toHaveProperty("gateWarning");
+  const reader = JSON.parse(body(await call({ project: "app", prompt: "task", persona: "reviewer" })));
+  expect(reader).not.toHaveProperty("gateWarning");
 });
 
 test("spawn on a mixed-runtime persona records the chosen model's runtime on the agent and in the response", async () => {

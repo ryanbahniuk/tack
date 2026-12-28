@@ -87,7 +87,7 @@ describe("grok command line", () => {
   });
 
   test("the run env switches off claude/cursor MCP imports", () => {
-    expect(GROK_ENV).toEqual({ GROK_CLAUDE_MCPS_ENABLED: "0", GROK_CURSOR_MCPS_ENABLED: "0" });
+    expect(GROK_ENV).toEqual({ GROK_CLAUDE_MCPS_ENABLED: "0", GROK_CURSOR_MCPS_ENABLED: "0", GROK_CLAUDE_HOOKS_ENABLED: "0", GROK_CURSOR_HOOKS_ENABLED: "0" });
   });
 
   test("interactiveCommand keeps the posture but drops -p and --output-format, seeding a non-empty prompt", () => {

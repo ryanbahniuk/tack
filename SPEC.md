@@ -160,7 +160,9 @@ untouched** — they belong to the repo. Tack layers its own context separately.
    **by path** — `claude --append-system-prompt-file`; for codex, a short `-c
    developer_instructions=…` directive to read the file first (codex's
    `model_instructions_file` would *replace* its base prompt, not add to it). Long
-   context never goes on the command line. Supervisor and agent context files append
+   context never goes on the command line. Headless claude runs load the repo's CLAUDE.md through
+   `--add-dir <cwd>` because they skip project settings. Headless codex runs mark the
+   project untrusted, so the same directive tells the agent to read AGENTS.md. Supervisor and agent context files append
    personal guidance from `<TACK_HOME>/AGENTS.md` at each launch, after Tack rules;
    repository guidance and Tack rules take precedence on conflict.
 2. **Live shared state.** Every agent's CLI mounts the **Tack coordination MCP
@@ -396,7 +398,11 @@ done | error`. `RunOptions` carries the resolved `bin`, `model`, worktree `cwd`,
 Adapter specifics, hidden behind the interface:
 
 - **claude** (`src/runtimes/claude.ts`): `claude -p --output-format stream-json
-  --verbose --model <id>`; autonomous agents use `--permission-mode auto
+  --verbose --model <id> --setting-sources user --add-dir <cwd>`, with
+  `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. Every headless run ignores the cwd's
+  `.claude/settings*.json`, so hooks an earlier agent wrote there never run, and
+  re-adding the cwd keeps its CLAUDE.md. The interactive supervisor keeps project
+  settings. Autonomous agents use `--permission-mode auto
   --permission-prompts none`; the supervisor uses `--permission-mode plan
   --permission-prompts none --disallowedTools Edit,Write,NotebookEdit,Task,Agent,Bash`
   (Bash disallowed via `disallowShell` so a delegate-only run can't shell out to
@@ -461,8 +467,11 @@ Adapter specifics, hidden behind the interface:
   human-readable `title`, and the supervisor context asks for one plain-language
   status line (what, on which projects/agents/PRs) before each call or parallel batch.
 - **codex** (`src/runtimes/codex.ts`): `codex exec --json --skip-git-repo-check -m
-  <id> -a never -s <workspace-write|read-only>`; session id captured from
-  `session_meta`; cost computed from the final `token_count` × pricing. Codex's
+  <id> -a never -s <workspace-write|read-only>`. `-c projects={…}` marks the cwd, its
+  git toplevel and its main checkout untrusted for the run, so project `.codex/`
+  config, hooks and rules don't load. Untrusted projects also skip AGENTS.md, so the
+  `developer_instructions` directive tells the agent to read it. The session id is
+  captured from `session_meta`; cost computed from the final `token_count` × pricing. Codex's
   `--json` schema is version-fragile (targets an internal ~0.15x build), so parsing
   is defensive — see the field-extraction helpers.
 - **grok** (`src/runtimes/grok.ts`, Grok Build): **headless only in v1**. It backs
@@ -478,8 +487,12 @@ Adapter specifics, hidden behind the interface:
     (only `[profiles.tack-agent]`) into the cwd, and adds `.grok/` to the repo's
     `info/exclude` (`git rev-parse --git-path`).
   - A repo that tracks either file is refused, never overwritten.
-  - Compat MCP imports are off (`GROK_CLAUDE_MCPS_ENABLED=0`,
-    `GROK_CURSOR_MCPS_ENABLED=0`). Compat rules still load.
+  - Compat MCP and hook imports are off (`GROK_CLAUDE_MCPS_ENABLED=0`,
+    `GROK_CURSOR_MCPS_ENABLED=0`, `GROK_CLAUDE_HOOKS_ENABLED=0`,
+    `GROK_CURSOR_HOOKS_ENABLED=0`). Compat rules still load.
+  - Grok has no switch for project `.grok/hooks/*.json`, so a run refuses to start
+    while any file there is untracked or changed since HEAD (`plantedGrokHooks`). An
+    untracked `.grok/config.toml` is replaced even when the run mounts no MCP servers.
   - The context file goes through `--rules` as a directive to read it.
   - The streaming-json schema is undocumented, so parsing is defensive and
     accepts Claude-style, flat delta and ACP-style events. Cost comes from tokens ×
@@ -1540,6 +1553,12 @@ supervisor never uses them to change an existing one.
 optional `model` key or non-empty list). Names are unique. Description gives the
 reviewer instructions; omitted models use `roles.agent`. Reviews prefer a model
 different from the author's when available; an explicit model overrides the choice.
+
+Write personas (`permissions.access: "write"`) get the pre-action gate, `tack gate
+check` as a `PreToolUse` hook that denies risky tools while the run has a pending flag,
+only on runtimes where `runtimeHasPreActionGate` (`src/config/load.ts`) holds. Today
+that is claude only. Codex and grok picks run ungated: config load warns, and
+`spawn_agent` returns a `gateWarning`.
 
 Persona reviews start only when the human explicitly requests them, using
 `tack session review`, dashboard `p` → `R` (all PRs or one), `/review <persona>

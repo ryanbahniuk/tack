@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
-import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel } from "../config/load";
+import { effectiveAgentSandbox, modelForRole, resolvePersona, resolveModel, runtimeHasPreActionGate } from "../config/load";
 import { unreadablePathDirs } from "../config/path-access";
 import { blockedTlsTrust } from "../config/tls-trust";
 import { claudeReadDenies } from "../config/claude-policy";
@@ -251,7 +251,7 @@ export async function* runAgent(
       fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
       contextFile,
       agentSandbox: true,
-      ...(agentPersona.permissions.access === "write" ? { gateCheck: selfCommand(["gate", "check", session.id, agent.id]) } : {}),
+      ...(agentPersona.permissions.access === "write" && runtimeHasPreActionGate(model.runtime) ? { gateCheck: selfCommand(["gate", "check", session.id, agent.id]) } : {}),
       mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }],
       logPath,
       ...(agentPersona.permissions.access === "read" ? { readOnly: true, disallowShell: true } : { sandbox: { ...sandbox, ...(agentPersona.permissions.network === "none" ? { allowedDomains: [], allowLocalBinding: false, unsandboxedCommands: [] } : {}) } }),

@@ -15,7 +15,7 @@ import { commitSubject } from "../worktree/commit-message";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { loadConfig, modelForPersona, modelForRole, resolveModel, resolvePersona } from "../config/load";
+import { loadConfig, modelForPersona, modelForRole, resolveModel, resolvePersona, runtimeHasPreActionGate, ungatedWriteWarning } from "../config/load";
 import type { TackConfig } from "../config/schema";
 import { readConfigView } from "./config-tools";
 import { readDiffPage } from "./diff-pages";
@@ -668,6 +668,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       if (offered.ok === false) throw new Error(`Refusing to spawn: ${offered.message}`);
 
       const preflight = computePreflight(config, m);
+      const gate = persona.permissions.access === "write" && !runtimeHasPreActionGate(m.runtime) ? { gateWarning: ungatedWriteWarning(persona.name, [m]) } : {};
       const siblings = listAgents(session.id);
       requireKnownDependencies(siblings, dependsOn);
 
@@ -678,7 +679,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         });
         return text({
           agentId: result.agent.id, project, persona: persona.name, model: m.name, runtime: m.runtime, sessionPrId, lineage: result.lineage,
-          dependsOn: dependsOn ?? [], ...touchOverlap(siblings, project, touches, result.agent.id),
+          dependsOn: dependsOn ?? [], ...touchOverlap(siblings, project, touches, result.agent.id), ...gate,
         });
       }
 
@@ -693,6 +694,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         model: m.name,
         runtime: m.runtime,
         dependsOn: dependsOn ?? [],
+        ...gate,
         ...overlap,
       });
     },

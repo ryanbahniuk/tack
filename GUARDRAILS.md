@@ -133,9 +133,14 @@ Sources: `src/agent/execute.ts:runAgent`, `src/agent/continue.ts:prepareContinua
 - Each spawn picks one model from the persona's `model` list, and the run uses that
   model's runtime (`src/config/load.ts:modelForPersona`). A list may mix runtimes when
   the persona omits `runtime`. Personas with `access: "write"` get the pre-action gate
-  (`tack gate check`) only on claude picks, as a `PreToolUse` hook
-  (`src/runtimes/claude.ts:buildCmd`). Codex and grok picks run ungated, and loading the
-  config prints one warning per such persona naming those models.
+  (`tack gate check`) only on runtimes where `runtimeHasPreActionGate` holds, which is
+  claude alone, as a `PreToolUse` hook (`src/config/load.ts`, `src/agent/execute.ts:runAgent`,
+  `src/runtimes/claude.ts:buildCmd`). Codex and grok picks run ungated: loading the config
+  prints one warning per such persona naming those models, and `spawn_agent` returns a
+  `gateWarning` when a write spawn lands on one. Codex 0.163 loads `-c hooks…` but
+  treats them as untrusted without a persisted `trusted_hash`. Its only bypass,
+  `--dangerously-bypass-hook-trust`, would also run hooks planted in the worktree, so
+  Tack doesn't use it.
 - `continue_agent` needs an approved plan, a done or failed agent, the same runtime, and
   no open PR. It refuses PR-fix, verification and manual rows
   (`src/agent/continue.ts:prepareContinuation`).
@@ -377,6 +382,7 @@ These apply to worktree, PR-fix and review agents.
 | `readPaths` | Applied, and write-protected | No effect | No effect |
 | `allowLocalBinding` | Applied | Ignored | Ignored |
 | Extra MCP servers | None (`--strict-mcp-config`) | Your codex config's servers aren't excluded | Your `~/.grok/config.toml` servers load |
+| Project settings and hooks in the worktree | Ignored (`--setting-sources user`); CLAUDE.md still loads | Ignored (cwd and repo marked untrusted); AGENTS.md read on instruction | Claude/Cursor hooks off; uncommitted `.grok/hooks` refuse the run |
 | Browser tools | Denied | No Tack rule | No Tack rule |
 
 (`src/runtimes/claude.ts:agentSandboxSettings`,
@@ -386,6 +392,23 @@ These apply to worktree, PR-fix and review agents.
   and most of Tack's home. It leaves `config.ts`, `state.db`, `artifacts`, `logs` and
   `context` readable (`src/runtimes/grok.ts:CREDENTIAL_DENY`, `tackHomeDeny`). A repo that
   tracks the `.grok/` files Tack writes is refused (`prepareGrokWorkspace`).
+- **Agents can't plant hooks for later runs.** Anything a run writes into a worktree is
+  untrusted input for the next run there: a continuation, PR fix, review, or another
+  agent on the shared primary worktree. Claude headless runs pass `--setting-sources user`,
+  so `.claude/settings.json` and `settings.local.json` in the cwd don't load. The cwd is
+  re-added with `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`, which
+  restores its CLAUDE.md without its settings (`src/runtimes/claude.ts:HEADLESS_SETTING_SOURCES`).
+  The attended supervisor is unchanged, since it relies on its Tack-owned cwd's
+  `settings.local.json`. Claude write runs also deny writes to `.grok/hooks/**` and
+  `.claude/settings*.json` in the worktree (`plantableHookPaths`). `codex exec` passes
+  `-c projects={…}` marking the cwd, git toplevel and main checkout untrusted. Codex
+  then skips project `.codex/config.toml`, `hooks.json` and `.rules`, and also AGENTS.md,
+  so its developer instructions tell the agent to read AGENTS.md
+  (`src/runtimes/codex.ts:untrustedProjectFlags`). Grok runs set
+  `GROK_CLAUDE_HOOKS_ENABLED=0` and `GROK_CURSOR_HOOKS_ENABLED=0`. Grok has no switch for
+  its own `.grok/hooks/*.json`, so a run refuses to start while any file there is
+  untracked or changed since HEAD. An untracked `.grok/config.toml` is replaced with
+  Tack's own (`src/runtimes/grok.ts:plantedGrokHooks`, `prepareGrokWorkspace`).
 - **Claude Code deny rules win.** `Read(...)` denies in managed and user Claude settings
   override `agentSandbox`. Tack reports them as `claudeReadDenies`, and blocked CA
   bundles as `tlsTrustBlocked` (`src/config/claude-policy.ts:claudeReadDenies`,
