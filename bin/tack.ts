@@ -130,6 +130,7 @@ import { attachRemote } from "../src/remote/attach";
 import { randomUUID } from "node:crypto";
 import { runRemoteServer } from "../src/remote/mcp-server";
 import { preflightHost } from "../src/remote/preflight";
+import { serveCommand } from "../src/serve";
 import { TACK_VERSION } from "../src/remote/protocol";
 import { runSupervisorServer } from "../src/mcp/supervisor-server";
 import { closeJiraClient } from "../src/projects/jira";
@@ -2418,6 +2419,16 @@ const hostCheck = defineCommand({
 
 const host = defineCommand({ meta: { name: "host", description: "Manage remote Tack hosts" }, subCommands: { add: hostAdd, check: hostCheck } });
 
+const serve = defineCommand({
+  meta: { name: "serve", description: "Host Tack on this box: print a readiness report, then run background duties until stopped" },
+  args: { check: { type: "boolean", description: "Print the readiness report and exit (status 1 when not ready)", default: false } },
+  async run({ args }) {
+    const code = await serveCommand(await requireConfig(), { check: args.check, loadConfig: () => loadConfig() });
+    // Duties can leave detached children and clients holding the event loop.
+    process.exit(code);
+  },
+});
+
 const gateCheckCommand = defineCommand({
   meta: { name: "check", description: "Check a tool call against pending run flags" },
   args: { sessionId: { type: "positional", required: false }, agentId: { type: "positional", required: false } },
@@ -2441,6 +2452,7 @@ const main = defineCommand({
     gate,
     todo,
     host,
+    serve,
     ops,
     runtimes,
     projects,

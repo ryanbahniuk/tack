@@ -873,8 +873,9 @@ that opened it.
   watched by every view, with a 1s poll as fallback. A missing or corrupt file reads as
   empty.
 - **Launcher.** `tack dashboard` requires tmux ≥ 3.0, ensures the sessions, attaches in
-  the foreground and alone runs background duties (PR, Jira and remote polling, watcher
-  restarts, base cache). A view hands off by writing a request for the launcher's client
+  the foreground and runs background duties (PR, Jira and remote polling, watcher
+  restarts, monitors, base cache) unless `tack serve` holds the duties lock; it then skips
+  them silently and takes them over if the lock is released or goes stale. A view hands off by writing a request for the launcher's client
   and detaching it; the launcher runs it on the full terminal and reattaches. A view
   attached on its own runs the hand-off in its own terminal.
 - **Lifecycle.** `q` kills the dashboard and view sessions; `prefix d` leaves them for
@@ -1721,8 +1722,8 @@ Review-only PR links use `link_pr` with `review: true`, including for fork PRs. 
 
 Each host owns its sessions, worktrees, credentials, and processes. The local Tack mirrors
 state over MCP on SSH stdio; it never shares the local database or worktrees. Hosts are
-configured by name and SSH alias, with optional remote Tack binary and home. No daemon or
-listening port is required.
+configured by name and SSH alias, with optional remote Tack binary and home. No listening
+port is required; `tack serve` (below) only keeps the box's own background duties running.
 
 Protocol version 2 retains the read allowlist: `get_server_info`, `list_sessions`,
 `get_session`, `list_agents`, `get_agent`, `read_agent_status`, `read_shared_context`,
@@ -1747,3 +1748,26 @@ SSH authentication prompts remain available. The dashboard opens selected remote
 same way, and interactive remote creation attaches after the session is created. When the local
 terminal is inside tmux, an environment marker makes the remote status hint show the doubled
 prefix. Detaching returns to the local terminal or dashboard.
+
+`tack serve` is the entry point for hosting on a box, typically headless Linux. It requires a
+config and prints a readiness report: Tack version, hostname, `TACK_HOME`, configured
+projects, claude and codex (resolved the way runs resolve them, or any managed install),
+git, `gh auth status` and whether `remoteWrites` is on, then the laptop-side
+`tack host add` / `tack host check` hint. Ready means the preflight rule: git, gh logged
+in, a writable or creatable `TACK_HOME`, and at least one of claude or codex.
+`tack serve --check` prints the report and exits 1 when not ready; it takes no lock. Without
+`--check` it runs the background duties in the foreground with short timestamped lifecycle
+lines (start, lock wait, acquire, reload, stop) and no other output. SIGINT or SIGTERM stops
+the duties, releases the lock and exits 0; SIGHUP reloads the config and restarts the duties,
+keeping the old ones when the new config fails to load. It needs no tmux or TTY, opens no
+port and leaves the SSH stdio transport and protocol unchanged.
+
+Background duties run in exactly one process per `TACK_HOME`, the holder of
+`TACK_HOME/duties.lock`: JSON `{ pid, kind: "serve" | "dashboard", startedAt }`, created
+with an exclusive create. A lock whose pid is dead, or that is unreadable, is stale and
+taken over. Holders remove only a lock that still records their pid. A second `tack serve`
+facing a live serve refuses and exits non-zero. `tack serve` facing a dashboard waits,
+retrying every 10s, and takes over on release or staleness. A dashboard facing serve skips
+duties without an error and retries the same way. Duties keep writing `ghMissing` and
+`jiraUnavailable` to the shared dashboard state, so a dashboard on a box running serve
+still shows them.
