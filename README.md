@@ -183,7 +183,7 @@ Ops source tools list, search and read the running Tack build; compiled builds e
 
 Ops has read-only, prompt-free access to all of `TACK_HOME`. The global ops agent answers questions across sessions and about how Tack works using its built-in docs, CLI help, and your config, and can perform lifecycle actions and change config after you confirm the diff. Ops can run read-only SQL against the Tack state DB to answer questions about sessions, agents and PRs. Ops reloads onto new Tack code or config when opened; `tack ops --restart` forces a reload. Its destructive actions require approval; those actions are unavailable when ops uses Codex, which cannot enforce per-tool approval. Session creation requires the selected supervisor model to use Claude so the human can approve its plan.
 
-The dashboard shows a live Session → Agent → PR tree with cost, liveness and PR and ticket status. On terminals at least 140 columns wide it opens on the board: sessions, open PRs and on-hold sessions stacked on the left, the Inbox on the right.
+The dashboard shows a live Session → Agent → PR tree with cost, liveness and PR and ticket status. On terminals at least 140 columns wide it opens on the board: sessions above on-hold sessions on the left, the Inbox above open PRs on the right. Each column splits 80/20 by default; set `dashboard.panes` to change it.
 
 Each open or draft PR row shows two badges after its state, both refreshed on every PR watch poll. The CI badge is `CI ✔ passing`, `CI ✖ failing`, `CI ◌ pending` or `CI – none` (the head has no checks). The review badge is `✔ approved`, `✖ changes requested`, `◌ review required` or `– no reviews`. A badge is hidden until the PR has been polled. The `p` menu's PR picker shows the same status in compact form.
 
@@ -917,6 +917,7 @@ models. Reviews prefer a model different from the author's when one is available
 | --- | --- | --- |
 | `dashboard.shellAfterEdit` | `true` | Open a workspace shell after the editor. |
 | `dashboard.shellInTmux` | `true` | Host workspace shells in Tack’s tmux server so they can be parked and reattached. |
+| `dashboard.panes` | `{ sessions: 80, hold: 20, inbox: 80, prs: 20 }` | Board pane heights in whole percents (1–99). Left column: sessions above hold; right column: inbox above PRs. `sessions + hold` and `inbox + prs` must each equal 100. Narrow terminals stack sessions, hold and PRs in one column: PRs take `prs`% and sessions and hold share the rest. |
 
 ### PR watch and PR settings
 

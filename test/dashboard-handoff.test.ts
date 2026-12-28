@@ -98,6 +98,13 @@ describe("launcher", () => {
     expect(run.events.filter(e => e === "duties start")).toHaveLength(2);
     expect(run.events.filter(e => e === "duties stop")).toHaveLength(2);
   });
+  test("a hand-off that changes the config records its pane sizes for the next layout", async () => {
+    reset();
+    const panes = { sessions: 70, hold: 30, inbox: 60, prs: 40 };
+    const run = launcher([handoff, detached], [{ config: { dashboard: { panes } } as TackConfig, notice: "" }]);
+    await runLauncherLoop(null, run.deps);
+    expect(readState().panes).toEqual(panes);
+  });
   test("prefix d leaves the sessions running", async () => {
     const run = launcher([detached]);
     await runLauncherLoop(null, run.deps);

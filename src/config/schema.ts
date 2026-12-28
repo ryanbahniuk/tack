@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PUBLISHER_KINDS, type PublisherKind } from "../publish/types";
+import { DEFAULT_PANES, type PaneSizes } from "../dashboard/layout";
 
 /**
  * A runtime is the coding CLI Tack drives as a subprocess. Every model belongs to
@@ -268,6 +269,23 @@ export const McpServerSchema = z
       : { name: s.name, command: s.command!, args: s.args ?? [], ...(s.env ? { env: s.env } : {}) },
   );
 
+const panePercent = (fallback: number) => z.number().int().min(1).max(99).default(fallback);
+
+const DashboardPanesSchema = z
+  .object({
+    sessions: panePercent(DEFAULT_PANES.sessions),
+    hold: panePercent(DEFAULT_PANES.hold),
+    inbox: panePercent(DEFAULT_PANES.inbox),
+    prs: panePercent(DEFAULT_PANES.prs),
+  })
+  .superRefine((p, ctx) => {
+    if (p.sessions + p.hold !== 100)
+      ctx.addIssue({ code: "custom", path: ["sessions"], message: `dashboard.panes.sessions + dashboard.panes.hold must equal 100 (got ${p.sessions} + ${p.hold})` });
+    if (p.inbox + p.prs !== 100)
+      ctx.addIssue({ code: "custom", path: ["inbox"], message: `dashboard.panes.inbox + dashboard.panes.prs must equal 100 (got ${p.inbox} + ${p.prs})` });
+  })
+  .default(DEFAULT_PANES);
+
 /**
  * PR watch: each session with open PRs runs a background watcher that polls them
  * every `intervalSeconds`. This also sets how often `tack dashboard` refreshes PR
@@ -366,7 +384,11 @@ export const ConfigSchema = z.object({
   /** Background PR polling + auto-fix (see `PrWatchSchema`). */
   prWatch: PrWatchSchema,
   baseCache: z.object({ enabled: z.boolean().default(true), intervalSeconds: z.number().positive().default(120), maxAgeSeconds: z.number().nonnegative().default(600) }).default({ enabled: true, intervalSeconds: 120, maxAgeSeconds: 600 }),
-  dashboard: z.object({ shellAfterEdit: z.boolean().default(true), shellInTmux: z.boolean().default(true) }).default({ shellAfterEdit: true, shellInTmux: true }),
+  dashboard: z.object({
+    shellAfterEdit: z.boolean().default(true),
+    shellInTmux: z.boolean().default(true),
+    panes: DashboardPanesSchema,
+  }).default({ shellAfterEdit: true, shellInTmux: true, panes: DEFAULT_PANES }),
   agentReuse: z.object({
     enabled: z.boolean().default(true),
     maxIdleHours: z.number().nonnegative().default(24),
@@ -420,7 +442,7 @@ export interface TackConfig {
   agentSandbox?: AgentSandbox;
   prWatch: PrWatch;
   baseCache: { enabled: boolean; intervalSeconds: number; maxAgeSeconds: number };
-  dashboard: { shellAfterEdit: boolean; shellInTmux: boolean };
+  dashboard: { shellAfterEdit: boolean; shellInTmux: boolean; panes: PaneSizes };
   agentReuse: { enabled: boolean; maxIdleHours: number };
   autoOpenPrs: boolean;
   autoLinkPrs: boolean;

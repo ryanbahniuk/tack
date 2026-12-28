@@ -8,7 +8,7 @@ import { tmuxCommand, TMUX_TACK_SOCKET } from "../session/tmux";
 import type { Layout } from "../cli/inbox";
 import { navigationHint } from "../cli/dashboard-focus";
 import { wrapFooter } from "../cli/wrap";
-import { layoutPanes, nextFocus, type PaneSpec } from "./layout";
+import { DEFAULT_PANES, layoutPanes, nextFocus, type PaneSizes, type PaneSpec } from "./layout";
 import { readState } from "./state";
 import { DASHBOARD_SESSION, DASHBOARD_WINDOW, VIEW_TITLES, VIEWS, viewSessionName, type ViewName, type WindowView } from "./views";
 
@@ -17,6 +17,7 @@ export interface TmuxDeps {
   self?: typeof selfCommand;
   env?: NodeJS.ProcessEnv;
   version?: () => string;
+  panes?: () => PaneSizes;
 }
 
 export interface Size { width: number; height: number }
@@ -24,6 +25,8 @@ export interface Size { width: number; height: number }
 const WINDOW = `=${DASHBOARD_SESSION}:${DASHBOARD_WINDOW}`;
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const run = (deps: TmuxDeps, args: string[]) => tmuxCommand(args, deps.spawn, withoutQuietRuntimeDrift(deps.env ?? process.env));
+
+const paneSizes = (deps: TmuxDeps): PaneSizes => deps.panes?.() ?? { ...DEFAULT_PANES, ...readState().panes };
 
 export function dashboardVersion(): string {
   return createHash("sha256").update(`${currentCodeVersion()}\0${currentConfigVersion()}\0${TACK_HOME}`).digest("hex").slice(0, 16);
@@ -163,7 +166,7 @@ function windowInfo(deps: TmuxDeps): (Size & { zoomed: boolean }) | undefined {
 export function applyLayout(layout: Layout, deps: TmuxDeps = {}): boolean {
   const info = windowInfo(deps);
   if (!info) return false;
-  const specs: PaneSpec[] = layoutPanes(layout, info.width, info.height);
+  const specs: PaneSpec[] = layoutPanes(layout, info.width, info.height, paneSizes(deps));
   for (const spec of specs) ensureViewSession(spec.view, info, deps);
   const panes = dashboardPanes(deps);
   if (!panes.length) return false;
@@ -202,7 +205,7 @@ export function ensureDashboard(layout: Layout, size: Size, deps: TmuxDeps = {})
   }
   for (const view of VIEWS) if (!ensureViewSession(view, size, deps, { replaceOutdated: true })) return false;
   if (!exists) {
-    const first = layoutPanes(layout, size.width, size.height)[0]!.view;
+    const first = layoutPanes(layout, size.width, size.height, paneSizes(deps))[0]!.view;
     const created = run(deps, ["new-session", "-d", "-s", DASHBOARD_SESSION, "-n", DASHBOARD_WINDOW, "-x", String(size.width), "-y", String(size.height), ...paneCommand(first, deps)]);
     if (!created.ok) return false;
     run(deps, ["set-option", "-t", `${target}:`, "@tack-version", tag]);
