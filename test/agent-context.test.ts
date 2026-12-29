@@ -207,3 +207,31 @@ test("Rails read-deny guidance is Claude-only", () => {
   for (const phrase of ["/**/credentials/**", "bin/rails generate migration", "bin/rails db:migrate", "Never hand-write", "unsandboxedCommands"]) expect(claude).toContain(phrase);
   expect(sandboxSection({ runtime: "codex" })).not.toContain("Frameworks such as Rails");
 });
+
+function contextFor(parts: Partial<Parameters<typeof buildAgentContext>[0]>): string {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try { buildAgentContext({ sessionId: "test", agentId: "test", projectName: "test", ...parts }); } finally { writer.mockRestore(); }
+  return written;
+}
+
+test("sandbox says where checks run depending on listed run_task commands", () => {
+  const empty = "`run_task` has no allowed commands in this project, so run tests, typecheck and lint in your own shell.";
+  const sandbox = { allowedDomains: [], readPaths: [], writePaths: [] };
+  for (const runtime of ["claude", "codex"] as const) {
+    for (const unsandboxedCommands of [undefined, []]) {
+      expect(sandboxSection({ runtime, sandbox: { ...sandbox, ...(unsandboxedCommands ? { unsandboxedCommands } : {}) } })).toContain(empty);
+    }
+    const listed = sandboxSection({ runtime, sandbox: { ...sandbox, unsandboxedCommands: ["bundle update"] } });
+    expect(listed).toContain("Commands not listed run in your own shell.");
+    expect(listed).not.toContain("has no allowed commands");
+  }
+});
+
+test("finishing up forbids discarding work for workers and PR fixes but not reviews", () => {
+  const rule = "Never revert, delete or stash work you've written to leave a clean tree.";
+  expect(contextFor({})).toContain(rule);
+  expect(contextFor({})).toContain("what couldn't be verified");
+  expect(contextFor({ prFix: true })).toContain(rule);
+  expect(contextFor({ review: true, persona: { name: "reviewer", description: "Reviews." }, reviewedAgent: { id: "agt_x", branch: "b", base: "main" } })).not.toContain(rule);
+});
