@@ -100,7 +100,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
   let config: Promise<TackConfig> | null = null;
   const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
   registerTool("run_task", {
-    description: "Run an allowed app task outside the sandbox from this agent's worktree: dependency installs and project scripts such as `bin/rails db:migrate`. Pass one plain command without shell syntax. Returns exitCode, signal, timedOut, durationMs and the output tail; full output is saved in the agent log.",
+    description: "Run an app task outside the sandbox from this agent's worktree. Accepts only commands listed in the project's `agentSandbox.unsandboxedCommands` (e.g. installs, `bin/rails db:migrate`); run other commands such as tests, typecheck and lint in your own shell. Pass one plain command without shell syntax. Returns exitCode, signal, timedOut, durationMs and the output tail; full output is saved in the agent log.",
     inputSchema: { command: z.string() },
   }, async ({ command }) => ({ content: [{ type: "text", text: JSON.stringify(await runAgentTask(sessionId, agentId, command, { loadConfig: load, ...deps.task })) }] }));
   cleanups.push(() => stopTask(agentId));

@@ -139,7 +139,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       `Run these app tasks (installs and project scripts) (${parts.sandbox.unsandboxedCommands.map((c) => `\`${c}\``).join(", ")}) with the \`tack\` tool \`run_task\`, passing the plain command.`,
       "Don't run them through Bash, where network or TLS fails.",
       "If `run_task` fails, report the exact command and output.",
-    ] : []),
+      "Commands not listed run in your own shell.",
+    ] : ["`run_task` has no allowed commands in this project, so run tests, typecheck and lint in your own shell."]),
     ...(parts.runtime === "claude" ? [
       "Bun (`bun run`, `bun test`, `bunx`) can't start in this sandbox (`CouldntReadCurrentDirectory`) unless that exact command is listed above, because the sandbox blocks reading the worktree's parent directories. Do not retry; report which bun commands you couldn't run.",
       ...(parts.pathUnreadable?.length ? [`These PATH directories are unreadable in the sandbox, so tools in them won't run: ${parts.pathUnreadable.join(", ")}. The human can add them (or a parent such as ~/.nvm) to agentSandbox.readPaths.`] : []),
@@ -210,6 +211,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
           "Do NOT push and do NOT call `gh` or the GitHub API — Tack pushes your",
           "commits to the PR (non-force) and posts your replies. Leave the working tree",
           "clean when possible.",
+          "If you can't finish, commit your partial work and say what's left.",
+          "Never revert, delete or stash work you've written to leave a clean tree.",
           ...signingGuidance,
           ...commitGuidance,
         ].join("\n")
@@ -220,6 +223,9 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
           "with clear messages (several commits are fine). Do NOT open a pull request and do",
           "NOT push — the supervisor reviews every agent's work and opens the PRs itself.",
           "Leave the working tree clean when possible.",
+          "If you can't finish the task, or a check can't run, keep implementing what you can.",
+          "Commit your partial work and say clearly in your final message what's done, what's left and what couldn't be verified.",
+          "Never revert, delete or stash work you've written to leave a clean tree.",
           ...signingGuidance,
           ...commitGuidance,
         ].join("\n"),
