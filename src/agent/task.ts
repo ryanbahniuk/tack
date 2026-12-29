@@ -10,7 +10,11 @@ import { primaryWorktreePath } from "../worktree/worktree";
 import { LOGS_DIR } from "../paths";
 
 export function validateTaskCommand(command: string, allowed: string[]): string[] {
-  const reject = () => { throw new Error(`Invalid task command. Allowed entries: ${allowed.join(", ") || "(none)"}`); };
+  const reject = () => {
+    const shown = command.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim().slice(0, 200);
+    const entries = allowed.length ? `Allowed entries: ${allowed.join(", ")}` : "Allowed entries: none configured for this project";
+    throw new Error(`Invalid task command \`${shown}\`. ${entries}. run_task only runs those listed commands; run anything else (tests, typecheck, lint) in your own shell. If your shell can't run it because of the sandbox, report the exact command in your final message so the human can add it to agentSandbox.unsandboxedCommands, and keep working.`);
+  };
   if (/[\x00-\x1f\x7f-\x9f;&|<>$`(){}\\'"*?~]/.test(command)) reject();
   const argv = command.trim().split(/\s+/).filter(Boolean);
   if (!argv.length) reject();

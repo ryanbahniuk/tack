@@ -43,7 +43,20 @@ test("installer prefixes match whole argv words and allow package arguments", ()
   for (const command of ["bundle exec rake", "bundler update", "bundle updates", "bundle", ""]) {
     expect(() => validateTaskCommand(command, ["bundle update"])).toThrow("Allowed entries: bundle update");
   }
-  expect(() => validateTaskCommand("npm ci", [])).toThrow("Allowed entries: (none)");
+  expect(() => validateTaskCommand("npm ci", [])).toThrow("Allowed entries: none configured for this project");
+});
+
+test("rejection names the command and tells the agent to use its own shell", () => {
+  const none = () => validateTaskCommand("  bun test\n", []);
+  expect(none).toThrow("`bun test`");
+  expect(none).toThrow("none configured for this project");
+  expect(none).toThrow("in your own shell");
+  expect(none).toThrow("agentSandbox.unsandboxedCommands");
+  expect(() => validateTaskCommand("bun test", ["bundle update", "npm ci"])).toThrow("Allowed entries: bundle update, npm ci");
+  let message = "";
+  try { validateTaskCommand("x".repeat(500), []); } catch (e) { message = (e as Error).message; }
+  expect(message).toContain("x".repeat(200));
+  expect(message).not.toContain("x".repeat(201));
 });
 
 test("installer validation rejects metacharacters, every ASCII control and executable paths", () => {
