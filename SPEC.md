@@ -1731,68 +1731,46 @@ Review-only PR links use `link_pr` with `review: true`, including for fork PRs. 
 
 ## Remote hosts
 
-Each host owns its sessions, worktrees, credentials, and processes. The local Tack mirrors
-state over MCP on SSH stdio; it never shares the local database or worktrees. Hosts are
-configured by name and SSH alias, with optional remote Tack binary and home. No listening
-port is required; `tack host serve` (below) only keeps the box's own background duties running.
+The laptop owns sessions, the database, supervisor, logs and artifacts. Eligible agents
+run on `agentHost` by default; supervisor, monitor, verification and screenshot sessions,
+manual workspaces, projections, connectors, summaries and ops remain local. Projects
+without a GitHub repo are local. Persona placement is `auto`, `local`, or `remote`;
+projects support `auto` and `local`. Agent rows record `placement`, `placement_host`,
+`placement_reason` and `remote_worktree_path`; placement and fallback also record a
+session status event.
 
-Protocol version 2 retains the read allowlist: `get_server_info`, `list_sessions`,
-`get_session`, `list_agents`, `get_agent`, `read_agent_status`, `read_shared_context`,
-`list_prs`, and `read_pr_feedback`. A protocol 1 host is refused with an upgrade message;
-other hosts continue to reconcile independently. Artifact resources expose agent diff, output,
-prompt and shared-context versions through path-free `tack://` URIs, capped at 1 MiB.
+The laptop launches `tack __agent-exec` over SSH stdio. Protocol v3 is NDJSON, with
+stdout reserved for frames. Laptop frames are `hello`, `ensure_project`, `prepare`,
+`run`, `rpc_result`, `cancel` and `cleanup`. Box frames are `hello` (including runtime
+versions), `project`, `prepared`, `phase`, `event`, `log`, `rpc`, `finished` and
+`error`. Prepare supports fresh, PR, review PR, pushed branch and continuation. Each
+agent gets a box worktree and branch. Run sends the model and pricing, DB-derived
+context inputs, posture and sandbox overlay; the box resolves runtime binaries, computes
+environment context, merges its own sandbox, and writes the context file. EOF aborts
+the runtime; cancel aborts and parks before `finished`. Leftovers are parked as unsigned
+WIP commits.
 
-Remote writes start paid runs and execute code on the host. An SSH-authenticated laptop
-can use the exact write allowlist: `create_session`, `continue_agent`, `stop_agent`, and
-`stop_session`. Stops preserve worktrees and history. Creates carry a unique client request
-ID so a timeout retry returns the same session. Agent and session actions are scoped to the
-owning host. `tack session create --host <name> "<problem>"` creates remotely; the dashboard
-offers host selection and confirms remote stop and continue actions. Preflight reports
-configured projects. The mirror reconciles immediately after a write, retains last-known rows
-for unreachable hosts, and never deletes orphaned rows.
+A 0600 Unix socket connects the box's `__agent-relay` and `__gate-relay` to the executor.
+Coordination tools use shared schemas and an allowlist; `run_task` runs on the box in the
+worktree under the merged sandbox, while other calls and gate checks reach the laptop
+using the runner's own IDs. Gate relay errors fail closed. No TCP listener is opened.
 
-`create_session` also carries optional `project_sources` (name, GitHub `repo`, description, metadata, `frontend`, `prWatch`; never `boot`, `agentSandbox` or paths). Sources not already on the host (matched by GitHub owner/repo) become that session's pending projects and are cloned and added to the host config only when the session first uses them; existing host projects always win. A fresh box needs only `tack host serve`, which scaffolds the starter config.
+The laptop holds the project primary lock throughout a remote run. It parks a checked-out
+branch and detaches the primary before pushing its tip to the box. After completion or
+best effort on failure, it fetches the box branch and uses compare-and-swap to update the
+local branch; dirty checked-out branches and CAS misses fail. Diffs are computed locally,
+and the agent's local worktree path points at the primary. PR fixes fast-forward the local
+PR head before the existing push flow.
 
-Interactive attach uses the user's SSH login and `tack session resume <id> --host <name>`.
-It runs the remote Tack's own `session resume` with a terminal;
-SSH authentication prompts remain available. The dashboard opens selected remote sessions the
-same way, and interactive remote creation attaches after the session is created. When the local
-terminal is inside tmux, an environment marker makes the remote status hint show the doubled
-prefix. Detaching returns to the local terminal or dashboard.
+Auto placement falls back locally on pre-run failures, recording the stage and reason.
+A known-down host is skipped for 60 seconds. A lost run reconnects twice with 5- and
+10-second delays, then starts a fresh local conversation on the last synced branch or
+base. `remote` placement never falls back; runtime task failure is not a placement
+failure. Continuations stick to their placement when possible. Session archive and delete
+send best-effort box cleanup. An approximately 60-second hello health ping updates
+`remote_hosts`; dashboard badges, per-host counts and health read local state.
 
-`tack host serve` is the entry point for hosting on a box, typically headless Linux. It requires a
-config and prints a readiness report: Tack version, hostname, `TACK_HOME`, configured
-projects, claude and codex (resolved the way runs resolve them, or any managed install),
-git and `gh auth status`, then the laptop-side
-`tack host add` / `tack host check` hint. Ready means the preflight rule: git, gh logged
-in, a writable or creatable `TACK_HOME`, and at least one of claude or codex.
-`tack host serve --check` prints the report and exits 1 when not ready; it takes no lock and
-writes no pid file. Without `--check` it daemonizes by default: it exits 1 naming the pid and
-log when `TACK_HOME/serve.pid` records a live serve; otherwise it rotates `logs/serve.log` to
-`serve.log.1` when over 10 MB, spawns itself detached (`setsid`) as `host serve --foreground`
-with stdout and stderr appended to that log, waits about 2s for the child to record its pid,
-prints `tack host serve running in the background (pid N); log: <path>` and exits 0, or
-prints the log tail and exits 1 when the child died. Not-ready readiness warns but still
-starts. `--foreground`, or `INVOCATION_ID` being set (systemd), instead runs the background
-duties in the foreground with short timestamped lifecycle
-lines (start, lock wait, acquire, reload, stop) and no other output. The foreground process
-claims `TACK_HOME/serve.pid`, JSON `{ pid, startedAt, log }`, with an exclusive create (a dead
-pid, its own pid or garbage is stale and taken over), refuses with exit 1 while another live
-serve holds it, including one waiting on a dashboard's duties lock, and removes it on exit only
-if it still records its pid. `tack host serve stop` sends SIGTERM and waits up to 30s (exit 0 when
-stopped or not running, 1 on timeout); `status` shows pid, start time, log, and whether it runs
-duties or waits for the lock held by a dashboard (exit 1 when not running); `reload` sends
-SIGHUP; `logs [-n N] [-f]` tails the log. A serve started without a pid file (an older tack) is found through the `serve`-kind holder of `duties.lock`, so daemon start refuses and `stop`, `status` and `reload` act on it. The pid file is claimed only after the duties lock has not refused, so a refused serve never publishes it. SIGINT or SIGTERM stops
-the duties, releases the lock and exits 0; SIGHUP reloads the config and restarts the duties,
-keeping the old ones when the new config fails to load. It needs no tmux or TTY, opens no
-port and leaves the SSH stdio transport and protocol unchanged.
-
-Background duties run in exactly one process per `TACK_HOME`, the holder of
-`TACK_HOME/duties.lock`: JSON `{ pid, kind: "serve" | "dashboard", startedAt }`, created
-with an exclusive create. A lock whose pid is dead, or that is unreadable, is stale and
-taken over. Holders remove only a lock that still records their pid. A second `tack host serve`
-facing a live serve refuses and exits non-zero. `tack host serve` facing a dashboard waits,
-retrying every 10s, and takes over on release or staleness. A dashboard facing serve skips
-duties without an error and retries the same way. Duties keep writing `ghMissing` and
-`jiraUnavailable` to the shared dashboard state, so a dashboard on a box running serve
-still shows them.
+`tack host add` and `tack host check` use the v3 hello. `tack host serve` is optional
+and runs background duties; it is not needed for agent execution. The former box-owned
+session commands, remote MCP server, attach flow, pending projects, dashboard host view
+and replica tables have been removed. Access old box-owned sessions using SSH on the box.

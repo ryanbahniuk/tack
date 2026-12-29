@@ -63,7 +63,7 @@ export function approveRunFlag(flagId: string, deps: { spawn?: typeof spawnAgent
     setAgentStatus(agent.id, "stopped");
     return { agentId: agent.id, outcome: "stopped" };
   }
-  const conversation = Boolean(agent.resume_ref && agent.model && agent.worktree_path && existsSync(agent.worktree_path));
+  const conversation = Boolean(agent.resume_ref && agent.model && (agent.placement === "remote" ? agent.remote_worktree_path : agent.worktree_path && existsSync(agent.worktree_path)));
   if (conversation && queueContinuation(agent.session_id, agent.id, FLAG_APPROVED_INSTRUCTION, agent.model!, ["flagged"])) {
     spawn(agent.session_id, agent.id);
     return { agentId: agent.id, outcome: "continued" };

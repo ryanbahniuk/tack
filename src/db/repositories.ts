@@ -1,4 +1,4 @@
-import type { RemoteAgent, RemotePr, RemoteSession, ServerInfo } from "../remote/protocol";
+import type { ServerInfo } from "../remote/protocol";
 import { writeTodoBody } from "../artifacts/store";
 import type { Database } from "bun:sqlite";
 import { getDb } from "./connection";
@@ -126,6 +126,10 @@ export interface SessionRow {
 }
 
 export interface AgentRow {
+  placement: "local" | "remote" | null;
+  placement_host: string | null;
+  placement_reason: string | null;
+  remote_worktree_path: string | null;
   continues_agent_id: string | null;
   continuation_prompt_ref: string | null;
   continuation_started_at: string | null;
@@ -737,6 +741,11 @@ export function setAgentStatus(id: string, status: AgentStatus): void {
 /** The structured review lives in an artifact, separate from normal agent output. */
 export function setAgentReviewRef(id: string, ref: string): void {
   getDb().prepare(`UPDATE agents SET review_ref = ?, updated_at = ? WHERE id = ?`).run(ref, nowIso(), id);
+}
+
+export function setAgentPlacement(id: string, placement: "local" | "remote", host: string | null, reason: string | null): void {
+  getDb().prepare(`UPDATE agents SET placement = ?, placement_host = ?, placement_reason = ?, updated_at = ? WHERE id = ?`)
+    .run(placement, host, reason, nowIso(), id);
 }
 
 export function setAgentWorktree(id: string, worktreePath: string, branch: string): void {
@@ -2143,7 +2152,7 @@ export function deleteProjection(id: string): void {
 }
 
 // ---------------------------------------------------------------------------
-// Remote mirror: a read-only cache of other hosts, keyed by (origin_host, id)
+// Remote host health
 // ---------------------------------------------------------------------------
 
 export interface RemoteHostRow {
@@ -2158,23 +2167,6 @@ export interface RemoteHostRow {
   remote_tack_home: string | null;
   updated_at: string;
 }
-
-interface MirrorOrigin {
-  origin_host: string;
-  mirror: 1;
-}
-
-export type MirrorSessionRow = MirrorOrigin & Omit<RemoteSession, "live" | "working"> & {
-  live: number;
-  working: number;
-  last_seen_at: string;
-  sync_error: string | null;
-  /** Set when a successful sync no longer lists the session. Rows are never deleted. */
-  orphaned_at: string | null;
-  children_version: string | null;
-};
-export type MirrorAgentRow = MirrorOrigin & RemoteAgent & { session_id: string };
-export type MirrorPrRow = MirrorOrigin & RemotePr & { session_id: string };
 
 export function saveRemoteHost(input: {
   name: string;
@@ -2199,67 +2191,6 @@ export function saveRemoteHost(input: {
 
 export function listRemoteHosts(): RemoteHostRow[] {
   return getDb().prepare(`SELECT * FROM remote_hosts ORDER BY name`).all() as RemoteHostRow[];
-}
-
-/** `children` null keeps the mirrored agents and PRs as they are. */
-export function upsertMirrorSession(
-  host: string,
-  s: RemoteSession,
-  children: { agents: RemoteAgent[]; prs: RemotePr[] } | null,
-  seenAt: string,
-  error: string | null = null,
-): void {
-  const db = getDb();
-  const insert = (table: string, row: Record<string, string | number | null>) => {
-    const columns = Object.keys(row);
-    db.prepare(`INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
-      .run(...Object.values(row));
-  };
-  db.transaction(() => {
-    db.prepare(
-      `INSERT INTO mirror_sessions (origin_host, id, title, status, runtime, supervisor_model, cost, live, working,
-         awaiting_reason, created_at, updated_at, archived_at, last_seen_at, sync_error, orphaned_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-       ON CONFLICT (origin_host, id) DO UPDATE SET title = excluded.title, status = excluded.status,
-         runtime = excluded.runtime, supervisor_model = excluded.supervisor_model, cost = excluded.cost,
-         live = excluded.live, working = excluded.working, awaiting_reason = excluded.awaiting_reason,
-         created_at = excluded.created_at, updated_at = excluded.updated_at, archived_at = excluded.archived_at,
-         last_seen_at = excluded.last_seen_at, sync_error = excluded.sync_error, orphaned_at = NULL`,
-    ).run(host, s.id, s.title, s.status, s.runtime, s.supervisor_model, s.cost, s.live ? 1 : 0, s.working ? 1 : 0,
-      s.awaiting_reason, s.created_at, s.updated_at, s.archived_at, seenAt, error);
-    if (!children) return;
-    const key = { origin_host: host, session_id: s.id };
-    db.prepare(`DELETE FROM mirror_agents WHERE origin_host = ? AND session_id = ?`).run(host, s.id);
-    db.prepare(`DELETE FROM mirror_prs WHERE origin_host = ? AND session_id = ?`).run(host, s.id);
-    for (const agent of children.agents) insert("mirror_agents", { ...agent, ...key });
-    for (const pr of children.prs) insert("mirror_prs", { ...pr, ...key });
-    db.prepare(`UPDATE mirror_sessions SET children_version = ? WHERE origin_host = ? AND id = ?`).run(s.updated_at, host, s.id);
-  })();
-}
-
-export function markMirrorOrphans(host: string, presentIds: string[], at: string): void {
-  getDb().prepare(
-    `UPDATE mirror_sessions SET orphaned_at = ?, live = 0, working = 0, sync_error = NULL
-     WHERE origin_host = ? AND orphaned_at IS NULL AND id NOT IN (SELECT value FROM json_each(?))`,
-  ).run(at, host, JSON.stringify(presentIds));
-}
-
-export function markMirrorHostError(host: string, error: string | null): void {
-  getDb().prepare(`UPDATE mirror_sessions SET sync_error = ? WHERE origin_host = ?`).run(error, host);
-}
-
-export function listMirrorSessions(): MirrorSessionRow[] {
-  return getDb().prepare(`SELECT * FROM mirror_sessions ORDER BY created_at DESC, origin_host`).all() as MirrorSessionRow[];
-}
-
-export function listMirrorAgents(host: string, sessionId: string): MirrorAgentRow[] {
-  return getDb().prepare(`SELECT * FROM mirror_agents WHERE origin_host = ? AND session_id = ? ORDER BY created_at`)
-    .all(host, sessionId) as MirrorAgentRow[];
-}
-
-export function listMirrorPrs(host: string, sessionId: string): MirrorPrRow[] {
-  return getDb().prepare(`SELECT * FROM mirror_prs WHERE origin_host = ? AND session_id = ? ORDER BY created_at`)
-    .all(host, sessionId) as MirrorPrRow[];
 }
 
 export interface RunFlagRow {

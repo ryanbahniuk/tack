@@ -8,7 +8,7 @@ import { loadConfig } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { remoteShellWord, sshArgs } from "../src/remote/client";
 import { preflightHost, preflightScript, type SshRunner } from "../src/remote/preflight";
-import { box, fakeTransport, host } from "./remote-fake";
+import { fakeHello, host } from "./remote-fake";
 
 const output = (values: Record<string, string>) =>
   Object.entries(values).map(([k, v]) => `tack-preflight:${k}=${v}`).join("\n");
@@ -21,12 +21,11 @@ test("preflight reports each check over an injected ssh, ignoring login noise", 
     seen.push(args);
     return { code: 0, stdout: `Welcome to the box\n${output(healthy)}\n`, stderr: "" };
   };
-  const report = await preflightHost(host("devbox"), { ssh, client: { transport: fakeTransport({ devbox: box([], { projects: ["app", "web"] }) }) } });
+  const report = await preflightHost(host("devbox"), { ssh, transport: fakeHello({ claude: true }) });
   expect(report.ok).toBe(true);
   expect(report.checks.map((c) => [c.label, c.ok])).toEqual([
-    ["ssh", true], ["tack", true], ["claude", true], ["codex", false], ["git", true], ["gh auth", true], ["TACK_HOME", true], ["remote MCP", true], ["projects", true],
+    ["ssh", true], ["tack", true], ["claude", true], ["codex", false], ["git", true], ["gh auth", true], ["TACK_HOME", true], ["agent exec", true], ["grok", false],
   ]);
-  expect(report.checks.find((c) => c.label === "projects")?.detail).toBe("app, web");
   expect(seen[0]!.slice(-3)).toEqual(["--", "devbox", "sh -s"]);
 });
 
@@ -36,10 +35,10 @@ test("preflight reports ssh failures and incompatible versions", async () => {
 
   const old = await preflightHost(host("old"), {
     ssh: async () => ({ code: 0, stdout: output(healthy), stderr: "" }),
-    client: { transport: fakeTransport({ old: box([], { protocolVersion: 1 }) }) },
+    transport: fakeHello({ protocolVersion: 1, claude: true }),
   });
   expect(old.ok).toBe(false);
-  expect(old.checks.at(-1)).toMatchObject({ label: "remote MCP", ok: false, detail: "version-mismatch: upgrade remote tack to protocol 2" });
+  expect(old.checks.at(-1)).toMatchObject({ label: "agent exec", ok: false, detail: "remote protocol 1, local 3" });
 });
 
 test("the preflight script is valid sh and creates nothing", () => {
@@ -60,7 +59,7 @@ test("remote words are quoted, with ~ meaning the remote home", () => {
   expect(remoteShellWord("~/.tack")).toBe(`"$HOME"'/.tack'`);
   expect(remoteShellWord("a'; rm -rf /")).toBe(`'a'\\''; rm -rf /'`);
   expect(sshArgs({ name: "n", ssh: "alias", remoteTackHome: "~/t", remoteTackBin: "/opt/tack" }).slice(-3))
-    .toEqual(["--", "alias", `env TACK_HOME="$HOME"'/t' '/opt/tack' __remote-mcp`]);
+    .toEqual(["--", "alias", `env TACK_HOME="$HOME"'/t' '/opt/tack' __agent-exec`]);
 });
 
 test("hosts config is added in place and rejects duplicates, option-like aliases and unknown keys", async () => {

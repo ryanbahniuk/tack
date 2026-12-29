@@ -1,25 +1,28 @@
 import React, { useEffect, useState } from "react";
 import { isManualWorkspace } from "../../db";
 import { Box, Text, useInput } from "ink";
-import { getSession } from "../../db";
-import { useRemoteMirror, hostStatusLine } from "../remote-panel";
-import { launcherAlive } from "../../dashboard/handoff-request";
+import { getSession, listRemoteHosts } from "../../db";
 import { HOLD_HINT, KEY_HINT, focusHint } from "../dashboard-focus";
 import { useSessionActions } from "./actions";
 import { Footer, footerHeight, handleGlobalKey, handleNavigation, type ViewProps } from "./common";
 import { StatusLine } from "./components";
-import { prHasConflicts, prStateDisplay, usd, wrapTitle } from "./format";
+import { prHasConflicts, prStateDisplay, usd, wrapTitle, relativeTime, oneLine, placementCounts } from "./format";
 import { layoutOf, useKeyBar, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
 import { TITLE_INDENT, sessionRowLines, windowSessionLines } from "./session-rows";
 import type { View } from "./data";
 import { TicketsView } from "./tickets";
 import { TodosView } from "./todos-view";
-import { RemoteView } from "./remote-view";
 
-export function SessionsView({ config, host, initialNotice, remoteOptions, tile = "sessions" }: ViewProps & { tile?: "sessions" | "hold" }) {
+export function SessionsView({ config, host, initialNotice, tile = "sessions" }: ViewProps & { tile?: "sessions" | "hold" }) {
   const size = useTerminalSize();
   const [state, update] = useShared();
   const visible = useVisible(host);
+  const [, setHealthTick] = useState(0);
+  useEffect(() => {
+    if (!config?.agentHost || !visible) return;
+    const timer = setInterval(() => setHealthTick(n => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [config?.agentHost, visible]);
   const showArchived = state.showArchived ?? false;
   const range = state.range ?? "30d";
   const { rows, refresh } = useRows(config, showArchived, visible);
@@ -35,15 +38,14 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
   const stored = state.sessionId && !rows.some((r) => r.session.id === state.sessionId) ? getSession(state.sessionId) : undefined;
   const orphaned = !rows.some((r) => r.session.id === state.sessionId) && (!stored || stored.status === "archived" && !showArchived);
   useEffect(() => { if (tile === "sessions" && selected && orphaned) select(selected.session.id); }, [orphaned, selected?.session.id]);
-  const [inline, setInline] = useState<"tickets" | "todos" | "remote" | null>(null);
+  const [inline, setInline] = useState<"tickets" | "todos" | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [scroll, setScroll] = useState(0);
   useEffect(() => { setExpandedId(null); setScroll(0); }, [selected?.session.id, layout]);
-  const remote = useRemoteMirror(tile === "sessions" ? config?.hosts : undefined, remoteOptions, () => !launcherAlive());
-  const open = (view: "tickets" | "todos" | "remote") => { if (!host.openWindow(view)) setInline(view); };
+  const open = (view: "tickets" | "todos") => { if (!host.openWindow(view)) setInline(view); };
   const actions = useSessionActions({ view: tile, config, host, rows, refresh, selected, state, update, height: size.rows, visible, initialNotice });
   actions.setOpenTickets(() => open("tickets"));
-  const sessionKeys = config?.hosts?.length ? `${KEY_HINT} · H remote` : KEY_HINT;
+  const sessionKeys = KEY_HINT;
   useKeyBar(host, tile === "hold" ? HOLD_HINT : sessionKeys);
 
   useInput((input, key) => {
@@ -97,7 +99,6 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
   if (actions.modal) return actions.modal;
   if (inline === "tickets") return <TicketsView config={config} host={host} onBack={() => setInline(null)} />;
   if (inline === "todos") return <TodosView config={config} host={host} onBack={() => setInline(null)} />;
-  if (inline === "remote") return <RemoteView config={config} host={host} remoteOptions={remoteOptions} onBack={() => setInline(null)} />;
 
   const { frame, confirmText, sessionStatus, shownGlobal } = actions;
   const statRows = board ? rows.filter((v) => !onHold(v)) : rows;
@@ -113,8 +114,7 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
   const keyHint = `${KEY_HINT}${paned ? focusHint(state.prefix, state.nested) : ""}`;
   const showHint = !host.inDashboard && tile === "sessions" && (!board || size.rows >= 16);
   const footer = [
-    ...remote.hosts.map((h) => hostStatusLine(h, remote.sessions).slice(0, Math.max(1, size.columns - 1))),
-    ...(confirmText ? [confirmText] : showHint ? [remote.hosts.length ? `${keyHint} · H remote` : keyHint] : []),
+    ...(confirmText ? [confirmText] : showHint ? [keyHint] : []),
   ];
   const title = effective === "list" ? "list-only" : effective;
   const headerParts = [
@@ -135,7 +135,9 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
   const headerRows = tile === "hold" ? host.inDashboard ? 0 : 1 : Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth);
   const labelRows = board && tile === "sessions" && !host.inDashboard ? 1 : 0;
   const footerRows = footer.length ? footerHeight(footer, size.columns) + 1 : 0;
-  const budget = Math.max(0, size.rows - 1 - headerRows - (shownGlobal ? 1 : 0) - labelRows - footerRows);
+  const health = config?.agentHost ? listRemoteHosts().find(h => h.name === config.agentHost) : undefined;
+  const healthLine = config?.agentHost && tile === "sessions" ? `${config.agentHost}: ${health?.status ?? "unknown"}${health ? ` · ${relativeTime(health.last_seen_at ?? health.updated_at)}` : ""}${health?.status === "unreachable" && health.sync_error ? ` · ${oneLine(health.sync_error, 100)}` : ""}` : null;
+  const budget = Math.max(0, size.rows - 1 - headerRows - (shownGlobal ? 1 : 0) - (healthLine ? 1 : 0) - labelRows - footerRows);
 
   const card = (v: View, available: number) => {
     const expanded = expandedId === v.session.id;
@@ -150,7 +152,7 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
     ];
     const body = expanded ? full.slice(1) : [
       ...wrapTitle(v.session.title ?? "", innerWidth - TITLE_INDENT.length, 2).map((line, i) => <Text key={i} dimColor>{TITLE_INDENT}{line}</Text>),
-      <Text key="agents">{TITLE_INDENT}{v.shownAgents.length ? <>agents {v.shownAgents.length}{groups.filter(g => g.count).map(g => <Text key={g.label} color={g.color}> · {g.count} {g.label}</Text>)}</> : "no agents"}</Text>,
+      <Text key="agents">{TITLE_INDENT}{v.shownAgents.length ? <>agents {v.shownAgents.length}{placementCounts(v.agents, !!config?.agentHost) ? ` · ${placementCounts(v.agents, true)}` : ""}{groups.filter(g => g.count).map(g => <Text key={g.label} color={g.color}> · {g.count} {g.label}</Text>)}</> : "no agents"}</Text>,
       ...(v.prs.length ? [<Text key="prs">{TITLE_INDENT}PRs {v.prs.length}{v.prs.map(pr => {
         const { glyph, color, label } = prStateDisplay(pr.state);
         return <React.Fragment key={pr.id}> · #{pr.number ?? "?"} <Text color={color}>{glyph} {label}</Text>{prHasConflicts(pr) && <Text color="red"> ⚠ conflicts</Text>}</React.Fragment>;
@@ -193,6 +195,7 @@ export function SessionsView({ config, host, initialNotice, remoteOptions, tile 
   return (
     <Box flexDirection="column" width={size.columns} maxHeight={Math.max(0, size.rows - 1)} overflowY="hidden">
       {header}
+      {healthLine ? <Text dimColor wrap="truncate">{healthLine}</Text> : null}
       {shownGlobal ? <StatusLine status={shownGlobal} frame={frame} /> : null}
       {labelRows ? <Text bold>Sessions</Text> : null}
       {list.length === 0 && <Text dimColor wrap="truncate">{empty}</Text>}

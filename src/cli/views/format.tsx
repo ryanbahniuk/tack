@@ -203,3 +203,19 @@ export function agentViewTarget(a: AgentRow, exists: (path: string) => boolean):
   const ref = refs.find((path): path is string => !!path && exists(path));
   return ref ? { kind: "page", ref } : { kind: "none" };
 }
+
+export function placementBadge(agent: AgentRow, enabled: boolean): string {
+  if (!enabled || !agent.placement) return "";
+  return agent.placement === "remote" ? `@${agent.placement_host ?? "remote"}` : agent.placement_reason?.startsWith("fallback") ? "@local↩" : "@local";
+}
+
+export function placementCounts(agents: AgentRow[], enabled: boolean): string {
+  if (!enabled) return "";
+  const counts = new Map<string, number>();
+  for (const a of agents) {
+    if (a.status !== "running" || !a.placement) continue;
+    const name = a.placement === "remote" ? a.placement_host ?? "remote" : "local";
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts].map(([name, count]) => `${name} ${count}`).join(" · ");
+}

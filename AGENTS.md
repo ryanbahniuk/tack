@@ -34,9 +34,9 @@ collisions (SPEC §7).
 ```
 bin/tack.ts              CLI entry (citty) + hidden __mcp / __supervisor-mcp / __run-agent
 src/config/              schema, load, starter template
-src/remote/              remote hosts over SSH: protocol (allowlist, version check), mcp-server (`__remote-mcp`, read-only), client (one per host, backoff), mirror (read-only cache), preflight (`tack host add|check`, shared readiness rule `preflightOk`)
+src/remote/              SSH agent executor, protocol, relays, materialization, health and preflight
 src/serve/               `tack host serve`: readiness report (`--check`), the foreground duties loop (signals, lifecycle logs), `serve.pid` (`pidfile.ts`) and the detached daemon with `stop`/`status`/`reload` (`daemon.ts`)
-src/duties/              index.ts (background duties: PR/Jira refresh + watcher restarts, monitors, base cache, remote mirror polling), lock.ts (`duties.lock` pid lock, `startExclusiveDuties`)
+src/duties/              index.ts (background duties: PR/Jira refresh + watcher restarts, monitors, base cache, remote host health pings), lock.ts (`duties.lock` pid lock, `startExclusiveDuties`)
 src/boot/                session worktree boot recipes, execution, locks, and `boot.dependsOn` closure (dependencies.ts; dependency checkouts of the default branch under `<worktrees>/<session>/deps/<project>`)
 src/db/                  connection, migrate (schema), repositories, index
 src/runtimes/            types (Runtime/AgentEvent), claude.ts, codex.ts, grok.ts, proc.ts, pricing.ts, pricing-sync.ts (models.dev), resolve.ts, install.ts
@@ -203,27 +203,14 @@ Session projections (`src/projection/`, SPEC "Projections") publish a session's 
 
 ## Remote hosts
 
-`hosts` entries are other machines running their own Tack, mirrored read-only over
-`ssh <alias> tack __remote-mcp` (SPEC "Remote hosts"). Protocol v2 supports remote writes. The exact write allowlist is `create_session`,
-`continue_agent`, `stop_agent`, and `stop_session`. Stops preserve history and worktrees.
-Creates use durable client request IDs. Mirrors live in `mirror_*` tables keyed by
-`(origin_host, id)`, never in the local session tables. Read tools use the
-`REMOTE_TOOLS` allowlist; bump `REMOTE_PROTOCOL_VERSION` when a response shape changes
-incompatibly. Interactive attach runs the remote Tack’s `session resume` over `ssh -t`, independent of remote writes; a marker adjusts only the nested tmux status hint. Tests inject the transport and ssh runner; never run real ssh.
-
-`create_session` accepts optional `project_sources` (`ProjectSourceSchema`: name, github `repo`, description, metadata, frontend, prWatch; max 500; built locally by `projectSources`). The host stores the not-yet-present ones per session (`src/remote/pending.ts`, JSON under `TACK_HOME/pending-projects`), shows them in that session's project list suffixed "(cloned on first sync)", and `materializeProject` (`src/remote/materialize.ts`) clones and appends them to the config on first use (`sync_projects` or any tool naming the project). Hosts only ever add projects; `ensureStarterConfig` lets `host serve` and `__remote-mcp` work on a box with no `tack init`. Tests inject the runner, lock paths and signals.
-
-`tack host serve` (`src/serve/`) is how a headless box runs its background duties: it prints
-a readiness report (same rule as preflight, via `preflightOk`) and by default respawns
-itself detached as `host serve --foreground` (log `TACK_HOME/logs/serve.log`), so it survives
-logout; `--foreground`, or `INVOCATION_ID` (systemd), runs the duties in the foreground until
-SIGINT/SIGTERM, and SIGHUP reloads config. The foreground process claims `TACK_HOME/serve.pid`
-(`{ pid, startedAt, log }`, exclusive create) and refuses while another live serve holds it;
-`tack host serve stop|status|reload|logs` act on that pid. It opens no port and leaves the
-protocol alone. Periodic work stays in the shared starter (`src/duties/index.ts`) and
-runs only in the holder of `TACK_HOME/duties.lock` (`startExclusiveDuties`): a second
-serve refuses, serve waits out a dashboard holder, a dashboard skips duties while serve
-holds the lock. Tests inject the lock and pid-file paths, pid liveness, spawn, sleep, duties starter and signals.
+The laptop owns session state and runs supervisors. `agentHost` places eligible agents
+on a box using `__agent-exec` protocol v3; auto placement falls back locally, while
+remote-only placement fails. The box streams normalized events and relays coordination
+and gate checks to the laptop. `run_task` runs in the box worktree under its merged
+sandbox; the gate relay fails closed. Push before running and fetch plus CAS afterward;
+keep the local primary lock and compute diffs locally. Tests inject SSH, git and runtimes.
+`tack host add` and `tack host check` preflight the host; `tack host serve` is optional
+and runs background duties under `duties.lock` without opening a port.
 
 ## Boot worktree selection
 

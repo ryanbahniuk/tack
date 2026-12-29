@@ -687,6 +687,17 @@ const migrations: Migration[] = [
       PRIMARY KEY (session_id, name)
     );
   `, addColumns: [{ table: "run_flags", column: "excerpt_ref", type: "TEXT" }] },
+  { version: 52, name: "agent_placement", sql: "", addColumns: [
+    { table: "agents", column: "placement", type: "TEXT CHECK (placement IN ('local', 'remote'))" },
+    { table: "agents", column: "placement_host", type: "TEXT" },
+    { table: "agents", column: "placement_reason", type: "TEXT" },
+    { table: "agents", column: "remote_worktree_path", type: "TEXT" },
+  ] },
+  { version: 53, name: "remove_remote_mirrors", sql: `
+    DROP TABLE IF EXISTS mirror_agents;
+    DROP TABLE IF EXISTS mirror_prs;
+    DROP TABLE IF EXISTS mirror_sessions;
+  ` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

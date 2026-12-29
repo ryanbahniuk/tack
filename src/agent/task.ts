@@ -61,6 +61,8 @@ export interface TaskDeps {
   loadConfig: () => Promise<TackConfig>;
   spawn?: TaskSpawner;
   timeoutMs?: number;
+  logPath?: string;
+  box?: { worktreePath: string; access: "read" | "write"; network: "none" | "sandbox"; unsandboxedCommands: string[] };
 }
 
 export const TASK_TIMEOUT_MS = 20 * 60_000;
@@ -74,25 +76,26 @@ export async function runAgentTask(sessionId: string, agentId: string, command: 
   active.set(agentId, () => { cancelled = true; });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const agent = getAgent(agentId);
-    if (!agent || agent.session_id !== sessionId || agent.workspace_type === "screenshot") throw new Error("Task requires a worktree agent in this session.");
-    if (!agent.worktree_path) throw new Error("Agent has no worktree_path for the task.");
-    if (agent.worktree_path === primaryWorktreePath(sessionId, agent.project_name) &&
+    const agent = deps.box ? null : getAgent(agentId);
+    if (!deps.box && (!agent || agent.session_id !== sessionId || agent.workspace_type === "screenshot")) throw new Error("Task requires a worktree agent in this session.");
+    const worktreePath = deps.box?.worktreePath ?? agent?.worktree_path;
+    if (!worktreePath) throw new Error("Agent has no worktree_path for the task.");
+    if (agent && worktreePath === primaryWorktreePath(sessionId, agent.project_name) &&
         getPrimaryLock(sessionId, agent.project_name)?.holder_agent_id !== agentId)
       throw new Error("This agent no longer holds its primary worktree lock, so it can't run tasks there.");
-    const config = await deps.loadConfig();
-    const permissions = agentPersona(config, agent).permissions;
+    const config = deps.box ? null : await deps.loadConfig();
+    const permissions = deps.box ?? agentPersona(config!, agent!).permissions;
     if (permissions.access !== "write") throw new Error("This persona does not have permission to run tasks that can write.");
     if (permissions.network === "none") throw new Error("This persona cannot run unsandboxed tasks while network access is disabled.");
     if (cancelled) throw new Error("Task cancelled during shutdown.");
-    const { sandbox } = resolveSandboxPaths(effectiveAgentSandbox(config, agent.project_name));
-    const argv = validateTaskCommand(command, sandbox?.unsandboxedCommands ?? []);
+    const commands = deps.box?.unsandboxedCommands ?? resolveSandboxPaths(effectiveAgentSandbox(config!, agent!.project_name)).sandbox?.unsandboxedCommands ?? [];
+    const argv = validateTaskCommand(command, commands);
     const loggedCommand = argv.join(" ");
     if (argv[0]!.includes("/")) {
       const executable = argv[0]!;
       try {
-        const root = realpathSync(agent.worktree_path);
-        const target = realpathSync(resolve(agent.worktree_path, executable));
+        const root = realpathSync(worktreePath);
+        const target = realpathSync(resolve(worktreePath, executable));
         const rel = relative(root, target);
         if (!rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel) || !statSync(target).isFile()) throw new Error();
         argv[0] = target;
@@ -100,7 +103,7 @@ export async function runAgentTask(sessionId: string, agentId: string, command: 
         throw new Error(`Executable ${executable} is not a file inside this agent's worktree`);
       }
     }
-    const logPath = join(LOGS_DIR, sessionId, `${agentId}.log`);
+    const logPath = deps.logPath ?? join(LOGS_DIR, sessionId, `${agentId}.log`);
     mkdirSync(dirname(logPath), { recursive: true });
     appendFileSync(logPath, `\n$ run_task ${loggedCommand}\n`);
     const started = Date.now();
@@ -109,9 +112,9 @@ export async function runAgentTask(sessionId: string, agentId: string, command: 
     let output = "";
     let truncated = false;
     let timedOut = false;
-    const nodeToolchain = resolveNvmNodeBin(agent.worktree_path);
+    const nodeToolchain = resolveNvmNodeBin(worktreePath);
     const proc = (deps.spawn ?? spawnTask)(argv, {
-      cwd: agent.worktree_path, env: nodeToolchain ? prependPath(process.env, nodeToolchain.bin) : process.env,
+      cwd: worktreePath, env: nodeToolchain ? prependPath(process.env, nodeToolchain.bin) : process.env,
       onOutput: (text) => {
         appendFileSync(logPath, text);
         output += text;

@@ -256,3 +256,10 @@ describe("supervisor context: reading PR code", () => {
     expect(body).toContain("is answered with `read_pr`");
   });
 });
+
+test("agent host guidance appears only when configured", () => {
+  buildSupervisorContext("ses_test", { projects: [], agentHost: "devbox" } as unknown as TackConfig);
+  expect(written).toContain("Agents may run on devbox with automatic local fallback");
+  expect(written).toContain("placementReason");
+  expect(context(false)).not.toContain("Agents may run on");
+});

@@ -398,18 +398,15 @@ ticket itself, only when `jira.watch.mode` is `update`
 
 ## Remote hosts
 
-Sources: `src/remote/protocol.ts`, `src/remote/mcp-server.ts`.
+Sources: `src/remote/agent-exec.ts`, `src/remote/relay.ts`, `src/agent/remote-backend.ts`.
 
-| Path | Guardrail |
-| --- | --- |
-| Mirror | Read tools only (`REMOTE_TOOLS`). Views omit pids, worktree paths and resume handles. Artifact resources also expose agent diffs, output, prompts and shared contracts, capped at 1 MiB. |
-| Writes | Always available to an SSH-authenticated laptop. |
-| Write allowlist | `create_session`, `continue_agent`, `stop_agent`, `stop_session` (`REMOTE_WRITE_TOOLS`). |
-| Interactive attach | `ssh -t … tack session resume`. It uses your SSH login (`src/remote/attach.ts:attachRemote`). |
-
-Runs on a remote host follow that host's config and the rules above. A remote
-`create_session` with a claude supervisor waits for plan approval. With a codex supervisor
-it starts approved (`src/supervisor/supervise.ts:superviseInteractive`).
+The laptop owns session state and invokes the box executor over SSH. Only allowlisted
+coordination tools relay to the laptop, using the laptop runner's session and agent IDs.
+`run_task` executes on the box in the agent worktree under the box sandbox merged with
+the host overlay and path-free project settings. Laptop sandbox paths are not sent. The
+Claude gate relay forwards checks to the laptop and fails closed on every relay error.
+The socket is private (0600); stdout carries protocol frames only. EOF aborts the runtime.
+Supervisors, monitors, verification sessions and manual workspaces remain local.
 
 ## Runtime differences
 

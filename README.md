@@ -514,177 +514,40 @@ tools are missing, run `/chrome` in the session to connect the extension.
 
 ## Remote hosts
 
-Tack can run on another machine, typically a headless Linux box, and show its sessions on
-your laptop. Each box owns its sessions, worktrees, credentials and processes. The laptop
-mirrors them over MCP on SSH stdio (`ssh <alias> tack __remote-mcp`), started on demand.
-Nothing listens on a port.
+The laptop remains the source of truth: sessions, the database, supervisors, logs and
+artifacts stay local. With `agentHost` configured, eligible agents run on that host by
+default and their commits return to the laptop. Supervisors, monitors, screenshot and
+verification sessions, manual workspaces, and projection, connector, summary and ops
+runs always stay local. Projects without a GitHub `repo` also run locally.
 
-| Command | Where | What it does |
-| --- | --- | --- |
-| `tack host serve` | Box | Print a readiness report, then start the box's background duties as a background process that survives logout. Exits 1 if one is already running. |
-| `tack host serve --foreground` | Box | Run the duties in the foreground until stopped (for systemd, tmux, debugging). Implied when systemd sets `INVOCATION_ID`. |
-| `tack host serve --check` | Box | Print the readiness report and exit (status 1 when not ready). Takes no lock. |
-| `tack host serve stop` | Box | Stop the background serve (SIGTERM, waits up to 30s). Exits 0 when none is running. |
-| `tack host serve status` | Box | Show pid, start time, log path and whether it runs duties or waits on a dashboard. Exits 1 when not running. |
-| `tack host serve reload` | Box | Reload the config (SIGHUP). |
-| `tack host serve logs [-n N] [-f]` | Box | Tail `TACK_HOME/logs/serve.log`. |
-| `tack host add <name> [--ssh <alias>] [--remote-tack-bin <path>] [--remote-tack-home <path>]` | Laptop | Add the box to your config and check it over SSH. |
-| `tack host check <name>` | Laptop | Check the box over SSH: tack, claude/codex, git, gh auth, `TACK_HOME`, remote MCP, and projects. Installs nothing. |
-| `tack session create --host <name> "<problem>"` | Laptop | Create a session on the box. |
-| `tack session resume <id> --host <name>` | Laptop | Attach to a box's session over `ssh -t`. |
-
-A fresh box needs only an installed Tack and `tack host serve`; `serve` scaffolds the
-starter config when none exists, so `tack init` is optional there. Projects come with the
-sessions you send: `tack session create --host <name>` sends each local project that has a
-`repo` (name, repo, description, metadata, `frontend` and `prWatch` only; `boot`,
-`agentSandbox` and local paths are never copied). The box clones a project, with `gh repo clone`
-(falling back to `git clone`), only when that session first uses it, for example through
-`sync_projects` or `spawn_agent`, and adds it to its config. Existing box projects are never
-overwritten, and nothing is cloned on `tack host add`, `tack host check` or mirror polling.
-
-### Set up the box
-
-1. Follow [Linux setup](#linux-setup-ubuntudebian), then Quickstart steps 3 to 6 on the box:
-
-   ```bash
-   tack init
-   tack runtimes install
-   claude              # type /login; open the printed URL in your laptop's browser and paste the code back
-   codex login         # see below if the browser callback can't reach the box
-   gh auth login       # pick the device-code flow
-   tack models sync
-   tack projects add https://github.com/owner/repo
-   ```
-
-   `codex login` waits for a browser callback on the box's `localhost:1455`. On a
-   headless box, either forward it (`ssh -L 1455:localhost:1455 <alias>`, then run
-   `codex login` in that SSH session) or log in with an API key
-   (`codex login --with-api-key`, which reads the key on stdin).
-
-2. Know what the laptop can do: a laptop with `hosts` configured can create sessions and
-   continue or stop agents on the box. These actions start paid runs and execute code there,
-   so give SSH access only to people you trust with that access.
-
-3. Check the box, then run `tack host serve`:
-
-   ```bash
-   tack host serve --check
-   ```
-
-   It prints the Tack version, hostname, `TACK_HOME`, configured projects, claude and codex,
-   git and `gh auth status`. Ready means git, gh logged in, a
-   writable `TACK_HOME` and at least one of claude or codex, the same rule `tack host check`
-   applies from the laptop.
-
-`tack host serve` runs the background work a laptop's `tack dashboard` normally runs: PR watch
-(polling PRs and restarting PR watchers), Jira watch, session monitors and the base cache.
-Without it, nothing on a headless box restarts those. It opens no port and writes only short
-timestamped lifecycle lines.
-
-It runs in the background by default: `tack host serve` prints the readiness report, starts
-a detached process, confirms it is up and returns, so it survives the SSH session closing.
-Output goes to `TACK_HOME/logs/serve.log` (rotated to `serve.log.1` at the next start once
-it passes 10 MB). Manage it with `tack host serve status`, `logs -f`, `reload` and `stop`.
-`SIGINT` or `SIGTERM` stops it; `SIGHUP` (or `reload`) reloads the config. Its pid is in
-`TACK_HOME/serve.pid`.
-
-Only one process per `TACK_HOME` runs these duties, tracked by `TACK_HOME/duties.lock`. If
-you also open `tack dashboard` on the box, it leaves the duties to serve and takes them
-over if serve stops. `tack host serve` started while a dashboard holds them waits and takes
-over when the dashboard exits. A second `tack host serve` refuses to start, whether the
-first is running duties or waiting on a dashboard.
-
-To start it at boot, run it under a systemd user service with `--foreground`. Create
-`~/.config/systemd/user/tack.service`:
-
-```ini
-[Unit]
-Description=Tack background duties (tack host serve)
-After=network-online.target
-
-[Service]
-ExecStart=%h/.bun/bin/tack host serve --foreground
-ExecReload=/bin/kill -HUP $MAINPID
-Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
-# Environment=TACK_HOME=%h/.tack
-Restart=on-failure
-RestartSec=10
-# Watchers and agents that serve starts are detached; stopping serve must not kill them.
-KillMode=process
-
-[Install]
-WantedBy=default.target
-```
-
-```bash
-systemctl --user daemon-reload
-systemctl --user enable --now tack
-loginctl enable-linger $USER         # start at boot, and keep running when logind would kill your processes at logout
-systemctl --user reload tack         # reload the config (sends SIGHUP to serve only)
-journalctl --user -u tack -f         # follow the log
-```
-
-systemd sets `INVOCATION_ID`, so a unit that still runs plain `tack host serve` stays in
-the foreground too. Use `reload` rather than `systemctl --user kill -s HUP tack`: `kill`
-signals every process in the service, including the watchers serve started, unless you add
-`--kill-whom=main`.
-
-On a box where logind kills user processes when your last session ends, run
-`loginctl enable-linger $USER` once so the background serve survives logout.
-
-To watch it live, run it in tmux with `--foreground`:
-
-```bash
-tmux new -d -s tack-serve 'tack host serve --foreground'
-tmux attach -t tack-serve      # see its log; prefix d to detach
-```
-
-### Set up the laptop
-
-Tack runs ssh with `BatchMode=yes`, so password and host-key prompts fail instead of
-asking. Give the box an alias with key authentication in `~/.ssh/config`:
-
-```
-Host devbox
-  HostName devbox.example.com
-  User me
-  IdentityFile ~/.ssh/id_ed25519
-```
-
-SSH in once by hand to accept the host key, and confirm `tack` is on the non-interactive
-PATH:
-
-```bash
-ssh devbox 'command -v tack'
-```
-
-Then add and check the host:
+Set up an SSH alias with key authentication and accept the host key once. Install Tack,
+Git and the agent runtimes on the box, log in to each runtime (for example `claude` and
+`codex login`), and run `gh auth login`. For a headless Codex login, forward its browser
+callback with `ssh -L 1455:localhost:1455 <alias>` or use `codex login --with-api-key`.
+Then on the laptop:
 
 ```bash
 tack host add devbox --ssh devbox
 tack host check devbox
 ```
 
-Pass `--remote-tack-bin <path>` if `tack` isn't on the box's non-interactive PATH, and
-`--remote-tack-home <path>` if the box uses a non-default `TACK_HOME`.
+`host add` accepts `--remote-tack-bin` and `--remote-tack-home` when needed. Configure
+`hosts: [{ name: "devbox", ssh: "devbox" }]` and `agentHost: "devbox"` in
+`~/.tack/config.ts`. The box clones a missing project when an agent first needs it.
+`hosts[].sandbox` adds box-side sandbox paths. Project path-free sandbox settings are
+merged with the box's `agentSandbox`. A persona may set `placement: "local"`, `"auto"`
+(the default), or `"remote"`; a project may set `"local"` or `"auto"`.
 
-### Daily use
+With auto placement, a pre-run host failure falls back locally. If the connection drops
+during a run, Tack tries to reconnect twice and then starts a fresh local conversation
+on the last synced branch. A persona pinned to `remote` never falls back. Continuations
+stay on their original placement when possible. The dashboard shows `@devbox`, `@local`,
+or `@local↩` for a fallback, the reason, host health, and running counts by host.
 
-- Press `H` in `tack dashboard` for the remote sessions view. Remote stop and continue
-  actions ask first.
-- `tack session create --host devbox "Fix the flaky login test"` creates a session on the
-  box.
-- `tack session resume <id> --host devbox` attaches to a box's session over SSH.
-  Detaching returns you to the laptop.
-
-### Remote troubleshooting
-
-| Symptom | Fix |
-| --- | --- |
-| `tack host check` says tack is not found on the non-interactive PATH | Put the PATH export at the **top** of the box's `~/.bashrc` (see [Linux setup](#linux-setup-ubuntudebian)), or `tack host add … --remote-tack-bin /home/me/.bun/bin/tack`. |
-| `version-mismatch` | Update Tack on both machines (`git pull && bun install` in each checkout). |
-| `tack host serve` says it is already running, or another tack host serve is running | Run `tack host serve status` to see it, and `tack host serve stop` to stop it; only one is needed. |
-| `Permission denied (publickey)` or `Host key verification failed` | Set up key auth in `~/.ssh/config` and SSH in by hand once to accept the host key. |
+`tack host serve` is optional: it runs background duties and opens no port. Use
+`tack host serve --check` for readiness, or `status`, `stop`, `reload` and `logs` to
+manage it. Existing box-owned sessions are no longer reachable from the laptop CLI;
+use plain SSH on the box to access them.
 
 ---
 

@@ -6,7 +6,7 @@ import { ensureSessionMonitorQuietly } from "../monitor/runner";
 import { closeJiraClient, refreshSessionJiraTickets } from "../projects/jira";
 import { refreshSessionPrs } from "../projects/prs";
 import { isWatchablePr, spawnPrWatcher } from "../prwatch/watch";
-import { RemoteMirror } from "../remote/mirror";
+import { pingAgentHosts } from "../remote/health";
 import { startBaseCacheRefresher } from "../worktree/base-cache";
 import { updateState } from "../dashboard/state";
 
@@ -36,7 +36,7 @@ function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): void {
 }
 
 /** Periodic work for this box's sessions: PR and Jira refresh with their watchers, monitors,
- * the base cache and remote mirror polling. Run it through `startExclusiveDuties` so only
+ * the base cache and host health checks. Run it through `startExclusiveDuties` so only
  * one process per TACK_HOME does it. Warnings land in the shared dashboard state. */
 export function startBackgroundDuties(config: TackConfig | null): () => Promise<void> {
   if (!config) return async () => {};
@@ -68,20 +68,23 @@ export function startBackgroundDuties(config: TackConfig | null): () => Promise<
       .catch(() => {})
       .finally(() => { refreshingJira = false; });
   };
-  const mirror = config.hosts?.length ? new RemoteMirror(config.hosts) : undefined;
-  const sync = () => void mirror?.poll().catch(() => {});
+  let pinging = false;
+  const sync = () => {
+    if (pinging || !config.hosts?.length) return;
+    pinging = true;
+    void pingAgentHosts(config.hosts).catch(() => {}).finally(() => { pinging = false; });
+  };
   prs();
   jira();
   sync();
   const timers = [
     setInterval(prs, config.prWatch.intervalSeconds * 1000),
     setInterval(jira, 120_000),
-    ...(mirror ? [setInterval(sync, 10_000)] : []),
+    ...(config.hosts?.length ? [setInterval(sync, 60_000)] : []),
   ];
   return async () => {
     stopBaseCache();
     timers.forEach(clearInterval);
-    await mirror?.close();
     await closeJiraClient();
   };
 }

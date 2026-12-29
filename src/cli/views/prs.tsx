@@ -9,15 +9,14 @@ import { PrBadges, prHasConflicts } from "./format";
 import { useKeyBar, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
 import { windowSessionLines } from "./session-rows";
 import { TodosView } from "./todos-view";
-import { RemoteView } from "./remote-view";
 
-export function PrsView({ config, host, initialNotice, remoteOptions }: ViewProps) {
+export function PrsView({ config, host, initialNotice }: ViewProps) {
   const size = useTerminalSize();
   const [state, update] = useShared();
   const visible = useVisible(host);
   const { rows, refresh } = useRows(config, state.showArchived ?? false, visible, false);
-  const [inline, setInline] = useState<"todos" | "remote" | null>(null);
-  const open = (view: "todos" | "remote") => { if (!host.openWindow(view)) setInline(view); };
+  const [inline, setInline] = useState<"todos" | null>(null);
+  const open = (view: "todos") => { if (!host.openWindow(view)) setInline(view); };
   const prs = orderBoardPrs(rows.flatMap(view => view.prs.map(pr => ({ view, pr }))), x => prHasConflicts(x.pr) || x.pr.ci_status === "failing" || (x.view.prWatch[x.pr.id]?.openFeedback ?? 0) > 0);
   const lastIndex = useRef(0);
   const found = prs.findIndex(x => x.pr.id === state.prId);
@@ -48,7 +47,6 @@ export function PrsView({ config, host, initialNotice, remoteOptions }: ViewProp
 
   if (actions.modal) return actions.modal;
   if (inline === "todos") return <TodosView config={config} host={host} onBack={() => setInline(null)} />;
-  if (inline === "remote") return <RemoteView config={config} host={host} remoteOptions={remoteOptions} onBack={() => setInline(null)} />;
 
   const { frame, confirmText, sessionStatus, shownGlobal } = actions;
   const hint = `${keys}${focusHint(state.prefix, state.nested)}`;
