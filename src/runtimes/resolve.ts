@@ -1,10 +1,10 @@
-import { QUIET_WARNINGS_ENV, warnUnlessQuiet } from "../util/quiet-warnings";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { checkGatewayLauncher } from "./gateway";
 import pc from "picocolors";
 import { TACK_HOME } from "../paths";
+import { warnUnlessQuiet } from "../util/quiet-warnings";
 import type { Model, RuntimeKind, TackConfig, VersionPolicy } from "../config/schema";
 
 export interface ResolvedRuntime {
@@ -120,7 +120,7 @@ export function resolveRuntime(config: TackConfig, kind: RuntimeKind): ResolvedR
     const message = mismatchMessage(kind, bin, version, pinned);
     if (policy === "strict") throw new Error(message);
     const seen = `${kind}\u0000${version}\u0000${pinned}`;
-    if (process.env[QUIET_WARNINGS_ENV] !== "1" && !warnedMismatches.has(seen)) {
+    if (!warnedMismatches.has(seen)) {
       warnedMismatches.add(seen);
       warnUnlessQuiet(pc.yellow(`! ${message}`));
     }
