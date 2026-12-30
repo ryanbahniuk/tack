@@ -22,18 +22,17 @@ export function StatusLine({ status, frame }: { status: RowStatus; frame: number
   return <Text color={renderStatus(status, frame).color} wrap="truncate">{statusLabel(status, frame)}</Text>;
 }
 
-/** The `T` shell picker: PR rows, existing workspaces, then "New scratch" rows. */
-export function ShellPickPanel({ pick, status, frame, confirmText }: {
+export function WorktreesPanel({ pick, status, frame, confirmText }: {
   pick: { sessionId: string; options: ShellOption[]; cursor: number }; status: RowStatus | null; frame: number; confirmText: string | null;
 }) {
   return (
     <Box flexDirection="column">
       <Pane focused>
         <Text bold>
-          Shell in {pick.sessionId} <Text dimColor>choose a workspace</Text>
+          Worktrees · {pick.sessionId}
         </Text>
         {pick.options.map((o, i) => (
-          <Text key={o.kind === "new" ? `new:${o.project}` : o.kind === "pr" ? `pr:${o.pr.id}` : o.workspace.id}>
+          <Text key={o.kind === "new" ? `new:${o.project}` : o.kind === "pr" ? `pr:${o.pr.id}` : o.kind === "agent" ? o.agent.id : o.workspace.id}>
             <Text color={i === pick.cursor ? "cyan" : undefined}>{i === pick.cursor ? "❯ " : "  "}</Text>
             <Text bold={o.kind !== "new"}>{o.label}</Text>
             {o.kind !== "new" && o.detail ? <Text dimColor> · {o.detail}</Text> : null}
@@ -43,14 +42,12 @@ export function ShellPickPanel({ pick, status, frame, confirmText }: {
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
-        <Text dimColor>j/k move · enter shell · e editor · D discard workspace · esc/q cancel</Text>
+        <Text dimColor>j/k move · enter shell · e editor · D discard workspace · esc/q back</Text>
       </Box>
     </Box>
   );
 }
 
-/** The agent picker shows worktree paths alongside output so the human can inspect or
- * edit; `n` opens the shell picker to start a workspace. */
 export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHost }: {
   agentHost?: string; view: View; cursor: number; status: RowStatus | null; frame: number; confirmText: string | null;
 }) {
@@ -60,7 +57,7 @@ export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHos
         <Text bold>
           Agents of {view.session.id} <Text dimColor>{view.session.title ?? ""}</Text>
         </Text>
-        {view.shownAgents.length === 0 && <Text dimColor>No agents. Press n to open a workspace.</Text>}
+        {view.shownAgents.length === 0 && <Text dimColor>No agents.</Text>}
         {view.shownAgents.map((a, i) => {
           const display = agentDisplayStatus(a);
           const target = agentViewTarget(a, existsSync);
@@ -90,7 +87,7 @@ export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHos
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
-        <Text dimColor>j/k move · enter/v view output · a attach verification session · x stop verification session · e edit worktree · n workspace shell · esc/q back</Text>
+        <Text dimColor>j/k move · enter/v view output · a attach verification session · x stop verification session · esc/q back</Text>
       </Box>
     </Box>
   );

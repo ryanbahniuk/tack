@@ -98,6 +98,7 @@ test("agents panel lists the collapsed agents and its cursor selects the row it 
   const { session, worker, newest, other } = legacySession();
   const ui = await mount(session.id);
   try {
+    await ui.press("S");
     await ui.press("v");
     expect(ui.lines().filter(l => l.includes("fixer #179"))).toHaveLength(1);
     expect(ui.lines().find(l => l.includes("fixer #179"))).toContain("×7 runs");
@@ -147,7 +148,7 @@ function viewOf(sessionId: string) {
 }
 
 test("session tree lists the supervisor and connections cost lines above the agents", async () => {
-  const { session } = costedSession();
+  const { session, worker } = costedSession();
   const ui = await mount(session.id);
   try {
     await ui.press(" ");
@@ -182,6 +183,7 @@ test("a collapsed pr-fix row shows the summed cost of every fix record for its P
   try {
     await ui.press(" ");
     expect(ui.lines().filter(l => l.includes("fixer #181"))).toEqual([expect.stringContaining("$2.5000")]);
+    await ui.press("S");
     await ui.press("v");
     expect(ui.lines().filter(l => l.includes("fixer #181"))).toEqual([expect.stringContaining("$2.5000")]);
   } finally {

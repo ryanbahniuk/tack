@@ -384,14 +384,24 @@ describe("shell picker options", () => {
       markers: { agt_s: "uncommitted" },
     });
     expect(options.map(o => [o.kind, o.label, "detail" in o ? o.detail : undefined])).toEqual([
-      ["pr", "PR #12 Fix · app", "workspace /live/pr"],
-      ["pr", "PR #13 New · app", undefined],
-      ["workspace", "scratch agt_s · app", "uncommitted · /live/s"],
+      ["pr", "PR #12 Fix · app", "workspace b · /live/pr"],
+      ["pr", "PR #13 New · app", "feature"],
+      ["workspace", "scratch agt_s · app", "b · uncommitted · /live/s"],
+      ["agent", "agt_w · worker · web", "b · /live/w"],
       ["new", "New scratch · app", undefined],
       ["new", "New scratch · web", undefined],
     ]);
     expect(options[0]).toMatchObject({ workspace: { id: "agt_pr" } });
     expect(options[1]).not.toHaveProperty("workspace");
+  });
+  test("excludes primary, manual, and missing agent worktrees", () => {
+    const primary = row({ id: "primary", workspace_type: null, worktree_path: "/live/primary" });
+    const worker = row({ id: "worker", workspace_type: null, persona: null, worktree_path: "/live/worker" });
+    const missing = row({ id: "missing", workspace_type: null, worktree_path: "/missing" });
+    const manual = row({ id: "manual", worktree_path: "/live/manual" });
+    const options = shellPickerOptions({ projects: ["app"], agents: [primary, worker, missing, manual], prs: [], exists, collapse, primaryPath: () => "/live/primary" });
+    expect(options.map(o => o.kind)).toEqual(["workspace", "agent", "new"]);
+    expect(options[1]).toMatchObject({ label: "worker · worker · app", detail: "b · /live/worker" });
   });
   test("a PR workspace whose PR closed still shows so it can be discarded", () => {
     const linked = row({ id: "agt_pr", worktree_path: "/live/pr", session_pr_id: "pr_1" });

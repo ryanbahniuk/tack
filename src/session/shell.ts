@@ -1,5 +1,5 @@
 import { tmuxAvailable, tmuxEnsureWorkspaceSession, tmuxSetWorkspaceStatusHint, tmuxWorkspaceSessionName, tmuxAttachArgs, tmuxClientEnv, tmuxHasSession, tmuxPrefixKey, insideTmux } from "./tmux";
-import { isManualWorkspace } from "../db";
+import { agentRole, isManualWorkspace } from "../db";
 import { withoutQuietRuntimeDrift } from "../runtimes/resolve";
 import type { AgentRow, SessionPrRow } from "../db";
 import { collapseHome } from "../paths";
@@ -28,6 +28,7 @@ export function workspaceMarker(risk: WorkspaceRisk): string {
 export type ShellOption =
   | { kind: "pr"; label: string; detail?: string; project: string; pr: SessionPrRow; workspace?: AgentRow }
   | { kind: "workspace"; label: string; detail?: string; project: string; workspace: AgentRow }
+  | { kind: "agent"; label: string; detail: string; project: string; agent: AgentRow }
   | { kind: "new"; label: string; project: string };
 
 /**
@@ -38,17 +39,17 @@ export type ShellOption =
  */
 export function shellPickerOptions(input: {
   projects: string[]; agents: AgentRow[]; prs: SessionPrRow[]; exists: (p: string) => boolean;
-  markers?: Record<string, string>; collapse?: (p: string) => string;
+  markers?: Record<string, string>; collapse?: (p: string) => string; primaryPath?: (project: string) => string;
 }): ShellOption[] {
   const { projects, agents, prs, exists, markers = {}, collapse = collapseHome } = input;
   const onDisk = agents.filter(a => isManualWorkspace(a) && !!a.worktree_path && exists(a.worktree_path));
-  const detail = (a: AgentRow) => [markers[a.id], collapse(a.worktree_path!)].filter(Boolean).join(" · ");
+  const detail = (a: AgentRow) => [a.branch, markers[a.id], collapse(a.worktree_path!)].filter(Boolean).join(" · ");
   const prRows: ShellOption[] = prs.filter(pr => livePr(pr) && projects.includes(pr.project_name!)).map(pr => {
     const workspace = onDisk.find(a => a.session_pr_id === pr.id);
     const label = `PR #${pr.number ?? "?"} ${pr.title ?? ""}`.trimEnd() + ` · ${pr.project_name}`;
     return workspace
       ? { kind: "pr", label, detail: `workspace ${detail(workspace)}`, project: pr.project_name!, pr, workspace }
-      : { kind: "pr", label, project: pr.project_name!, pr };
+      : { kind: "pr", label, detail: pr.head_branch ?? undefined, project: pr.project_name!, pr };
   });
   const claimed = new Set(prRows.flatMap(o => o.kind === "pr" && o.workspace ? [o.workspace.id] : []));
   const workspaceRows: ShellOption[] = onDisk.filter(a => !claimed.has(a.id)).map(a => {
@@ -57,14 +58,18 @@ export function shellPickerOptions(input: {
     const label = pr ? [`workspace ${a.id}`, branch, a.project_name].filter(part => part != null).join(" · ") : `scratch ${a.id} · ${a.project_name}`;
     return { kind: "workspace", label, detail: detail(a), project: a.project_name, workspace: a };
   });
+  const agentRows: ShellOption[] = agents.filter(a => !isManualWorkspace(a) && !!a.worktree_path && exists(a.worktree_path) && a.worktree_path !== input.primaryPath?.(a.project_name)).map(a => ({
+    kind: "agent", label: `${a.id} · ${agentRole(a) ?? "worker"} · ${a.project_name}`,
+    detail: [a.branch, collapse(a.worktree_path!)].filter(Boolean).join(" · "), project: a.project_name, agent: a,
+  }));
   const newRows: ShellOption[] = manualProjectCandidates(projects, agents)
     .map(project => ({ kind: "new", label: `New scratch · ${project}`, project }));
-  return [...prRows, ...workspaceRows, ...newRows];
+  return [...prRows, ...workspaceRows, ...agentRows, ...newRows];
 }
 
 /** The workspace a picker row already points at, if any ("New scratch" rows and
  * PRs without a workspace yet have none). */
-export const optionWorkspace = (o: ShellOption): AgentRow | undefined => o.kind === "new" ? undefined : o.workspace;
+export const optionWorkspace = (o: ShellOption): AgentRow | undefined => o.kind === "new" || o.kind === "agent" ? undefined : o.workspace;
 
 export function shellEnv(agent: AgentRow, prs: SessionPrRow[], path = agent.worktree_path): Record<string, string> {
   const pr = linkedPr(agent, prs);

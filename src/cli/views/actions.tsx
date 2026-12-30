@@ -4,6 +4,7 @@ import { isManualWorkspace } from "../../db";
 import { Box, Text } from "ink";
 import type { Key } from "ink";
 import { existsSync } from "node:fs";
+import { collapseHome } from "../../paths";
 import {
   getPrimaryLock,
   getSession,
@@ -46,11 +47,11 @@ import { PR_ACTIONS } from "../dashboard-focus";
 import { SPINNER_FRAMES, clearExpired, clearStatus, hasBusyStatus, setStatus, statusExpired, type RowStatus, type StatusKind } from "../dashboard-status";
 import type { View } from "./data";
 import { PrBadges, agentViewTarget, oneLine, serverColor, serverGlyph, ticketStatusDisplay, turnElapsed } from "./format";
-import { AgentsPanel, AmendmentsPanel, Picker, ShellPickPanel, StatusLine } from "./components";
+import { AgentsPanel, AmendmentsPanel, Picker, WorktreesPanel, StatusLine } from "./components";
 import { describeJiraPoll } from "./tickets-model";
 
 const SESSION_ACTIONS = [
-  { key: "c", label: "New session" }, { key: "m", label: "View amendments" },
+  { key: "c", label: "New session" }, { key: "v", label: "Agents…" }, { key: "T", label: "Worktrees…" }, { key: "m", label: "View amendments" },
   { key: "D", label: "Projections…" }, { key: "L", label: "Documents…" }, { key: "r", label: "Restart" },
   { key: "b", label: "Servers…" },
   { key: "w", label: "Open app in browser" },
@@ -82,7 +83,7 @@ type Confirm =
   | { action: "squash"; sessionId: string; prId: string; label: string; base: string }
   | { action: "stop"; id: string }
   | { action: "archive" | "delete"; id: string; count: number }
-  | { action: "edit"; agentId: string; path: string }
+  | { action: "edit"; agentId: string; path: string; kind: "edit" | "shell" }
   | { action: "stopScreenshot"; sessionId: string; agentId: string }
   | { action: "discard"; sessionId: string; agentId: string; label: string; risk: string[] }
   | { action: "unarchive"; id: string; count: number }
@@ -126,8 +127,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   const healthBusy = useRef(false);
   const [docPick, setDocPick] = useState<{ sessionId: string; cursor: number; adding: string | null } | null>(null);
   const [projPick, setProjPick] = useState<{ sessionId: string; cursor: number; step: "list" | "connection" } | null>(null);
-  /** The `T` shell picker (also `v` → `n`); null when closed. */
-  const [shellPick, setShellPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
+  const [worktreesPick, setWorktreesPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
   const [frontendPick, setFrontendPick] = useState<{ sessionId: string; apps: { project: string; url: string }[]; cursor: number } | null>(null);
   const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number; projects?: string[]; action: "boot" | "restart" } | null>(null);
   const [bootBusy, setBootBusy] = useState(false);
@@ -284,7 +284,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
     }
   };
 
-  const buildShellPick = (sessionId: string, cursor = 0) => {
+  const buildWorktreesPick = (sessionId: string, cursor = 0) => {
     const agents = listAgents(sessionId);
     const prs = listSessionPrs(sessionId);
     const markers: Record<string, string> = {};
@@ -292,26 +292,28 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
       if (!isManualWorkspace(a) || !a.worktree_path || !existsSync(a.worktree_path)) continue;
       try { markers[a.id] = workspaceMarker(manualWorkspaceRisk(a, prs)); } catch { /* marker is cosmetic */ }
     }
-    const options = shellPickerOptions({ projects: config?.projects.map(p => p.name) ?? [], agents: agents.filter(a => !isManualWorkspace(a) || a.worktree_path !== primaryWorktreePath(sessionId, a.project_name)), prs, exists: existsSync, markers });
+    const options = shellPickerOptions({ projects: config?.projects.map(p => p.name) ?? [], agents: agents.filter(a => !isManualWorkspace(a) || a.worktree_path !== primaryWorktreePath(sessionId, a.project_name)), prs, exists: existsSync, markers, primaryPath: project => primaryWorktreePath(sessionId, project) });
     const primaries: ShellOption[] = editWorkspaceCandidates(agents, existsSync).filter(a => a.worktree_path === primaryWorktreePath(sessionId, a.project_name)).map(a => {
       const lock = getPrimaryLock(sessionId, a.project_name);
       const pr = prs.find(p => p.id === a.session_pr_id);
-      return { kind: "workspace", label: `primary · ${a.project_name}${pr ? ` · PR #${pr.number}` : ""} · ${lock ? `${lock.kind}: ${lock.holder_agent_id}` : "unlocked"}`, project: a.project_name, workspace: a };
+      return { kind: "workspace", label: `primary · ${a.project_name}${pr ? ` · PR #${pr.number}` : ""} · ${lock ? `${lock.kind}: ${lock.holder_agent_id}` : "unlocked"}`, project: a.project_name, workspace: a, detail: [a.branch, a.worktree_path && collapseHome(a.worktree_path)].filter(Boolean).join(" · ") };
     });
     options.unshift(...primaries);
     return { sessionId, options, cursor: Math.max(0, Math.min(cursor, options.length - 1)) };
   };
-  const openShellPick = (sessionId: string) => {
+  const openWorktreesPick = (sessionId: string) => {
     if (!config) return setGlobal("error", "config is unavailable");
-    const pick = buildShellPick(sessionId);
+    const pick = buildWorktreesPick(sessionId);
     if (!pick.options.length) return setGlobal("info", "no projects configured");
-    setShellPick(pick);
+    setWorktreesPick(pick);
   };
 
   const runSessionAction = (view: View | undefined, action: SessionAction) => {
     if (action === "c") { host.handoff({ kind: "create" }); return; }
     if (!view) return;
     switch (action) {
+    case "v": setPickerId(view.session.id); setAgentCursor(0); setMode("agents"); break;
+    case "T": openWorktreesPick(view.session.id); break;
     case "D": setProjPick({ sessionId: view.session.id, cursor: 0, step: "list" }); break;
     case "L": setDocPick({ sessionId: view.session.id, cursor: 0, adding: null }); break;
     case "b":
@@ -527,7 +529,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
           if (!config) return setGlobal("error", "config is unavailable");
           const result = discardManualWorkspace(config, sessionId, agentId, { force: risk.length > 0 });
           setRowStatus(sessionId, result.ok ? "ok" : "error", result.ok ? `discarded ${label} · removed its worktree and local branch` : result.message);
-          if (shellPick) setShellPick(buildShellPick(sessionId, shellPick.cursor));
+          if (worktreesPick) setWorktreesPick(buildWorktreesPick(sessionId, worktreesPick.cursor));
           refresh();
           return;
         } else if (confirm.action === "stopScreenshot") {
@@ -540,7 +542,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
           refresh();
           return;
         } else if (confirm.action === "edit") {
-          host.handoff({ kind: "edit", path: confirm.path, agentId: confirm.agentId });
+          host.handoff({ kind: confirm.kind, path: confirm.path, agentId: confirm.agentId });
           setConfirm(null);
           return;
         } else if (confirm.action === "restart") {
@@ -773,34 +775,45 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
     }
 
     // A picker whose session vanished (deleted elsewhere) closes without eating the key.
-    const shellPickLive = shellPick && rows.some(r => r.session.id === shellPick.sessionId) ? shellPick : null;
-    if (shellPick && !shellPickLive) setShellPick(null);
-    if (shellPickLive) {
-      const shellPick = shellPickLive;
-      const last = shellPick.options.length - 1;
-      if (input === "q" || key.escape) { setShellPick(null); return; }
-      if (key.downArrow || input === "j") return setShellPick({ ...shellPick, cursor: Math.min(shellPick.cursor + 1, last) });
-      if (key.upArrow || input === "k") return setShellPick({ ...shellPick, cursor: Math.max(shellPick.cursor - 1, 0) });
-      const option = shellPick.options[Math.min(shellPick.cursor, last)];
+    const worktreesPickLive = worktreesPick && rows.some(r => r.session.id === worktreesPick.sessionId) ? worktreesPick : null;
+    if (worktreesPick && !worktreesPickLive) setWorktreesPick(null);
+    if (worktreesPickLive) {
+      const worktreesPick = worktreesPickLive;
+      const last = worktreesPick.options.length - 1;
+      if (input === "q" || key.escape) { setWorktreesPick(null); return; }
+      if (key.downArrow || input === "j") return setWorktreesPick({ ...worktreesPick, cursor: Math.min(worktreesPick.cursor + 1, last) });
+      if (key.upArrow || input === "k") return setWorktreesPick({ ...worktreesPick, cursor: Math.max(worktreesPick.cursor - 1, 0) });
+      const option = worktreesPick.options[Math.min(worktreesPick.cursor, last)];
       if (!option) return;
       const workspace = optionWorkspace(option);
       if (key.return || input === "e") {
         const open = key.return ? "shell" : "edit";
-        setShellPick(null);
-        if (option.kind === "pr") host.handoff({ kind: "manual", sessionId: shellPick.sessionId, project: option.project, prId: option.pr.id, primary: true, open });
-        else if (workspace && workspace.worktree_path === primaryWorktreePath(shellPick.sessionId, option.project)) host.handoff({ kind: "manual", sessionId: shellPick.sessionId, project: option.project, primary: true, open });
+        if (option.kind === "agent") {
+          const target = resolveEditTarget(listAgents(worktreesPick.sessionId), option.agent.id, existsSync, {});
+          if (!target.ok) {
+            if (target.reason === "running") setConfirm({ action: "edit", agentId: option.agent.id, path: option.agent.worktree_path!, kind: open });
+            else setRowStatus(worktreesPick.sessionId, "info", target.message);
+            return;
+          }
+          setWorktreesPick(null);
+          host.handoff({ kind: open, path: target.path, agentId: option.agent.id });
+          return;
+        }
+        setWorktreesPick(null);
+        if (option.kind === "pr") host.handoff({ kind: "manual", sessionId: worktreesPick.sessionId, project: option.project, prId: option.pr.id, primary: true, open });
+        else if (workspace && workspace.worktree_path === primaryWorktreePath(worktreesPick.sessionId, option.project)) host.handoff({ kind: "manual", sessionId: worktreesPick.sessionId, project: option.project, primary: true, open });
         else if (workspace) host.handoff({ kind: open, path: workspace.worktree_path!, agentId: workspace.id });
-        else host.handoff({ kind: "manual", sessionId: shellPick.sessionId, project: option.project, open });
+        else host.handoff({ kind: "manual", sessionId: worktreesPick.sessionId, project: option.project, open });
         return;
       }
       if (input === "D") {
-        if (!workspace) return;
-        const prs = listSessionPrs(shellPick.sessionId);
+        if (!workspace || !isManualWorkspace(workspace)) return;
+        const prs = listSessionPrs(worktreesPick.sessionId);
         const authored = prs.find(p => p.agent_id === workspace.id && (p.state === "open" || p.state === "draft"));
-        if (authored) return setRowStatus(shellPick.sessionId, "info", `PR #${authored.number ?? "?"} was opened from ${workspace.id}; close it first`);
+        if (authored) return setRowStatus(worktreesPick.sessionId, "info", `PR #${authored.number ?? "?"} was opened from ${workspace.id}; close it first`);
         const repo = config?.projects.find(p => p.name === workspace.project_name)?.path;
         const risk = manualWorkspaceRisk(workspace, prs, repo);
-        return setConfirm({ action: "discard", sessionId: shellPick.sessionId, agentId: workspace.id,
+        return setConfirm({ action: "discard", sessionId: worktreesPick.sessionId, agentId: workspace.id,
           label: `${workspaceLabel(workspace, prs)}${workspace.session_pr_id ? ` workspace ${workspace.id}` : ""}`,
           risk: workspaceAtRisk(risk) ? describeWorkspaceRisk(risk) : [] });
       }
@@ -837,21 +850,8 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
     if (mode === "agents") {
       const agents = pickerView?.shownAgents ?? [];
       if (input === "q" || key.escape || !pickerView) return setMode("list");
-      if (input === "n") return openShellPick(pickerView.session.id);
       if (key.downArrow || input === "j") return setAgentCursor((c) => Math.min(c + 1, Math.max(0, agents.length - 1)));
       if (key.upArrow || input === "k") return setAgentCursor((c) => Math.max(c - 1, 0));
-      if (input === "e") {
-        const a = agents[Math.min(agentCursor, agents.length - 1)];
-        if (!a) return;
-        const target = resolveEditTarget(pickerView.agents, a.id, existsSync, {});
-        if (!target.ok) {
-          if (target.reason === "running") setConfirm({ action: "edit", agentId: a.id, path: a.worktree_path! });
-          else setRowStatus(pickerView.session.id, "info", target.message);
-          return;
-        }
-        host.handoff({ kind: "edit", path: target.path, agentId: a.id });
-        return;
-      }
       if (input === "a" || key.return) {
         const a = agents[Math.min(agentCursor, agents.length - 1)];
         if (a && screenshotAttachable(a)) {
@@ -870,7 +870,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
         if (!a) return;
         const target = agentViewTarget(a, existsSync);
         if (target.kind === "none") {
-          setRowStatus(pickerView.session.id, "info", isManualWorkspace(a) ? `${a.id} is a workspace with no agent output · e to edit · T for a shell` : `agent ${a.id} has no output yet`);
+          setRowStatus(pickerView.session.id, "info", isManualWorkspace(a) ? `${a.id} is a workspace with no agent output · S → T worktrees` : `agent ${a.id} has no output yet`);
           return;
         }
         if (target.kind === "follow") {
@@ -899,7 +899,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
     : confirm.action === "stopScreenshot"
     ? `Stop verification session ${confirm.agentId}? Unpublished attachments carry over to the next one. (y/N)`
     : confirm.action === "edit"
-    ? `Agent ${confirm.agentId} is still running. Edit its worktree anyway? (y/N)`
+    ? `Agent ${confirm.agentId} is still running. ${confirm.kind === "shell" ? "Open a shell in" : "Edit"} its worktree anyway? (y/N)`
     : confirm.action === "unboot"
       ? `Stop servers ${confirm.projects.join(", ") || "all"} in ${confirm.id}? (y/N)`
     : confirm.action === "steal"
@@ -933,7 +933,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
 
   const sessionPickView = sessionPick ? rows.find(r => r.session.id === sessionPick.sessionId) : undefined;
   const frontendCount = config && sessionPickView ? bootedFrontends(config, sessionPickView.session.id).length : 0;
-  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/m/D/L/r/b/w/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
+  if (sessionPick && sessionPickView) return <Picker hint="j/k move · enter select · c/v/T/m/D/L/r/b/w/h/f/x/a/d · esc/q cancel"><Text bold>Session actions · {sessionPickView.session.id} · {sessionPickView.session.status}</Text>{SESSION_ACTIONS.map((a, i) => {
     const current = i === sessionPick.cursor;
     const label = a.key === "b" ? `Servers… (${sessionPickView.boots.length} running)` : a.key === "L" ? `Documents… (${sessionPickView.documents.length})` : a.key === "w" && frontendCount > 1 ? `Open app in browser (${frontendCount})` : a.key === "m" ? `View amendments (${sessionPickView.amendments.length})` : a.key === "h" ? (sessionPickView.session.status === "on_hold" ? "Unhold (turns PR auto-fix on)" : "Hold (turns PR auto-fix off)") : a.key === "f" ? `PR auto-fix: ${sessionPickView.session.pr_fix_enabled ? "on → turn off" : "off → turn on"}` : a.key === "a" ? (sessionPickView.session.status === "archived" ? "Unarchive" : "Archive") : a.label;
     const disabled = (a.key === "w" && !frontendCount) || (a.key === "m" && !sessionPickView.amendments.length) || ((a.key === "r" || a.key === "h" || a.key === "f") && sessionPickView.session.status === "archived");
@@ -996,7 +996,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
     }) : <Text dimColor>(none yet · n to create one)</Text>}</Picker>;
   }
 
-  if (shellPick && rows.some(r => r.session.id === shellPick.sessionId)) return <ShellPickPanel pick={shellPick} status={panelStatus(shellPick.sessionId)} frame={frame} confirmText={confirmText} />;
+  if (worktreesPick && rows.some(r => r.session.id === worktreesPick.sessionId)) return <WorktreesPanel pick={worktreesPick} status={panelStatus(worktreesPick.sessionId)} frame={frame} confirmText={confirmText} />;
 
   const prPickView = prPick ? rows.find((r) => r.session.id === prPick.sessionId) : undefined;
   if (prPick && prPickView) {
@@ -1050,8 +1050,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
 
   return {
     frame, modal, confirmText, sessionStatus, globalStatus, shownGlobal, handleModalKey, setOpenTickets,
-    setGlobal, setRowStatus, pollJira, restartFromDashboard, runSessionAction, runTicketAction, runPrAction, openShellPick,
+    setGlobal, setRowStatus, pollJira, restartFromDashboard, runSessionAction, runTicketAction, runPrAction, openWorktreesPick,
     setPrPick, setSessionPick, setTicketPick,
-    openAgents: (sessionId: string) => { setPickerId(sessionId); setAgentCursor(0); setMode("agents"); },
   };
 }
