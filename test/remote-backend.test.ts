@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RemoteBackend, RemoteStageError, agentExecSshArgs, type RemoteTransport } from "../src/agent/remote-backend";
+import { RemoteBackend, RemoteStageError, agentExecSshArgs, sshAgentTransport, type RemoteTransport } from "../src/agent/remote-backend";
 import { REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "../src/remote/protocol";
 import type { AgentExecInput, AgentExecOutput } from "../src/remote/frames";
 
@@ -171,4 +173,39 @@ test("sync refuses to move a branch checked out with uncommitted changes", async
     expect(() => backend.sync()).toThrow("uncommitted changes");
     backend.close();
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test("ssh args clear forwardings that come from the user's ssh config", () => {
+  const args = agentExecSshArgs({ name: "box", ssh: "alias" });
+  expect(args.join(" ")).toContain("-o ClearAllForwardings=yes");
+});
+
+function fakeSsh() {
+  const stdout = new PassThrough(), stderr = new PassThrough(), stdin = new PassThrough();
+  const child = Object.assign(new (require("node:events").EventEmitter)(), { stdout, stderr, stdin, kill: () => true });
+  return { child, stderr, spawnFn: (() => child) as unknown as typeof spawn };
+}
+
+test("transport stderr reaches onStderr line by line, joins lines split across chunks, and never touches process.stderr", async () => {
+  const { stderr, spawnFn } = fakeSsh();
+  const raw = spyOn(process.stderr, "write");
+  const lines: string[] = [];
+  sshAgentTransport({ name: "box", ssh: "alias" }, { onStderr: line => lines.push(line), spawn: spawnFn });
+  stderr.write("bind [127.0.0.1]:38100: Addr");
+  stderr.write("ess already in use\n\nCould not request local forwarding.\nConnection clo");
+  stderr.end("sed by host");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  expect(lines).toEqual(["bind [127.0.0.1]:38100: Address already in use", "Could not request local forwarding.", "Connection closed by host"]);
+  expect(raw).not.toHaveBeenCalled();
+  raw.mockRestore();
+});
+
+test("transport stderr goes to console.warn tagged with the host by default", async () => {
+  const { stderr, spawnFn } = fakeSsh();
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  sshAgentTransport({ name: "box", ssh: "alias" }, { spawn: spawnFn });
+  stderr.write("oops\n");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  expect(warn).toHaveBeenCalledWith("ssh box: oops");
+  warn.mockRestore();
 });

@@ -1,6 +1,6 @@
 import type { HostConfig } from "../config/schema";
 
-export const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"];
+export const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes"];
 
 /** Quotes one word for the remote shell, still letting a leading `~/` mean the remote home. */
 export function remoteShellWord(value: string): string {
