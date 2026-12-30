@@ -51,6 +51,7 @@ export class CodexRuntime implements Runtime {
 
   async *run(opts: RunOptions): AsyncIterable<AgentEvent> {
     let sawSession = false;
+    let sessionId: string | null = null;
     let reported: RawCodexUsage = {};
     // Read before spawning: codex appends this run's totals to the same rollout.
     const baseline = opts.resume && opts.sessionRef ? readBaselineUsage(opts.sessionRef) : null;
@@ -85,6 +86,7 @@ export class CodexRuntime implements Runtime {
         const sid = findSessionId(ev);
         if (!sawSession && sid) {
           sawSession = true;
+          sessionId = sid;
           sawActivity = true;
           yield { type: "session", ref: sid };
         }
@@ -121,6 +123,18 @@ export class CodexRuntime implements Runtime {
     } catch (err) {
       yield { type: "error", message: (err as Error).message };
       sawError = true;
+    }
+
+    // A dropped stream never sends turn.completed, but codex has already written its
+    // running totals to the rollout; without this a long failed run bills $0.
+    if (sessionId && RAW_COUNTERS.every((k) => reported[k] === undefined)) {
+      try {
+        const file = findSessionRollout(sessionId);
+        const recovered = file ? lastTotalUsage(file) : null;
+        if (recovered) reported = recovered;
+      } catch {
+        // best effort: keep reporting zero usage
+      }
     }
 
     const usage = runUsage(reported, baseline);

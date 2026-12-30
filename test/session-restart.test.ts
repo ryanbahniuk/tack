@@ -23,6 +23,9 @@ describe("selectAgentsToRevive", () => {
       ["live pending (dependency wait)", { status: "pending", pid: LIVE }, false],
       ["transient failure", { status: "failed", error: "TypeError: fetch failed" }, true],
       ["genuine failure", { status: "failed", error: "tests failed: expected 2 to be 3" }, false],
+      ["codex stream drop", { status: "failed", error: "codex exited with code 1: stream disconnected before completion: Transport error: network error: error decoding response body" }, true],
+      ["codex cloud config failure", { status: "failed", error: "codex exited with code 1: Error: Failed to load cloud config bundle (workspace-managed policies)." }, true],
+      ["model not found", { status: "failed", error: "model_not_found: The model `gpt-9` does not exist — run `tack models sync` to re-pin to a model this login offers" }, false],
       ["failure without error", { status: "failed", error: null }, false],
       ["done", { status: "done", pid: 1 }, false],
       ["stopped", { status: "stopped", pid: 1 }, false],
@@ -40,12 +43,15 @@ describe("selectAgentsToRevive", () => {
 describe("isTransientError", () => {
   test("matches connection loss after sleep or network drop", () => {
     for (const msg of ["API Error: Connection error.", "TypeError: fetch failed", "connect ECONNREFUSED 127.0.0.1:443",
-      "connect EHOSTUNREACH 1.2.3.4", "ENETUNREACH", "getaddrinfo ENETDOWN", "Network is unreachable", "ECONNRESET", "rate limit"]) {
+      "connect EHOSTUNREACH 1.2.3.4", "ENETUNREACH", "getaddrinfo ENETDOWN", "Network is unreachable", "ECONNRESET", "rate limit",
+      "stream disconnected before completion", "Transport error: network error", "error decoding response body", "Error: Failed to load cloud config bundle (workspace-managed policies).",
+      "STREAM DISCONNECTED"]) {
       expect({ msg, transient: isTransientError(msg) }).toEqual({ msg, transient: true });
     }
   });
   test("stays conservative for real failures", () => {
-    for (const msg of [null, "", "Type error in src/a.ts", "tests failed", "permission denied", "merge conflict"]) {
+    for (const msg of [null, "", "Type error in src/a.ts", "tests failed", "permission denied", "merge conflict",
+      "model_not_found: no such model — run `tack models sync` to re-pin to a model this login offers", "codex exited with code 1: tests failed"]) {
       expect({ msg, transient: isTransientError(msg) }).toEqual({ msg, transient: false });
     }
   });
