@@ -7,7 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { readArtifact } from "../src/artifacts/store";
 import type { TackConfig } from "../src/config/schema";
 import {
-  approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getDb, getSession, listAgents, listPendingRunFlags,
+  approveSessionPlan, createAgent, createAmendment, createSession, deleteSession, getAgent, getDb, getSession, listAgents, listPendingRunFlags,
   listSessionEvents, listSessionPrs, setAgentPid, setAgentRefs, setAgentStatus, setAgentWorktree, upsertSessionPr,
 } from "../src/db";
 import { createCoordinationServer } from "../src/mcp/coordination-server";
@@ -157,14 +157,49 @@ async function supervisorWithMonitor() {
   return { session, monitor, call };
 }
 
-test("wait_for_agents with no ids returns while the monitor keeps running, and check_agents still lists it", async () => {
+test("wait_for_agents and check_agents omit the running monitor", async () => {
   const { session, monitor, call } = await supervisorWithMonitor();
   const worker = createAgent({ sessionId: session.id, projectName: "app", persona: "builder" });
   setAgentStatus(worker.id, "done");
   const waited = await call("wait_for_agents", { timeoutSeconds: 5 });
   expect(waited.done).toBe(true);
   expect(waited.agents.map((a: { id: string }) => a.id)).toEqual([worker.id]);
-  expect((await call("check_agents")).map((a: { id: string }) => a.id)).toContain(monitor.id);
+  expect((await call("check_agents")).map((a: { id: string }) => a.id)).toEqual([worker.id]);
+});
+
+
+test("supervisor wait paths and amendment resolution omit the monitor", async () => {
+  const { session, monitor, call } = await supervisorWithMonitor();
+  const worker = createAgent({ sessionId: session.id, projectName: "app", persona: "builder" });
+  setAgentStatus(worker.id, "running");
+  const timedOut = await call("wait_for_agents", { timeoutSeconds: 0 });
+  expect(timedOut.timedOut).toBe(true);
+  expect(timedOut.agents.map((a: { id: string }) => a.id)).toEqual([worker.id]);
+  const explicit = await call("wait_for_agents", { agentIds: [monitor.id, worker.id], timeoutSeconds: 0 });
+  expect(explicit.agents.map((a: { id: string }) => a.id)).toEqual([worker.id]);
+  const amendment = createAmendment({ sessionId: session.id, proposedBy: worker.id, proposalRef: writeAgentArtifact(session.id, worker.id, "prompt", "Proposal") });
+  const pending = await call("wait_for_agents", { agentIds: [monitor.id, worker.id], timeoutSeconds: 5 });
+  expect(pending.pendingAmendments).toHaveLength(1);
+  expect(pending.agents.map((a: { id: string }) => a.id)).toEqual([worker.id]);
+  const resolved = await call("resolve_amendment", { id: amendment.id, decision: "accept", newContext: "Updated contract" });
+  expect(resolved.staleAgents).toEqual([]);
+});
+
+test("monitor output identifies its purpose and management", async () => {
+  const { monitor, call } = await supervisorWithMonitor();
+  expect(await call("read_agent_output", { agentId: monitor.id })).toMatchObject({
+    kind: "monitor",
+    note: "Tack's session monitor: it reviews this session's event feed for security or alignment concerns. Tack starts and manages it; its project field is not meaningful. Don't stop it or report it as an unknown agent.",
+  });
+});
+
+test("worker coordination lists workers without the monitor", async () => {
+  const session = newSession();
+  const worker = createAgent({ sessionId: session.id, projectName: "app", persona: "builder" });
+  await startSessionMonitor(session.id, config);
+  const client = await clientFor(session.id, worker.id);
+  const agents = JSON.parse(textOf(await client.callTool({ name: "list_agents", arguments: {} })));
+  expect(agents.map((a: { id: string }) => a.id)).toEqual([worker.id]);
 });
 
 test("check_conflicts leaves the monitor out of the collision scan", async () => {

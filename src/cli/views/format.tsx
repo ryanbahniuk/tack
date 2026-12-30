@@ -1,5 +1,5 @@
 import React from "react";
-import { isManualWorkspace, isPrFixAgent, isReviewAgent, isScreenshotAgent } from "../../db";
+import { isManualWorkspace, isMonitorAgent, isPrFixAgent, isReviewAgent, isScreenshotAgent } from "../../db";
 import { Text } from "ink";
 import type { AgentRow, PrCiStatus, PrReviewStatus, SessionJiraTicketRow, SessionPrRow } from "../../db";
 import type { SessionServer } from "../../boot";
@@ -104,6 +104,7 @@ export function AgentCost({ agent, view }: { agent: AgentRow; view: Pick<View, "
 }
 
 export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
+  if (isMonitorAgent(a)) return "monitor";
   if (isManualWorkspace(a)) {
     const pr = prs.find(p => p.id === a.session_pr_id);
     if (!pr) return "workspace · scratch";

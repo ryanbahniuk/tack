@@ -4,6 +4,8 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { Dashboard } from "./dashboard-view";
+import { AgentsPanel } from "../src/cli/views/components";
+import type { View } from "../src/cli/views/data";
 import { createAgent, createSession, deleteSession, setAgentPid, setAgentStatus } from "../src/db";
 import * as repositories from "../src/db/repositories";
 import { createRoleAgent, type TestRole } from "./agent-roles";
@@ -79,5 +81,28 @@ test("dashboard shows working for running agents, ignoring manual and screenshot
     list.mockRestore();
     clock.mockRestore();
     for (const session of sessions) deleteSession(session.id);
+  }
+});
+
+
+test("agents panel labels the monitor without its arbitrary project", async () => {
+  const session = createSession({});
+  const monitor = createAgent({ sessionId: session.id, projectName: "unrelated-project", persona: "monitor" });
+  const output = new PassThrough();
+  Object.assign(output, { columns: 240, rows: 30, isTTY: false });
+  let frame = "";
+  output.on("data", chunk => { frame = stripVTControlCharacters(chunk.toString()); });
+  const view = { session, shownAgents: [monitor], agents: [monitor], prs: [], fixRuns: {}, fixCosts: {} } as unknown as View;
+  const app = render(<AgentsPanel view={view} cursor={0} status={null} frame={0} confirmText={null} />, {
+    stdout: output as unknown as NodeJS.WriteStream, debug: true, patchConsole: false,
+  });
+  try {
+    await app.waitUntilRenderFlush();
+    const row = frame.split("\n").find(line => line.includes(monitor.id))!;
+    expect(row).toContain("monitor");
+    expect(row).not.toContain("unrelated-project");
+  } finally {
+    app.unmount();
+    deleteSession(session.id);
   }
 });
