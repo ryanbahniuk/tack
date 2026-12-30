@@ -330,6 +330,8 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "  failed, a diff that's wrong or incomplete, or a genuine conflict. State it",
     "  plainly in one line; don't pad it with speculation about causes you didn't",
     "  confirm.",
+    "- A failed agent's `error` field is its recorded failure reason: report it as given,",
+    "  and don't guess other causes.",
     "- When an agent reports an installer TLS, registry or sandbox failure, use `continue_agent`",
     "  to tell it to use the `tack` tool `run_task` with the exact plain command.",
     "  Don't ask the human to run installs themselves. If `run_task` fails, report its exact command and output.",

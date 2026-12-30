@@ -39,7 +39,7 @@ const MAX_TRANSIENT_RETRIES = 2;
  * anything unrecognized is treated as a real failure. */
 export function isTransientError(message: string | null | undefined): boolean {
   if (!message) return false;
-  return /rate.?limit|overloaded|429|50[0-9]\b|timed? ?out|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network error|temporarily unavailable|service unavailable|connection error|fetch failed|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|network is unreachable/i.test(
+  return /rate.?limit|overloaded|429|50[0-9]\b|timed? ?out|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network error|temporarily unavailable|service unavailable|connection error|fetch failed|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|network is unreachable|stream disconnected|Transport error|error decoding response body|Failed to load cloud config bundle/i.test(
     message,
   );
 }

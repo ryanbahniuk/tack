@@ -1664,6 +1664,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         status: a.status,
         placement: a.placement, placementHost: a.placement_host, placementReason: a.placement_reason,
         ...fixState(a),
+        ...errorState(a),
         ...(isPrFixAgent(a) && !a.post_fixed_at && a.fix_outcome === "awaiting_signature" ? { note: "Tack’s signing is blocked; it retries every PR-watch pass. Ask the human to unlock their signing agent." } : isPrFixAgent(a) && !a.post_fixed_at ? { note: "Tack commits staged or uncommitted changes with the human’s signing setup and pushes them; an agent-reported signing failure is not a blocker." } : {}),
         ...(isMonitorAgent(a) ? { kind: "monitor", note: "Tack's session monitor: it reviews this session's event feed for security or alignment concerns. Tack starts and manages it; its project field is not meaningful. Don't stop it or report it as an unknown agent." } : agentRole(a) ? { kind: agentRole(a) } : {}),
         cost: a.cost,
@@ -1675,7 +1676,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           ? (a.session_pr_id ? "(PR workspace — the human's hand edits on a PR branch; they push from its worktree with git.)" : "(scratch workspace — the human's hand edits; no agent output. Open it as a PR with open_pr only if the human asks.)")
           : output || "(no textual output captured)",
         ...(isReviewAgent(a) ? { review: a.review_ref ? JSON.parse(readArtifact(a.review_ref)) : null } : {}),
-        ...(isScreenshotAgent(a) ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id), ...(a.error ? { error: a.error } : {}) } : {}),
+        ...(isScreenshotAgent(a) ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id) } : {}),
         ...readDiffPage(diff, { path, offset }),
       });
     },
@@ -1794,7 +1795,11 @@ export function agentWaitTerminal(a: ReturnType<typeof listAgents>[number], watc
 }
 
 function fixState(a: ReturnType<typeof listAgents>[number]) {
-  return isPrFixAgent(a) ? { postFix: a.post_fixed_at ? a.fix_outcome : a.fix_outcome === "awaiting_signature" ? "awaiting_signature" : "pending", pushedSha: a.fix_pushed_sha, ...(a.error ? { error: a.error } : {}) } : {};
+  return isPrFixAgent(a) ? { postFix: a.post_fixed_at ? a.fix_outcome : a.fix_outcome === "awaiting_signature" ? "awaiting_signature" : "pending", pushedSha: a.fix_pushed_sha } : {};
+}
+
+function errorState(a: ReturnType<typeof listAgents>[number]) {
+  return a.error ? { error: a.error } : {};
 }
 
 function agentSummary(a: ReturnType<typeof listAgents>[number]) {
@@ -1802,6 +1807,7 @@ function agentSummary(a: ReturnType<typeof listAgents>[number]) {
     id: a.id,
     placement: a.placement, placementHost: a.placement_host, placementReason: a.placement_reason,
     ...fixState(a),
+    ...errorState(a),
     ...(agentRole(a) ? { kind: agentRole(a) } : {}),
     ...(isManualWorkspace(a) && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
     ...(isScreenshotAgent(a) ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id) } : {}),
