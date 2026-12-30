@@ -139,7 +139,7 @@ describe("set / unset", () => {
     let src = readFileSync(path, "utf8");
     expect(src).toContain('    { key: "b.2", provider: "p", name: "B", version: "2", runtime: "claude", id: "b" },\n  ],');
     expect(src).toContain('name: "strict"');
-    expect((await loadConfig(path)).personas.map((p) => p.name).sort()).toEqual(["builder", "monitor", "strict"]);
+    expect((await loadConfig(path)).personas.map((p) => p.name).sort()).toEqual(["builder", "fixer", "monitor", "strict"]);
 
     await apply(path, [
       { op: "unset", path: ["personas", "strict"] },

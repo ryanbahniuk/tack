@@ -16,7 +16,7 @@ afterEach(() => { for (const id of sessions.splice(0)) deleteSession(id); });
 const config = ConfigSchema.parse({
   models: [{ key: "m", provider: "p", name: "M", version: "1", runtime: "claude", id: "m" }],
   roles: { supervisor: "m", agent: "m", summary: "m" },
-  personas: [{ name: "builder", description: "Build", model: ["m"], runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["m"], runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: ["m"], runtime: "claude", permissions: { access: "write" } }],
+  personas: [{ name: "builder", description: "Build", model: ["m"], runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["m"], runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: ["m"], runtime: "claude", permissions: { access: "write", network: "sandbox" } }],
   agentSandbox: { unsandboxedCommands: ["bundle update"] },
   projects: [
     { name: "p", path: "/p", description: "P", agentSandbox: { unsandboxedCommands: ["npm ci"] } },

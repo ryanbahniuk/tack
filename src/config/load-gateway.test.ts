@@ -19,7 +19,7 @@ async function load(overrides: object = {}) {
   const path = join(dir, "config.ts");
   const raw = { models: [claude, codex, direct], roles: { supervisor: "direct", agent: "gateway", summary: "codex" }, ...overrides };
   const monitorModel = raw.models[0]!;
-  const personas = [{ name: "monitor", description: "Monitor", model: monitorModel.key, runtime: monitorModel.runtime, permissions: {} }];
+  const personas = [{ name: "monitor", description: "Monitor", model: monitorModel.key, runtime: monitorModel.runtime, permissions: {} }, { name: "fixer", description: "Fix", model: monitorModel.key, runtime: monitorModel.runtime, permissions: { access: "write" } }];
   writeFileSync(path, `export default ${JSON.stringify({ ...raw, personas })}`);
   return loadConfig(path);
 }

@@ -169,7 +169,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
   - `prWatch.enabled: false`: no watcher at all.
   - `prWatch.fixCi: false`, `prWatch.reply: false`, `prWatch.autoPush: false` or
     `prWatch.autoReady: false`: turn off individual behaviours.
-  - Per session: `tack session pr-fix <session> off`, dashboard `p` → All PRs → `f`, or `/auto-fix off`.
+  - Per session: `tack session pr-fix <session> off`, dashboard `p` → All PRs → `f`, or `/pr-fix off`.
   - Per PR: dashboard `p` → pick the PR → `f`. A PR auto-fixes only when both its own
     switch and the session's are on.
 

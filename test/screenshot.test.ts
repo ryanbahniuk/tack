@@ -1134,7 +1134,7 @@ describe("browser.chromePath", () => {
     const dir = scratch();
     const path = join(dir, "config.ts");
     writeFileSync(path, `export default ${JSON.stringify({
-      models: [CLAUDE], roles: { supervisor: "m", summary: "m" }, personas: ["builder", "monitor", "fixer"].map(name => ({ name, description: name, model: "m", runtime: "claude", permissions: {} })), browser: { chromePath: "/opt/chrome" },
+      models: [CLAUDE], roles: { supervisor: "m", summary: "m" }, personas: ["builder", "monitor", "fixer"].map(name => ({ name, description: name, model: "m", runtime: "claude", permissions: name === "fixer" ? { access: "write" } : {} })), browser: { chromePath: "/opt/chrome" },
     })};\n`);
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {

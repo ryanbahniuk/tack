@@ -263,7 +263,7 @@ test("smoke: a scratch TACK_HOME starter config edited through the engine still 
   expect(result.written).toBe(true);
   const config = await loadConfig(path);
   expect(config.projects.map((p) => p.name)).toEqual(["demo"]);
-  expect(config.personas.map((p) => p.name)).toEqual(["builder", "monitor", "strict"]);
+  expect(config.personas.map((p) => p.name)).toEqual(["builder", "fixer", "monitor", "strict"]);
   expect(config.roles.supervisor).toEqual(["gpt-6.1-sol", "opus-5"]);
   expect(config.autoOpenPrs).toBe(false);
   // Comments outside the touched blocks survive.

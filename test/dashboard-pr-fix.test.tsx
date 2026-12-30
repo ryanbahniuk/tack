@@ -82,7 +82,7 @@ test("session tree shows one pr-fix line per PR with the total run count and the
   const ui = await mount(session.id);
   try {
     await ui.press(" ");
-    const fixLines = ui.lines().filter(l => l.includes("├─") && l.includes("pr-fix"));
+    const fixLines = ui.lines().filter(l => l.includes("├─") && l.includes("fixer"));
     expect(fixLines).toHaveLength(2);
     const pr179 = fixLines.find(l => l.includes("fixer #179"))!;
     expect(pr179).toMatch(/fixer #179 failed\s+codex:gpt-6\.1-terra \$0\.4300 ×7 runs/);
@@ -155,7 +155,7 @@ test("session tree lists the supervisor and connections cost lines above the age
     const tree = ui.lines().filter(l => l.includes("├─"));
     expect(tree[0]).toMatch(/├─ Supervisor claude:opus → opus-routed \$1\.5000/);
     expect(tree[1]).toMatch(/├─ Connections \$0\.7500/);
-    expect(tree.find(l => l.includes("Agent"))).toContain("$0.2500");
+    expect(tree.find(l => l.includes("builder"))).toContain("$0.2500");
   } finally {
     ui.cleanup();
     deleteSession(session.id);

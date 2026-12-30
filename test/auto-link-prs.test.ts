@@ -259,7 +259,7 @@ describe("__approve-prompt auto-link", () => {
       env: { ...process.env }, stdin: Buffer.from(JSON.stringify({ prompt })), stdout: "pipe", stderr: "pipe",
     });
     expect(r.exitCode).toBe(0);
-    expect(r.stderr.toString()).toBe("");
+    expect(r.stderr.toString()).toMatch(/^(?:! personas\.fixer:.*\n)?$/);
     return r.stdout.toString();
   }
 
