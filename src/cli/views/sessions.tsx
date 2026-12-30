@@ -18,11 +18,12 @@ export function SessionsView({ config, host, initialNotice, tile = "sessions" }:
   const [state, update] = useShared();
   const visible = useVisible(host);
   const [, setHealthTick] = useState(0);
+  const hasHosts = (config?.hosts?.length ?? 0) > 0;
   useEffect(() => {
-    if (!config?.agentHost || !visible) return;
+    if (!hasHosts || !visible) return;
     const timer = setInterval(() => setHealthTick(n => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [config?.agentHost, visible]);
+  }, [hasHosts, visible]);
   const showArchived = state.showArchived ?? false;
   const range = state.range ?? "30d";
   const { rows, refresh } = useRows(config, showArchived, visible);
@@ -132,8 +133,11 @@ export function SessionsView({ config, host, initialNotice, tile = "sessions" }:
   const headerRows = tile === "hold" ? host.inDashboard ? 0 : 1 : Math.ceil(Bun.stringWidth(headerParts.join("")) / contentWidth);
   const labelRows = board && tile === "sessions" && !host.inDashboard ? 1 : 0;
   const footerRows = footer.length ? footerHeight(footer, size.columns) + 1 : 0;
-  const health = config?.agentHost ? listRemoteHosts().find(h => h.name === config.agentHost) : undefined;
-  const healthLine = config?.agentHost && tile === "sessions" ? `${config.agentHost}: ${health?.status ?? "unknown"}${health ? ` · ${relativeTime(health.last_seen_at ?? health.updated_at)}` : ""}${health?.status === "unreachable" && health.sync_error ? ` · ${oneLine(health.sync_error, 100)}` : ""}` : null;
+  const remoteRows = hasHosts ? listRemoteHosts() : [];
+  const healthLine = hasHosts && tile === "sessions" ? config!.hosts!.map(({ name }) => {
+    const health = remoteRows.find(h => h.name === name);
+    return `${name}: ${health?.status ?? "unknown"}${health ? ` · ${relativeTime(health.last_seen_at ?? health.updated_at)}` : ""}${health?.status === "unreachable" && health.sync_error ? ` · ${oneLine(health.sync_error, 100)}` : ""}`;
+  }).join(" · ") : null;
   const budget = Math.max(0, size.rows - 1 - headerRows - (shownGlobal ? 1 : 0) - (healthLine ? 1 : 0) - labelRows - footerRows);
 
   const card = (v: View, available: number) => {
@@ -149,7 +153,7 @@ export function SessionsView({ config, host, initialNotice, tile = "sessions" }:
     ];
     const body = expanded ? full.slice(1) : [
       ...wrapTitle(v.session.title ?? "", innerWidth - TITLE_INDENT.length, 2).map((line, i) => <Text key={i} dimColor>{TITLE_INDENT}{line}</Text>),
-      <Text key="agents">{TITLE_INDENT}{v.shownAgents.length ? <>agents {v.shownAgents.length}{placementCounts(v.agents, !!config?.agentHost) ? ` · ${placementCounts(v.agents, true)}` : ""}{groups.filter(g => g.count).map(g => <Text key={g.label} color={g.color}> · {g.count} {g.label}</Text>)}</> : "no agents"}</Text>,
+      <Text key="agents">{TITLE_INDENT}{v.shownAgents.length ? <>agents {v.shownAgents.length}{placementCounts(v.agents, hasHosts) ? ` · ${placementCounts(v.agents, true)}` : ""}{groups.filter(g => g.count).map(g => <Text key={g.label} color={g.color}> · {g.count} {g.label}</Text>)}</> : "no agents"}</Text>,
       ...(v.prs.length ? [<Text key="prs">{TITLE_INDENT}PRs {v.prs.length}{v.prs.map(pr => {
         const { glyph, color, label } = prStateDisplay(pr.state);
         return <React.Fragment key={pr.id}> · #{pr.number ?? "?"} <Text color={color}>{glyph} {label}</Text>{prHasConflicts(pr) && <Text color="red"> ⚠ conflicts</Text>}</React.Fragment>;

@@ -258,7 +258,7 @@ describe("supervisor context: reading PR code", () => {
 });
 
 test("agent host guidance appears only when configured", () => {
-  buildSupervisorContext("ses_test", { projects: [], agentHost: "devbox" } as unknown as TackConfig);
+  buildSupervisorContext("ses_test", { projects: [], hosts: [{ name: "devbox", ssh: "devbox" }] } as unknown as TackConfig);
   expect(written).toContain("Agents may run on devbox with automatic local fallback");
   expect(written).toContain("placementReason");
   expect(context(false)).not.toContain("Agents may run on");

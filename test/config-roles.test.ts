@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setRoleInConfig } from "../src/config/edit";
 import { formatConfigSource } from "../src/config/format";
-import { loadConfig, modelForRole, roleModelKeys, modelForPersona, resolvePersona } from "../src/config/load";
+import { AGENT_HOST_DEPRECATION, loadConfig, modelForRole, roleModelKeys, modelForPersona, resolvePersona } from "../src/config/load";
 import type { Roles } from "../src/config/schema";
 import { STARTER_CONFIG } from "../src/config/starter";
+import { QUIET_WARNINGS_ENV } from "../src/util/quiet-warnings";
 
 const models = ["a", "b", "c"].map((key) => ({
   key, provider: "test", name: key, version: "1", runtime: "codex", id: key,
@@ -158,26 +159,39 @@ describe("role config", () => {
 });
 
 describe("agent host configuration", () => {
-  test("rejects an agent host that is not configured", async () => {
+  test("a config that still sets agentHost loads and warns once", async () => {
     const path = configFile({ supervisor: "a", agent: "b", summary: "c" });
     writeFileSync(path, readFileSync(path, "utf8").replace("  projects:", '  agentHost: "missing",\n  projects:'));
-    await expect(loadConfig(path)).rejects.toThrow('agentHost = "missing" is not a defined host');
+    const previous = process.env[QUIET_WARNINGS_ENV];
+    delete process.env[QUIET_WARNINGS_ENV];
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const config = await loadConfig(path);
+      await loadConfig(path);
+      expect(config).not.toHaveProperty("agentHost");
+      expect(warn.mock.calls.filter(c => String(c[0]).includes(AGENT_HOST_DEPRECATION))).toHaveLength(1);
+      expect(AGENT_HOST_DEPRECATION).toBe("agentHost is no longer used; agents run on the first entry in hosts");
+    } finally {
+      warn.mockRestore();
+      if (previous === undefined) delete process.env[QUIET_WARNINGS_ENV];
+      else process.env[QUIET_WARNINGS_ENV] = previous;
+    }
   });
 
-  test("requires an agent host for a remote-only persona", async () => {
+  test("requires hosts for a remote-only persona", async () => {
     const path = configFile({ supervisor: "a", agent: "b", summary: "c" });
     writeFileSync(path, readFileSync(path, "utf8").replace('name: "monitor",', 'placement: "remote", name: "monitor",'));
-    await expect(loadConfig(path)).rejects.toThrow('requires agentHost');
+    await expect(loadConfig(path)).rejects.toThrow('requires at least one entry in hosts');
   });
 });
 
-test("loads an agent host and remote placement", async () => {
+test("loads hosts and remote placement", async () => {
   const path = configFile({ supervisor: "a", agent: "b", summary: "c" });
   const source = readFileSync(path, "utf8")
     .replace('name: "monitor",', 'placement: "remote", name: "monitor",')
-    .replace("  projects:", '  agentHost: "box",\n  hosts: [{ name: "box", ssh: "devbox" }],\n  projects:');
+    .replace("  projects:", '  hosts: [{ name: "box", ssh: "devbox" }],\n  projects:');
   writeFileSync(path, source);
   const config = await loadConfig(path);
-  expect(config.agentHost).toBe("box");
+  expect(config.hosts[0]?.name).toBe("box");
   expect(config.personas.find(p => p.name === "monitor")?.placement).toBe("remote");
 });

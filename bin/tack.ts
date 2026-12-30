@@ -2405,7 +2405,7 @@ const hostList = defineCommand({
       console.log(args.json ? "[]" : "No hosts configured. Add one with tack host add <name> --ssh <alias>.");
       return;
     }
-    const rows = args.cached ? cachedHostRows(hosts, config.agentHost) : await probeHosts(hosts, { agentHost: config.agentHost });
+    const rows = args.cached ? cachedHostRows(hosts) : await probeHosts(hosts);
     console.log(args.json ? JSON.stringify(rows, null, 2) : formatHostTable(rows));
     process.exit(args.cached ? 0 : hostListExitCode(rows));
   },

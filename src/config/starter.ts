@@ -126,7 +126,7 @@ export default ({
   // hosts: [
   //   { name: "devbox", ssh: "devbox", remoteTackHome: "~/.tack", remoteTackBin: "~/.local/bin/tack" },
   // ],
-  // agentHost: "devbox",
+  // The first host runs agents.
 
   prWatch: {
     // enabled: true,          // false = never start a watcher

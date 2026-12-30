@@ -61,7 +61,7 @@ export function sessionRowLines(v: View, selected: boolean, frame: number, confi
         {v.costReported ? <Text color="green"> {usd(v.cost)}</Text> : null}
         {v.session.supervisor_routed_model ? <Text dimColor> {v.session.supervisor_model} → {v.session.supervisor_routed_model}</Text> : null}
         {v.needsInput ? <Text color="yellow"> ◆ needs input</Text> : v.unread ? <Text color="blue"> ✦ unread</Text> : null}
-        {placementCounts(v.agents, !!config?.agentHost) ? <Text dimColor> · {placementCounts(v.agents, true)}</Text> : null}
+        {placementCounts(v.agents, (config?.hosts?.length ?? 0) > 0) ? <Text dimColor> · {placementCounts(v.agents, true)}</Text> : null}
         {v.working ? <Text color="cyan"> {SPINNER_FRAMES[frame]} {workingLabel(v)}</Text> : null}
         {status ? <Text color={renderStatus(status, frame).color}> {statusLabel(status, frame)}</Text> : null}
         {v.prs.some(prHasConflicts) ? <Text color="red"> ⚠ conflicts</Text> : null}
@@ -111,12 +111,12 @@ export function sessionRowLines(v: View, selected: boolean, frame: number, confi
                     {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                   </Text>
                 ) : null}
-                {placementBadge(a, !!config?.agentHost) ? <Text dimColor> {placementBadge(a, true)}</Text> : null}
+                {placementBadge(a, (config?.hosts?.length ?? 0) > 0) ? <Text dimColor> {placementBadge(a, true)}</Text> : null}
                 <AgentCost agent={a} view={v} />
                 {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
                 {a.attempt > 0 ? <Text color="yellow"> ↻{a.attempt}</Text> : null}
               </Text>
-              {config?.agentHost && a.placement_reason ? <Text dimColor>{"    │    ↳ "}{oneLine(a.placement_reason, 100)}</Text> : null}
+              {(config?.hosts?.length ?? 0) > 0 && a.placement_reason ? <Text dimColor>{"    │    ↳ "}{oneLine(a.placement_reason, 100)}</Text> : null}
               {/* Live "what it's doing now" for a non-terminal agent (#4). */}
               {!terminal && a.activity ? (
                 <Text dimColor>

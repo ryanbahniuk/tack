@@ -1024,7 +1024,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   }
 
   if (mode === "agents" && pickerView) {
-    return <AgentsPanel agentHost={config?.agentHost} view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.shownAgents.length - 1))} status={panelStatus(pickerView.session.id)} frame={frame} confirmText={confirmText} />;
+    return <AgentsPanel showPlacement={(config?.hosts?.length ?? 0) > 0} view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.shownAgents.length - 1))} status={panelStatus(pickerView.session.id)} frame={frame} confirmText={confirmText} />;
   }
 
   if (mode === "amendments" && pickerView) {

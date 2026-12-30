@@ -203,7 +203,7 @@ Session projections (`src/projection/`, SPEC "Projections") publish a session's 
 
 ## Remote hosts
 
-The laptop owns session state and runs supervisors. `agentHost` places eligible agents
+The laptop owns session state and runs supervisors. The first entry in `hosts` runs eligible agents
 on a box using `__agent-exec` protocol v3; auto placement falls back locally, while
 remote-only placement fails. The box streams normalized events and relays coordination
 and gate checks to the laptop. `run_task` runs in the box worktree under its merged

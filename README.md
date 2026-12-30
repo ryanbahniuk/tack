@@ -525,7 +525,7 @@ tools are missing, run `/chrome` in the session to connect the extension.
 ## Remote hosts
 
 The laptop remains the source of truth: sessions, the database, supervisors, logs and
-artifacts stay local. With `agentHost` configured, eligible agents run on that host by
+artifacts stay local. With any `hosts` configured, eligible agents run on the first entry in `hosts` by
 default and their commits return to the laptop. Supervisors, monitors, screenshot and
 verification sessions, manual workspaces, and projection, connector, summary and ops
 runs always stay local. Projects without a GitHub `repo` also run locally.
@@ -550,8 +550,8 @@ tack host list
 `host list` (alias `ls`) checks every configured host over SSH in parallel and prints status, versions, runtimes and last seen; it exits 1 unless every host is `ok`. `--cached` skips SSH and shows the last recorded state, `--json` prints JSON.
 
 `host add` accepts `--remote-tack-bin` and `--remote-tack-home` when needed. Configure
-`hosts: [{ name: "devbox", ssh: "devbox" }]` and `agentHost: "devbox"` in
-`~/.tack/config.ts`. The box clones a missing project when an agent first needs it.
+`hosts: [{ name: "devbox", ssh: "devbox" }]` in
+`~/.tack/config.ts`; the first entry in `hosts` runs agents. The box clones a missing project when an agent first needs it.
 `hosts[].sandbox` adds box-side sandbox paths. Project path-free sandbox settings are
 merged with the box's `agentSandbox`. A persona may set `placement: "local"`, `"auto"`
 (the default), or `"remote"`; a project may set `"local"` or `"auto"`.

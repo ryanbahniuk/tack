@@ -40,6 +40,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     throw new ConfigError(path, error);
   }
   if (parsed.browser?.chromePath) warnChromePathOnce();
+  if (parsed.agentHost !== undefined) warnAgentHostOnce();
 
   // Normalize once so all consumers see ordered, distinct candidate keys.
   const { projection: projectionRole, agent: legacyAgent, ...requiredRoles } = parsed.roles;
@@ -128,8 +129,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     hostNames.add(name);
   }
 
-  if (parsed.agentHost && !hostNames.has(parsed.agentHost)) throw new Error(`agentHost = "${parsed.agentHost}" is not a defined host.`);
-  if (!parsed.agentHost && parsed.personas.some(p => p.placement === "remote")) throw new Error(`A persona with placement "remote" requires agentHost.`);
+  if (!parsed.hosts.length && parsed.personas.some(p => p.placement === "remote")) throw new Error(`A persona with placement "remote" requires at least one entry in hosts.`);
 
   const claudeAvailable = () => Boolean(parsed.runtimes.claude || models.some(m => m.runtime === "claude" && !m.gateway) || Bun.which("claude"));
   const resolved = resolveProjectionConfig(parsed, claudeAvailable);
@@ -181,7 +181,6 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   return {
     bootRecipes: parsed.bootRecipes,
     hosts: parsed.hosts,
-    agentHost: parsed.agentHost,
     projects: parsed.projects.map((p) => ({
       ...p,
       path: expandHome(p.path),
@@ -356,6 +355,14 @@ function warnChromePathOnce(): void {
   if (warnedChromePath) return;
   warnedChromePath = true;
   warnUnlessQuiet(`! ${CHROME_PATH_DEPRECATION}`);
+}
+
+export const AGENT_HOST_DEPRECATION = "agentHost is no longer used; agents run on the first entry in hosts";
+let warnedAgentHost = false;
+function warnAgentHostOnce(): void {
+  if (warnedAgentHost) return;
+  warnedAgentHost = true;
+  warnUnlessQuiet(`! ${AGENT_HOST_DEPRECATION}`);
 }
 
 export function inlineConnectionServers(connection: Connection): import("./schema").McpServer[] {

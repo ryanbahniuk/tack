@@ -372,7 +372,7 @@ export const ConfigSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
   /** Hosts available for agent execution. */
   hosts: z.array(HostSchema).default([]),
-  agentHost: z.string().min(1).optional(),
+  agentHost: z.unknown().optional(),
   /** Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `REPOS_DIR/<owner>/<repo>`. */
   projectsDir: z.string().min(1).optional(),
   bootRecipes: z.record(z.string(), BootRecipeSchema).default({}),
@@ -436,7 +436,6 @@ export type TackConfigInput = z.input<typeof ConfigSchema>;
 export interface TackConfig {
   projects: Project[];
   hosts?: HostConfig[];
-  agentHost?: string;
   projectsDir?: string;
   bootRecipes: Record<string, BootRecipe>;
   models: Model[];

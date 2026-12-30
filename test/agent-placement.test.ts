@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { decidePlacement } from "../src/agent/placement";
 
 const host = { name: "devbox", ssh: "devbox" };
-const config = { agentHost: "devbox", hosts: [host] };
+const config = { hosts: [host] };
 const agent = { persona: "builder", workspace_type: null } as const;
 const project = { repo: "owner/repo" };
 
@@ -19,6 +19,6 @@ describe("agent placement", () => {
     expect(decidePlacement(config, agent, { placement: "local" }, project)).toEqual({ want: "local", reason: "persona pinned local" });
     expect(decidePlacement(config, agent, {}, { ...project, placement: "local" })).toEqual({ want: "local", reason: "project pinned local" });
     expect(decidePlacement(config, agent, {}, {})).toEqual({ want: "local", reason: "project has no repo" });
-    expect(decidePlacement({}, agent, {}, project)).toEqual({ want: "local", reason: "no agent host configured" });
+    expect(decidePlacement({}, agent, {}, project)).toEqual({ want: "local", reason: "no hosts configured" });
   });
 });

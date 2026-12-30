@@ -11,7 +11,7 @@ import type { AgentExecInput, AgentExecOutput } from "../src/remote/frames";
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: "box", hosts: [{ name: "box", ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: "box", ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "build" });
   const sent: AgentExecInput[] = [], calls: string[][] = [];
   const frames: AgentExecOutput[] = [
@@ -46,7 +46,7 @@ test("an auto placement falls back locally when the box lacks the runtime", asyn
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "build" });
   const mocks = [
     spyOn(availability, "checkModelOffered").mockReturnValue({ ok: true }),
@@ -67,7 +67,7 @@ test("a lost run reconnects and resumes the recorded conversation on the box", a
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "build" });
   const sent: AgentExecInput[][] = [], delays: number[] = [];
   let branchExists = false;
@@ -105,7 +105,7 @@ test("two failed reconnects start a fresh local conversation with an interruptio
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "build" });
   let localPrompt = "", localResume = true, connects = 0;
   const delays: number[] = [];
@@ -140,7 +140,7 @@ test("remote-only placement fails when the host lacks its runtime", async () => 
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", placement: "remote", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", placement: "remote", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "build" });
   try {
     const frames: AgentExecOutput[] = [{ type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION, hostName: "box", runtimes: {} }];
@@ -156,7 +156,7 @@ test("a recently unreachable host is skipped without opening a transport", async
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", placement: "remote", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", placement: "remote", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "build" });
   let opened = false;
   try {
@@ -180,7 +180,7 @@ test("a checked-out primary parks its edits before remote work and does not show
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: repo, description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "build" });
   const branch = `tack/${session.id}/${agent.id}`, primary = primaryWorktreePath(session.id, project.name);
   try {
@@ -218,7 +218,7 @@ test("pre-run fallback fails the agent when the local login does not offer the m
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "build" });
   const offered = spyOn(availability, "checkModelOffered").mockReturnValue({ ok: false, message: "model unavailable locally" });
   try {
@@ -234,7 +234,7 @@ test("remote PR fix refuses a non-fast-forward handoff before any PR push", asyn
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   upsertSessionPr({ sessionId: session.id, projectName: "app", number: 3, url: "https://github.com/a/b/pull/3", state: "open", headBranch: "pr-head" });
   const pr = listSessionPrs(session.id)[0]!;
   const agent = prepareAgent({ session, project, model, prompt: "fix", prFix: true, sessionPrId: pr.id });
@@ -258,7 +258,7 @@ for (const kind of ["worker", "pr"] as const) test(`remote ${kind} review prepar
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }] } as TackConfig;
   const source = prepareAgent({ session, project, model, prompt: "work" });
   const base = "a".repeat(40);
   getDb().prepare("UPDATE agents SET branch = ?, diff_base = ? WHERE id = ?").run("worker-branch", base, source.id);
@@ -287,7 +287,7 @@ test("a continued remote conversation stays on its recorded host and remote work
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: "new-host", hosts: [{ name: "new-host", ssh: "new" }, { name: "old-host", ssh: "old" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: "new-host", ssh: "new" }, { name: "old-host", ssh: "old" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   const agent = prepareAgent({ session, project, model, prompt: "work" });
   getDb().prepare("UPDATE agents SET placement = 'remote', placement_host = 'old-host', remote_worktree_path = ?, resume_ref = ?, branch = ?, diff_base = ? WHERE id = ?").run("/box/original", "conversation", `tack/${session.id}/${agent.id}`, "base", agent.id);
   const frames: AgentExecOutput[] = [
@@ -312,7 +312,7 @@ test("remote PR fix hands the fast-forwarded PR branch to post-fix under its pri
   const session = createSession({});
   const model = { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" as const };
   const project = { name: "app", path: "/tmp", description: "app", repo: "https://github.com/a/b" };
-  const config = { agentHost: session.id, hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
+  const config = { hosts: [{ name: session.id, ssh: "box" }], models: [model], projects: [project], roles: { agent: "m" }, personas: [{ name: "builder", description: "build", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }, { name: "fixer", description: "fix", model: ["m"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }] } as TackConfig;
   upsertSessionPr({ sessionId: session.id, projectName: "app", number: 3, url: "https://github.com/a/b/pull/3", state: "open", headBranch: "pr-head" });
   const pr = listSessionPrs(session.id)[0]!;
   const agent = prepareAgent({ session, project, model, prompt: "fix", prFix: true, sessionPrId: pr.id });

@@ -48,8 +48,8 @@ export function WorktreesPanel({ pick, status, frame, confirmText }: {
   );
 }
 
-export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHost }: {
-  agentHost?: string; view: View; cursor: number; status: RowStatus | null; frame: number; confirmText: string | null;
+export function AgentsPanel({ view, cursor, status, frame, confirmText, showPlacement }: {
+  showPlacement: boolean; view: View; cursor: number; status: RowStatus | null; frame: number; confirmText: string | null;
 }) {
   return (
     <Box flexDirection="column">
@@ -74,7 +74,7 @@ export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHos
                   {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                 </Text>
               ) : null}
-              {placementBadge(a, !!agentHost) ? <Text dimColor> {placementBadge(a, true)}</Text> : null}
+              {placementBadge(a, showPlacement) ? <Text dimColor> {placementBadge(a, true)}</Text> : null}
               <AgentCost agent={a} view={view} />
               {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
               {!isMonitorAgent(a) ? <Text dimColor> {a.project_name}</Text> : null}
