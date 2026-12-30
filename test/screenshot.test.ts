@@ -72,7 +72,7 @@ function config(boot = true, over: { models?: object[]; agent?: string[] } = {})
     projects: [{ name: "web", path: "/repo/web", description: "", frontend: true, ...(boot ? { boot: { run: "bun dev", url: "http://localhost:3000" } } : {}) }],
     models: over.models ?? [CLAUDE],
     roles: { supervisor: ["m"], agent: over.agent ?? ["m"], summary: ["m"], readme: ["m"] },
-    personas: ["builder", "monitor"].map(name => ({ name, description: name, model: over.agent ?? ["m"], runtime: over.agent?.[0] === "gpt" ? "codex" : "claude", permissions: { access: "read", canOpenPr: false, network: "none" } })), bootRecipes: {}, readAllowlist: [], connections: [], runtimes: {},
+    personas: ["builder", "monitor", "fixer"].map(name => ({ name, description: name, model: over.agent ?? ["m"], runtime: over.agent?.[0] === "gpt" ? "codex" : "claude", permissions: { access: "read", canOpenPr: false, network: "none" } })), bootRecipes: {}, readAllowlist: [], connections: [], runtimes: {},
   } as unknown as TackConfig;
 }
 
@@ -827,7 +827,7 @@ describe("coordination server", () => {
   test("screenshot sessions get only the screenshot tools, and no other kind gets them", async () => {
     const shot = fixture();
     const worker = fixture({ kind: null });
-    const fix = fixture({ kind: "pr_fix" });
+    const fix = fixture({ kind: "fixer" });
     expect((await toolNames(shot.session.id, shot.agent.id)).sort()).toEqual([...SCREENSHOT_TOOLS].sort());
     for (const other of [worker, fix]) {
       const names = await toolNames(other.session.id, other.agent.id);
@@ -1134,7 +1134,7 @@ describe("browser.chromePath", () => {
     const dir = scratch();
     const path = join(dir, "config.ts");
     writeFileSync(path, `export default ${JSON.stringify({
-      models: [CLAUDE], roles: { supervisor: "m", summary: "m" }, personas: ["builder", "monitor"].map(name => ({ name, description: name, model: "m", runtime: "claude", permissions: {} })), browser: { chromePath: "/opt/chrome" },
+      models: [CLAUDE], roles: { supervisor: "m", summary: "m" }, personas: ["builder", "monitor", "fixer"].map(name => ({ name, description: name, model: "m", runtime: "claude", permissions: name === "fixer" ? { access: "write" } : {} })), browser: { chromePath: "/opt/chrome" },
     })};\n`);
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {

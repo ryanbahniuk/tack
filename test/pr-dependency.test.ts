@@ -159,7 +159,7 @@ test("queued dependency starts despite the automatic fix cap", async () => {
   const model = { key: "test", id: "test", name: "Test", runtime: "codex", provider: "test", version: "1" } as const;
   const config = ConfigSchema.parse({ models: [model], projects: [{ name: "down", path: "/tmp", description: "Test" }], roles: { agent: "test", supervisor: "test", summary: "test" } });
   config.roles = { supervisor: ["test"], summary: ["test"], projection: ["test"] };
-  config.personas = ["builder", "monitor"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }));
+  config.personas = ["builder", "monitor", "fixer"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }));
   config.prWatch.maxFixRunsPerDay = 1;
   const prior = createAgent({ sessionId: f.session.id, projectName: "down", prFix: true, sessionPrId: f.downstream.id, fixOrigin: "auto" });
   setAgentStatus(prior.id, "failed"); markAgentPostFixed(prior.id, "failed");

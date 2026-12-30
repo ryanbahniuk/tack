@@ -24,7 +24,7 @@ export function PrBadges({ pr, watch }: { pr: SessionPrRow; watch?: View["prWatc
     {watch && watch.openFeedback > 0 ? <Text color="yellow"> {watch.openFeedback} comment{watch.openFeedback === 1 ? "" : "s"}</Text> : null}
     {watch?.dependency ? <Text color="yellow"> ⏳ {watch.dependency} release</Text> : null}
     {watch?.fixing ? <Text color="cyan"> fixing…</Text> : null}
-    {!pr.pr_fix_enabled ? <Text color="yellow"> pr-fix off</Text> : null}
+    {!pr.pr_fix_enabled ? <Text color="yellow"> auto-fix off</Text> : null}
   </>;
 }
 
@@ -115,7 +115,7 @@ export function agentLabel(a: AgentRow, prs: SessionPrRow[]): string {
   const pr = prs.find((p) => p.id === a.session_pr_id);
   if (isScreenshotAgent(a)) return `screenshot #${pr?.number ?? "?"}`;
   if (!isPrFixAgent(a)) return a.persona || "Agent";
-  return `pr-fix #${pr?.number ?? "?"}`;
+  return `fixer #${pr?.number ?? "?"}`;
 }
 
 /** Glyph + color shared by both PR render sites (expanded row, collapsed roll-up)

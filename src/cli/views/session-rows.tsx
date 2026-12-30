@@ -74,7 +74,7 @@ export function sessionRowLines(v: View, selected: boolean, frame: number, confi
         {v.amendments.length > 0 ? (
           <Text color="yellow"> ✎ {v.amendments.length} amendment{v.amendments.length === 1 ? "" : "s"}</Text>
         ) : null}
-        {!v.session.pr_fix_enabled ? <Text color="yellow"> pr-fix off</Text> : null}
+        {!v.session.pr_fix_enabled ? <Text color="yellow"> auto-fix off</Text> : null}
         {isAlive(v.session.pr_watch_pid) ? <Text color="green"> PR watcher live</Text> : null}
         {isAlive(v.session.jira_watch_pid) ? <Text color="green"> Jira watcher live</Text> : null}
         {v.stale ? <Text color="yellow"> stale</Text> : null}

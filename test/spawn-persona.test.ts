@@ -33,6 +33,7 @@ function config(): TackConfig {
     ],
     personas: [
       { name: "builder", description: "Build things", runtime: "claude", runtimes: ["claude"], model: ["opus"], permissions: { access: "write", canOpenPr: true, network: "sandbox" } },
+      { name: "fixer", description: "Fix things", runtime: "claude", runtimes: ["claude"], model: ["opus"], permissions: { access: "write", canOpenPr: false, network: "sandbox" } },
       { name: "reviewer", description: "Find problems", runtime: "claude", runtimes: ["claude"], model: ["sonnet"], permissions: permission },
       { name: "observer", description: "Observe", runtime: "claude", runtimes: ["claude"], model: ["opus", "sonnet"], permissions: permission, background: true },
       { name: "monitor", description: "Watch", runtime: "codex", runtimes: ["codex"], model: ["codex"], permissions: permission, background: true },
@@ -67,7 +68,7 @@ test("spawn requires persona and exposes no model parameter", async () => {
 test("spawn refuses unknown, monitor and runtime-mismatched personas before recording an agent", async () => {
   const c = config();
   const { call, session } = await fixture(c);
-  expect(body(await call({ project: "app", prompt: "task", persona: "missing" }))).toContain('Unknown persona "missing". Known: builder, reviewer, observer, monitor, mixed');
+  expect(body(await call({ project: "app", prompt: "task", persona: "missing" }))).toContain('Unknown persona "missing". Known: builder, fixer, reviewer, observer, monitor, mixed');
   expect(body(await call({ project: "app", prompt: "task", persona: "monitor" }))).toContain("cannot be spawned");
   c.personas.push({ name: "mismatch", description: "Mismatch", runtime: "claude", runtimes: ["codex"], model: ["codex"], permissions: permission });
   expect(body(await call({ project: "app", prompt: "task", persona: "mismatch" }))).toContain('model "codex" uses runtime "codex", not "claude"');
@@ -132,13 +133,13 @@ test("PR fix targets use the existing fix workflow", async () => {
   const pr = listSessionPrs(session.id)[0]!;
   const fix = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id, fixOrigin: "supervisor" });
   const spy = spyOn(watch, "spawnPrFixAgent").mockResolvedValue({ agent: fix, items: 0, continued: null, lineage: "fresh", requeued: false, reopenedExisting: 0 }); mocks.push(spy);
-  const result = await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id });
+  const result = await call({ project: "app", prompt: "fix", persona: "fixer", sessionPrId: pr.id });
   expect(result.isError).not.toBe(true);
-  expect(JSON.parse(body(result))).toMatchObject({ agentId: fix.id, persona: "builder", sessionPrId: pr.id });
+  expect(JSON.parse(body(result))).toMatchObject({ agentId: fix.id, persona: "fixer", sessionPrId: pr.id });
   expect(spy.mock.calls[0]![4]).toMatchObject({ origin: "supervisor", guidance: "fix", model: { key: "opus" } });
-  expect(body(await call({ project: "app", prompt: "fix", persona: "reviewer", sessionPrId: pr.id }))).toContain("require the builder persona");
-  c.personas[0]!.permissions.access = "read";
-  expect(body(await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id }))).toContain("require a persona with write access");
+  expect(body(await call({ project: "app", prompt: "fix", persona: "reviewer", sessionPrId: pr.id }))).toContain("require the fixer persona");
+  c.personas[1]!.permissions.access = "read";
+  expect(body(await call({ project: "app", prompt: "fix", persona: "fixer", sessionPrId: pr.id }))).toContain("require a persona with write access");
 });
 
 test("spawn_agent PR fixes pass touches and dependsOn through, warn on overlap and refuse unknown dependencies", async () => {
@@ -148,11 +149,11 @@ test("spawn_agent PR fixes pass touches and dependsOn through, warn on overlap a
   const sibling = createAgent({ sessionId: session.id, projectName: "app", touches: ["src/"], model: "opus" });
   const fix = createAgent({ sessionId: session.id, projectName: "app", prFix: true, sessionPrId: pr.id, fixOrigin: "supervisor" });
   const spy = spyOn(watch, "spawnPrFixAgent").mockResolvedValue({ agent: fix, items: 0, continued: null, lineage: "fresh", requeued: false, reopenedExisting: 0 }); mocks.push(spy);
-  const result = await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id, touches: ["src/a.ts"], dependsOn: [sibling.id] });
+  const result = await call({ project: "app", prompt: "fix", persona: "fixer", sessionPrId: pr.id, touches: ["src/a.ts"], dependsOn: [sibling.id] });
   expect(result.isError).not.toBe(true);
   expect(JSON.parse(body(result))).toMatchObject({ agentId: fix.id, dependsOn: [sibling.id], warning: expect.stringContaining("overlaps"), overlaps: [{ agentId: sibling.id }] });
   expect(spy.mock.calls[0]![4]).toMatchObject({ touches: ["src/a.ts"], dependsOn: [sibling.id] });
-  expect(body(await call({ project: "app", prompt: "fix", persona: "builder", sessionPrId: pr.id, dependsOn: ["agt_missing"] }))).toContain("Unknown dependsOn agent id(s): agt_missing");
+  expect(body(await call({ project: "app", prompt: "fix", persona: "fixer", sessionPrId: pr.id, dependsOn: ["agt_missing"] }))).toContain("Unknown dependsOn agent id(s): agt_missing");
   expect(spy).toHaveBeenCalledTimes(1);
 });
 
@@ -184,7 +185,7 @@ test("supervisor context lists the pool with runtime or runtimes, permissions an
 
 test("reserved personas cannot be spawned outside their dedicated flows", async () => {
   const c = config();
-  c.personas.push({ ...c.personas[0]!, name: "fixer" }, { ...c.personas[1]!, name: "verifier" });
+  c.personas.push({ ...c.personas[2]!, name: "verifier" });
   const { call } = await fixture(c);
   expect(body(await call({ project: "app", prompt: "task", persona: "verifier" }))).toContain("Verification sessions start with verify_pr.");
   expect(body(await call({ project: "app", prompt: "task", persona: "fixer" }))).toContain("The fixer persona runs PR fixes; use fix_pr.");

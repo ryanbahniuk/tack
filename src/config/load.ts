@@ -107,7 +107,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     const ungated = persona.model.map((key) => byKey.get(key)!).filter((m) => !runtimeHasPreActionGate(m.runtime));
     if (ungated.length) warnUngatedWriteOnce(persona.name, ungated);
   }
-  for (const name of ["builder", "monitor"]) if (!names.has(name)) throw new Error(`Required persona "${name}" is missing.`);
+  for (const name of ["builder", "monitor", "fixer"]) if (!names.has(name)) throw new Error(name === "fixer" ? `Required persona "fixer" is missing. Add one to personas, e.g. { name: "fixer", description: "Address PR review feedback, failing CI and merge conflicts.", model: "${parsed.models[0]?.key ?? "<a defined model>"}", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }.` : `Required persona "${name}" is missing.`);
 
   if (parsed.jira?.watch.model && !byKey.has(parsed.jira.watch.model)) {
     throw new Error(`jira.watch.model = "${parsed.jira.watch.model}" is not a defined model. Known: ${[...byKey.keys()].join(", ") || "(none)"}`);
@@ -294,11 +294,11 @@ export function resolvePersona(config: TackConfig, name: string): ResolvedPerson
 }
 
 export function fixerPersona(config: TackConfig): ResolvedPersona {
-  return config.personas.find(p => p.name === FIXER_PERSONA) ?? resolvePersona(config, "builder");
+  return resolvePersona(config, FIXER_PERSONA);
 }
 
 export function agentPersona(config: TackConfig, agent: { persona: string | null; fix_target_pr_id: string | null; workspace_type: string | null }): ResolvedPersona {
-  if (agent.fix_target_pr_id != null && !agent.workspace_type && !config.personas.some(p => p.name === agent.persona)) return fixerPersona(config);
+  if (agent.fix_target_pr_id != null && !agent.workspace_type) return fixerPersona(config);
   return resolvePersona(config, agent.persona ?? "builder");
 }
 

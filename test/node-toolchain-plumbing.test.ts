@@ -38,7 +38,7 @@ function fixture() {
   const config = ConfigSchema.parse({
     models: [{ key: "m", provider: "p", name: "M", version: "1", runtime: "claude", id: "m" }],
     roles: { supervisor: "m", agent: "m", summary: "m" },
-    personas: [{ name: "builder", description: "Build", model: ["m"], runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["m"], runtime: "claude", permissions: {} }],
+    personas: [{ name: "builder", description: "Build", model: ["m"], runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["m"], runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: ["m"], runtime: "claude", permissions: { access: "write" } }],
     projects: [{ name: "p", path: dir, description: "P" }],
   });
   const session = createSession({}); sessions.push(session.id);

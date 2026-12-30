@@ -44,7 +44,7 @@ function fixture() {
   const project = { name: "app", path: "/tmp", description: "Test" };
   const config = ConfigSchema.parse({ models: [model, other], projects: [project], roles: { agent: "test", supervisor: "test", summary: "test" } }) as unknown as TackConfig;
   config.roles = { supervisor: ["test"], summary: ["test"], projection: ["test"] };
-  config.personas = [{ name: "builder", description: "Build", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }];
+  config.personas = [{ name: "builder", description: "Build", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } }, { name: "fixer", description: "Fix", model: ["test"], runtime: "codex", permissions: { access: "write", canOpenPr: false, network: "sandbox" } }];
   const a = prepareAgent({ session, project, model, prompt: "Original assignment" });
   setAgentStatus(a.id, "done");
   setAgentResumeRef(a.id, "conversation");

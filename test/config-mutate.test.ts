@@ -34,7 +34,7 @@ export default {
     { key: "gpt-5.1", provider: "openai", name: "GPT", version: "5.1", runtime: "codex", id: "gpt-5.1", effort: "low" },
   ],
   roles: { supervisor: "a", agent: "gpt-5.1", summary: "a" },
-  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "a", runtime: "claude", permissions: { access: "write" } }],
   // A comment between blocks, kept.
   projects: [
     { name: "penny", path: "~/penny", description: "Penny.", boot: { up: ["make up"], url: "http://x" } },
@@ -139,7 +139,7 @@ describe("set / unset", () => {
     let src = readFileSync(path, "utf8");
     expect(src).toContain('    { key: "b.2", provider: "p", name: "B", version: "2", runtime: "claude", id: "b" },\n  ],');
     expect(src).toContain('name: "strict"');
-    expect((await loadConfig(path)).personas.map((p) => p.name).sort()).toEqual(["builder", "monitor", "strict"]);
+    expect((await loadConfig(path)).personas.map((p) => p.name).sort()).toEqual(["builder", "fixer", "monitor", "strict"]);
 
     await apply(path, [
       { op: "unset", path: ["personas", "strict"] },

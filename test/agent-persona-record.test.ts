@@ -26,8 +26,8 @@ test("migration preserves review personas and backfills agents and workspaces", 
     migrate(db);
     const rows = db.query("SELECT id, persona, workspace_type, fix_origin FROM agents ORDER BY id").all();
     expect(rows).toEqual([
-      { id: "automatic", persona: "builder", workspace_type: null, fix_origin: "auto" },
-      { id: "fix", persona: "builder", workspace_type: null, fix_origin: null },
+      { id: "automatic", persona: "fixer", workspace_type: null, fix_origin: "auto" },
+      { id: "fix", persona: "fixer", workspace_type: null, fix_origin: null },
       { id: "manual", persona: null, workspace_type: "manual", fix_origin: null },
       { id: "review", persona: "security", workspace_type: null, fix_origin: null },
       { id: "screenshot", persona: null, workspace_type: "screenshot", fix_origin: null },
@@ -61,12 +61,12 @@ test("dropping agents.kind keeps every legacy kind's workspace type, persona and
     const rows = db.query("SELECT * FROM agents ORDER BY id").all() as AgentRow[];
     expect(rows.map(r => ({ id: r.id, role: agentRole(r), persona: r.persona, workspace_type: r.workspace_type, prFix: isPrFixAgent(r) }))).toEqual([
       { id: "bare-worker", role: null, persona: "builder", workspace_type: null, prFix: false },
-      { id: "fix", role: "pr_fix", persona: "builder", workspace_type: null, prFix: true },
+      { id: "fix", role: "fixer", persona: "fixer", workspace_type: null, prFix: true },
       { id: "manual", role: "manual", persona: null, workspace_type: "manual", prFix: false },
       { id: "pr-review", role: "review", persona: "security", workspace_type: null, prFix: false },
       { id: "review", role: "review", persona: "security", workspace_type: null, prFix: false },
       { id: "screenshot", role: "screenshot", persona: null, workspace_type: "screenshot", prFix: false },
-      { id: "unbackfilled-fix", role: "pr_fix", persona: "builder", workspace_type: null, prFix: true },
+      { id: "unbackfilled-fix", role: "fixer", persona: "fixer", workspace_type: null, prFix: true },
       { id: "unbackfilled-manual", role: "manual", persona: null, workspace_type: "manual", prFix: false },
       { id: "unbackfilled-screenshot", role: "screenshot", persona: null, workspace_type: "screenshot", prFix: false },
       { id: "worker", role: null, persona: "builder", workspace_type: null, prFix: false },
@@ -104,4 +104,22 @@ test("manual and screenshot workspaces refuse headless execution", async () => {
     await expect(runAgentToCompletion(agent.id, config)).rejects.toThrow(message);
     expect(() => spawnAgentRunner(session.id, agent.id)).toThrow(message);
   }
+});
+
+test("migration assigns fixer only to fix-target agents outside workspaces", () => {
+  const db = new Database(":memory:");
+  try {
+    migrate(db);
+    db.exec("DELETE FROM _migrations WHERE version = 54");
+    const insert = db.prepare("INSERT INTO agents (id, session_id, project_name, status, persona, fix_target_pr_id, workspace_type, created_at, updated_at) VALUES (?, 's', 'p', 'done', 'builder', ?, ?, 'now', 'now')");
+    insert.run("fix", "pr", null);
+    insert.run("worker", null, null);
+    insert.run("workspace", "pr", "screenshot");
+    migrate(db);
+    expect(db.query("SELECT id, persona FROM agents ORDER BY id").all()).toEqual([
+      { id: "fix", persona: "fixer" },
+      { id: "worker", persona: "builder" },
+      { id: "workspace", persona: "builder" },
+    ]);
+  } finally { db.close(); }
 });

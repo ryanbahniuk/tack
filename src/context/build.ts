@@ -41,7 +41,7 @@ export interface AgentContextParts {
  * documents the coordination tools, and tells the agent how to finish (commit its
  * work; the supervisor, not the agent, opens PRs).
  *
- * A `pr_fix` agent (spawned by the PR watcher) gets a variant: it is working on an
+ * A fixer agent (spawned by the PR watcher) gets a variant: it is working on an
  * EXISTING pull request, so it must also report a decision + reply per review or CI item
  * via `report_pr_feedback`, and — like every agent — never pushes or talks to GitHub
  * itself; the watcher pushes its commits and posts the replies.
@@ -69,7 +69,7 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       ...(prFix
         ? [
             "",
-            "You are a PR-fix agent: your worktree is checked out at the current head of an",
+            "You are a fixer agent: your worktree is checked out at the current head of an",
             "open pull request, and your task is to address its review feedback, failing CI checks and/or merge",
             "conflict. Your commits are pushed onto that PR by Tack once you finish.",
           ]
@@ -92,8 +92,8 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       ]),
       "The shared contract defines the intended behavior.",
     ].join("\n"));
-    sections.push("## Your persona\n\n" + parts.persona?.description);
   }
+  if ((review || prFix) && parts.persona) sections.push("## Your persona\n\n" + parts.persona.description);
 
   if (parts.sharedContext && parts.sharedContext.trim()) {
     sections.push(["## Shared contract", "", parts.sharedContext.trim()].join("\n"));

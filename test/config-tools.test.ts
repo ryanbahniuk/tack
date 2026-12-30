@@ -76,7 +76,7 @@ test("read_config reports the resolved agentSandbox, redundant entries and Claud
   const path = configFile(`export default {
   models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
   roles: { supervisor: "a", agent: "a", summary: "a" },
-  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "a", runtime: "claude", permissions: { access: "write" } }],
   agentSandbox: {
     allowedDomains: ["rubygems.org"],
     readPaths: ["/h/.rbenv/versions/3.4.10/lib/ruby/3.4.0/rubygems/ssl_certs", "/h/.config/gcloud"],
@@ -244,7 +244,7 @@ export default {
   draftPrs: true,
   models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
   roles: { supervisor: "a", agent: "a", summary: "a" },
-  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "a", runtime: "claude", permissions: { access: "write" } }],
   connections: [{ name: "s", kind: "mcp", mcpServers: [{ name: "s", command: "echo", env: { TOKEN: TOKEN } }] }],
 };
 `);
@@ -264,7 +264,7 @@ test("smoke: a scratch TACK_HOME starter config edited through the engine still 
   expect(result.written).toBe(true);
   const config = await loadConfig(path);
   expect(config.projects.map((p) => p.name)).toEqual(["demo"]);
-  expect(config.personas.map((p) => p.name)).toEqual(["builder", "monitor", "strict"]);
+  expect(config.personas.map((p) => p.name)).toEqual(["builder", "fixer", "monitor", "strict"]);
   expect(config.roles.supervisor).toEqual(["gpt-6.1-sol", "opus-5"]);
   expect(config.autoOpenPrs).toBe(false);
   // Comments outside the touched blocks survive.
@@ -299,7 +299,7 @@ test("read_config reports the explicit installer opt-out and project additions",
   const path = configFile(`export default {
     models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
     roles: { supervisor: "a", agent: "a", summary: "a" },
-  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "a", runtime: "claude", permissions: { access: "write" } }],
     agentSandbox: { unsandboxedCommands: [] },
     projects: [{ name: "p", path: "/p", description: "P", agentSandbox: { unsandboxedCommands: ["npm ci"] } }],
   };`);
@@ -314,7 +314,7 @@ test("read_config reports unreadable PATH directories for each project's effecti
     const path = configFile(`export default {
       models: [{ key: "a", provider: "p", name: "A", version: "1", runtime: "claude", id: "a" }],
       roles: { supervisor: "a", agent: "a", summary: "a" },
-  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "a", runtime: "claude", permissions: { access: "write" } }],
       projects: [{ name: "p", path: "/p", description: "P", agentSandbox: { readPaths: [${JSON.stringify(dir)}] } }],
     };`);
     const view = await readConfigView(path, { env: { PATH: dir } });

@@ -185,7 +185,7 @@ export interface AgentRow {
   fix_target_pr_id: string | null;
   reviews_agent_id: string | null;
   review_ref: string | null;
-  /** For a `pr_fix` agent, the `session_prs.id` it is fixing (the PR a remote
+  /** For a fixer agent, the `session_prs.id` it is fixing (the PR a remote
    * review or screenshot agent checks out). */
   session_pr_id: string | null;
   /** When the PR watcher finished this fix agent's post-fix step (push + replies) —
@@ -224,12 +224,12 @@ export function isScreenshotAgent(agent: Pick<AgentRow, "workspace_type">): bool
   return agent.workspace_type === "screenshot";
 }
 
-export type AgentRole = "pr_fix" | "review" | "manual" | "screenshot";
+export type AgentRole = "fixer" | "review" | "manual" | "screenshot";
 
 /** A display and wire label derived from the row; NULL for an ordinary worker. */
 export function agentRole(agent: Pick<AgentRow, "fix_target_pr_id" | "workspace_type" | "reviews_agent_id" | "session_pr_id">): AgentRole | null {
   if (agent.workspace_type) return agent.workspace_type;
-  if (isPrFixAgent(agent)) return "pr_fix";
+  if (isPrFixAgent(agent)) return "fixer";
   return isReviewAgent(agent) ? "review" : null;
 }
 
@@ -610,7 +610,7 @@ export function createAgent(input: {
   workspaceType?: "screenshot" | null;
   persona?: string | null;
   reviewsAgentId?: string | null;
-  /** The session PR a `pr_fix` agent is fixing. */
+  /** The session PR a fixer agent is fixing. */
   sessionPrId?: string | null;
   /** PR fix initiator; supervisor-requested runs are exempt from the daily cap. */
   fixOrigin?: "auto" | "supervisor" | "dependency" | null;
@@ -1100,7 +1100,7 @@ export function setSessionPrWatchPid(sessionId: string, pid: number | null): voi
     .run(pid, nowIso(), sessionId);
 }
 
-/** Every `pr_fix` agent spawned for one session PR, oldest first. */
+/** Every fixer agent spawned for one session PR, oldest first. */
 export function listPrFixAgents(sessionPrId: string): AgentRow[] {
   return getDb()
     .prepare(`SELECT * FROM agents WHERE fix_target_pr_id = ? ORDER BY created_at ASC`)

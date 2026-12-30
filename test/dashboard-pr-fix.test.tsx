@@ -82,11 +82,11 @@ test("session tree shows one pr-fix line per PR with the total run count and the
   const ui = await mount(session.id);
   try {
     await ui.press(" ");
-    const fixLines = ui.lines().filter(l => l.includes("├─") && l.includes("pr-fix"));
+    const fixLines = ui.lines().filter(l => l.includes("├─") && l.includes("fixer"));
     expect(fixLines).toHaveLength(2);
-    const pr179 = fixLines.find(l => l.includes("pr-fix #179"))!;
-    expect(pr179).toMatch(/pr-fix #179 failed\s+codex:gpt-6\.1-terra \$0\.4300 ×7 runs/);
-    expect(fixLines.find(l => l.includes("pr-fix #180"))).not.toContain("runs");
+    const pr179 = fixLines.find(l => l.includes("fixer #179"))!;
+    expect(pr179).toMatch(/fixer #179 failed\s+codex:gpt-6\.1-terra \$0\.4300 ×7 runs/);
+    expect(fixLines.find(l => l.includes("fixer #180"))).not.toContain("runs");
     expect(ui.lines().filter(l => l.includes("✖ latest run blew up"))).toHaveLength(1);
   } finally {
     ui.cleanup();
@@ -99,8 +99,8 @@ test("agents panel lists the collapsed agents and its cursor selects the row it 
   const ui = await mount(session.id);
   try {
     await ui.press("v");
-    expect(ui.lines().filter(l => l.includes("pr-fix #179"))).toHaveLength(1);
-    expect(ui.lines().find(l => l.includes("pr-fix #179"))).toContain("×7 runs");
+    expect(ui.lines().filter(l => l.includes("fixer #179"))).toHaveLength(1);
+    expect(ui.lines().find(l => l.includes("fixer #179"))).toContain("×7 runs");
     expect(ui.lines().find(l => l.includes("❯ "))).toContain(worker.id);
     await ui.press("j");
     expect(ui.lines().find(l => l.includes("❯ "))).toContain(newest.id);
@@ -155,7 +155,7 @@ test("session tree lists the supervisor and connections cost lines above the age
     const tree = ui.lines().filter(l => l.includes("├─"));
     expect(tree[0]).toMatch(/├─ Supervisor claude:opus → opus-routed \$1\.5000/);
     expect(tree[1]).toMatch(/├─ Connections \$0\.7500/);
-    expect(tree.find(l => l.includes("Agent"))).toContain("$0.2500");
+    expect(tree.find(l => l.includes("builder"))).toContain("$0.2500");
   } finally {
     ui.cleanup();
     deleteSession(session.id);
@@ -181,9 +181,9 @@ test("a collapsed pr-fix row shows the summed cost of every fix record for its P
   const ui = await mount(session.id);
   try {
     await ui.press(" ");
-    expect(ui.lines().filter(l => l.includes("pr-fix #181"))).toEqual([expect.stringContaining("$2.5000")]);
+    expect(ui.lines().filter(l => l.includes("fixer #181"))).toEqual([expect.stringContaining("$2.5000")]);
     await ui.press("v");
-    expect(ui.lines().filter(l => l.includes("pr-fix #181"))).toEqual([expect.stringContaining("$2.5000")]);
+    expect(ui.lines().filter(l => l.includes("fixer #181"))).toEqual([expect.stringContaining("$2.5000")]);
   } finally {
     ui.cleanup();
     deleteSession(session.id);
@@ -221,7 +221,7 @@ test("a collapsed pr-fix row whose newest fix record hasn't reported yet still s
   const ui = await mount(session.id);
   try {
     await ui.press(" ");
-    expect(ui.lines().filter(l => l.includes("pr-fix #182"))).toEqual([expect.stringContaining("$2.0000")]);
+    expect(ui.lines().filter(l => l.includes("fixer #182"))).toEqual([expect.stringContaining("$2.0000")]);
   } finally {
     ui.cleanup();
     deleteSession(session.id);
