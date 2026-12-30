@@ -81,10 +81,7 @@ export function SessionsView({ config, host, initialNotice, tile = "sessions" }:
       host.handoff({ kind: "resume", id: selected.session.id });
     } else if (input === "T") {
       pin();
-      actions.openShellPick(selected.session.id);
-    } else if (input === "v") {
-      pin();
-      actions.openAgents(selected.session.id);
+      actions.openWorktreesPick(selected.session.id);
     } else if (input === "p") {
       pin();
       if (selected.prs.length === 0) return actions.setRowStatus(selected.session.id, "info", "no PRs yet");
@@ -176,7 +173,7 @@ export function SessionsView({ config, host, initialNotice, tile = "sessions" }:
       {above > 0 && <Text dimColor wrap="truncate">↑ {above} more</Text>}
       {shown.map((line, i) => React.cloneElement(line, { key: i, wrap: "truncate" }))}
       {below > 0 && <Text dimColor wrap="truncate">↓ {below} more</Text>}
-      <Text dimColor wrap="truncate">{TITLE_INDENT}{expanded ? `space collapse · ${overflow ? "ctrl-d/u scroll · " : ""}o open · v agents` : "space expand · o open · v agents"}</Text>
+      <Text dimColor wrap="truncate">{TITLE_INDENT}{expanded ? `space collapse · ${overflow ? "ctrl-d/u scroll · " : ""}o open · S actions` : "space expand · o open · S actions"}</Text>
     </Box>;
     return { node, height };
   };

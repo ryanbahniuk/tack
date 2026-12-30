@@ -14,51 +14,6 @@ import * as repositories from "../src/db/repositories";
 import type { SessionPrRow } from "../src/db";
 import type { TackConfig } from "../src/config/schema";
 
-test("dashboard shows the worktree and requires y/Y to edit a running agent", async () => {
-  const session = createSession({});
-  const path = mkdtempSync(join(tmpdir(), "tack-dashboard-edit-"));
-  const agent = { ...createAgent({ sessionId: session.id, projectName: "test" }), status: "running" as const, worktree_path: path };
-  const list = spyOn(repositories, "listSessions").mockReturnValue([session]);
-  const agents = spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [agent]]]));
-  const output = new PassThrough();
-  Object.assign(output, { columns: 240, rows: 60, isTTY: false });
-  const input = new PassThrough();
-  Object.assign(input, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-  let frame = "";
-  output.on("data", chunk => { frame += chunk.toString(); });
-  const launches: Parameters<Parameters<typeof Dashboard>[0]["onLaunch"]>[0][] = [];
-  const app = render(<Dashboard config={null} onLaunch={launch => launches.push(launch)} />, {
-    stdout: output as unknown as NodeJS.WriteStream, stdin: input as unknown as NodeJS.ReadStream,
-    debug: true, patchConsole: false, exitOnCtrlC: false,
-  });
-  const press = async (key: string) => {
-    frame = "";
-    input.write(key);
-    await new Promise(resolve => setTimeout(resolve, 25));
-    await app.waitUntilRenderFlush();
-  };
-  try {
-    await openSplit(app, input);
-    await press("v");
-    expect(frame).toContain(collapseHome(path));
-    expect(frame).toContain("e edit worktree");
-    await press("e");
-    expect(frame).toContain(`Agent ${agent.id} is still running. Edit its worktree anyway? (y/N)`);
-    await press("\r");
-    expect(launches).toEqual([]);
-    expect(frame).toContain("cancelled");
-    await press("e");
-    await press("Y");
-    expect(launches).toEqual([{ kind: "edit", path, agentId: agent.id }]);
-  } finally {
-    app.unmount();
-    list.mockRestore();
-    agents.mockRestore();
-    deleteSession(session.id);
-    rmSync(path, { recursive: true, force: true });
-  }
-});
-
 for (const insights of [false, true]) {
   test(`dashboard C edits config with zero sessions${insights ? " in insights" : ""}`, async () => {
     const list = spyOn(repositories, "listSessions").mockReturnValue([]);
@@ -116,7 +71,7 @@ async function quietRefreshes() {
 
 const twoProjects = { projects: [{ name: "alpha" }, { name: "beta" }], prWatch: { intervalSeconds: 3600, enabled: false } } as unknown as TackConfig;
 
-test("agents picker n opens the shell picker, session projects first, and enter creates + shells", async () => {
+test("session actions open agents and worktrees, while agents ignore e and n", async () => {
   const session = createSession({});
   const worker = { ...createAgent({ sessionId: session.id, projectName: "beta" }), status: "done" as const };
   const manual = { ...worker, id: "agt_manualx", workspace_type: "manual" as const, persona: null, runtime: null, model: null, worktree_path: "/nowhere" };
@@ -129,11 +84,19 @@ test("agents picker n opens the shell picker, session projects first, and enter 
   try {
     await app.waitUntilRenderFlush();
     await press("v");
-    expect(state.frame).toContain("n workspace shell");
+    expect(state.frame).not.toContain("Agents of");
+    await press("S");
+    await press("v");
+    expect(state.frame).toContain("Agents of");
     expect(state.frame).toContain(" workspace · scratch ");
     expect(state.frame).not.toContain("null:null");
+    await press("e");
     await press("n");
-    expect(state.frame).toContain(`Shell in ${session.id}`);
+    expect(launches).toEqual([]);
+    await press("q");
+    await press("S");
+    await press("T");
+    expect(state.frame).toContain(`Worktrees · ${session.id}`);
     expect(state.frame).toMatch(/❯ New scratch · beta[\s\S]*New scratch · alpha/);
     expect(state.frame).toContain("enter shell · e editor · D discard workspace");
     await press("D");
@@ -145,6 +108,36 @@ test("agents picker n opens the shell picker, session projects first, and enter 
     app.unmount();
     for (const s of spies) s.mockRestore();
     deleteSession(session.id);
+  }
+});
+
+test("worktrees prompts before editing or shelling into a running agent's worktree", async () => {
+  const session = createSession({});
+  const path = mkdtempSync(join(tmpdir(), "tack-dashboard-agent-"));
+  const agent = { ...createAgent({ sessionId: session.id, projectName: "beta" }), status: "running" as const, worktree_path: path, branch: "feature" };
+  const spies = [
+    spyOn(repositories, "listSessions").mockReturnValue([session]),
+    spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [agent]]])),
+    spyOn(repositories, "listAgents").mockReturnValue([agent]),
+    ...await quietRefreshes(),
+  ];
+  const { app, press, launches, state } = await mountDashboard(twoProjects);
+  try {
+    await press("T");
+    expect(state.frame).toContain(`${agent.id} · worker · beta`);
+    expect(state.frame).toContain(`feature · ${collapseHome(path)}`);
+    await press("e");
+    expect(state.frame).toContain(`Agent ${agent.id} is still running. Edit its worktree anyway?`);
+    await press("n");
+    await press("\r");
+    expect(state.frame).toContain("Open a shell in its worktree anyway?");
+    await press("y");
+    expect(launches).toEqual([{ kind: "shell", path, agentId: agent.id }]);
+  } finally {
+    app.unmount();
+    for (const spy of spies) spy.mockRestore();
+    deleteSession(session.id);
+    rmSync(path, { recursive: true, force: true });
   }
 });
 
@@ -186,16 +179,16 @@ test("a shell picker never survives its session disappearing", async () => {
   const { app, press, state } = await mountDashboard(twoProjects);
   try {
     await app.waitUntilRenderFlush();
-    await press("v");
-    await press("n");
-    expect(state.frame).toContain(`Shell in ${gone.id}`);
+    await press("T");
+    expect(state.frame).toContain(`Worktrees · ${gone.id}`);
     // The picker's session disappears mid-choice (deleted elsewhere); the 1s poll sees it.
     list.mockReturnValue([other]);
     await new Promise(resolve => setTimeout(resolve, 1100));
     await press("x"); // any key while the picker has no session returns to the list
+    await press("S");
     await press("v");
     expect(state.frame).toContain(`Agents of ${other.id}`);
-    expect(state.frame).not.toContain("Shell in");
+    expect(state.frame).not.toContain("Worktrees ·");
   } finally {
     app.unmount();
     for (const s of spies) s.mockRestore();
