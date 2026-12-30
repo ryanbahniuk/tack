@@ -47,21 +47,21 @@ test("a failed probe keeps the last seen time from an earlier success", async ()
 
 test("cached rows come from recorded state, with unknown for a host that has no row and stale rows skipped", async () => {
   await probeHosts([host("hl-cached"), host("hl-removed")], { transport: fakeHello({ claude: true }) });
-  const rows = cachedHostRows([host("hl-cached"), host("hl-never")], "hl-cached");
+  const rows = cachedHostRows([host("hl-cached"), host("hl-never")]);
   expect(rows.map(r => r.name)).toEqual(["hl-cached", "hl-never"]);
-  expect(rows[0]).toMatchObject({ status: "ok", agentHost: true, tackVersion: TACK_VERSION, runtimes: null });
-  expect(rows[1]).toMatchObject({ status: "unknown", agentHost: false, lastSeenAt: null, tackVersion: null, error: null });
+  expect(rows[0]).toMatchObject({ status: "ok", default: true, tackVersion: TACK_VERSION, runtimes: null });
+  expect(rows[1]).toMatchObject({ status: "unknown", default: false, lastSeenAt: null, tackVersion: null, error: null });
 });
 
 test("the json shape has exactly the documented keys", async () => {
-  const [row] = await probeHosts([host("hl-json")], { agentHost: "hl-json", transport: fakeHello() });
-  expect(Object.keys(row!).sort()).toEqual(["agentHost", "error", "hostName", "lastSeenAt", "name", "protocolVersion", "runtimes", "ssh", "status", "tackVersion"]);
-  expect(row!.agentHost).toBe(true);
+  const [row] = await probeHosts([host("hl-json")], { transport: fakeHello() });
+  expect(Object.keys(row!).sort()).toEqual(["default", "error", "hostName", "lastSeenAt", "name", "protocolVersion", "runtimes", "ssh", "status", "tackVersion"]);
+  expect(row!.default).toBe(true);
 });
 
-test("the table marks the agent host and shows never for unseen hosts", () => {
-  const table = formatHostTable(cachedHostRows([host("hl-t-a"), host("hl-t-b")], "hl-t-b"));
-  expect(table).toContain("hl-t-b (agent host)");
+test("the table marks the default host and shows never for unseen hosts", () => {
+  const table = formatHostTable(cachedHostRows([host("hl-t-b"), host("hl-t-a")]));
+  expect(table).toContain("hl-t-b (default)");
   expect(table.split("\n")[0]).toContain("LAST SEEN");
   expect(table).toContain("never");
   expect(table).toContain("unknown");

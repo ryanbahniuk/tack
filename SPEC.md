@@ -1732,7 +1732,7 @@ Review-only PR links use `link_pr` with `review: true`, including for fork PRs. 
 ## Remote hosts
 
 The laptop owns sessions, the database, supervisor, logs and artifacts. Eligible agents
-run on `agentHost` by default; supervisor, monitor, verification and screenshot sessions,
+run on the first entry in `hosts` by default; supervisor, monitor, verification and screenshot sessions,
 manual workspaces, projections, connectors, summaries and ops remain local. Projects
 without a GitHub repo are local. Persona placement is `auto`, `local`, or `remote`;
 projects support `auto` and `local`. Agent rows record `placement`, `placement_host`,

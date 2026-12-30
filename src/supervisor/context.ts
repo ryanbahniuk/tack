@@ -47,7 +47,7 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "Never tell the human you \"can't write a file\", \"don't have permission\", or are",
     "\"posting to the chat instead\"; just use your tools and state your plan directly.",
     "",
-    ...(config.agentHost ? [`Agents may run on ${config.agentHost} with automatic local fallback; placement and placementReason on agent results say where each ran.`] : []),
+    ...(config.hosts?.length ? [`Agents may run on ${config.hosts[0]!.name} with automatic local fallback; placement and placementReason on agent results say where each ran.`] : []),
     "## Persona pool",
     "Choose a persona from this pool when spawning an agent. Plan approval covers using the pool.",
     "You cannot create, edit, or promote personas, and you cannot edit the monitor.",

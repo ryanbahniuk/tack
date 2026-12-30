@@ -9,7 +9,7 @@ export type HostListStatus = "ok" | "version-mismatch" | "unreachable" | "unknow
 export interface HostListRow {
   name: string;
   ssh: string;
-  agentHost: boolean;
+  default: boolean;
   status: HostListStatus;
   tackVersion: string | null;
   protocolVersion: number | null;
@@ -19,10 +19,10 @@ export interface HostListRow {
   error: string | null;
 }
 
-export async function probeHosts(hosts: HostConfig[], options: { agentHost?: string; transport?: AgentTransportFactory } = {}): Promise<HostListRow[]> {
+export async function probeHosts(hosts: HostConfig[], options: { transport?: AgentTransportFactory } = {}): Promise<HostListRow[]> {
   const transport = options.transport ?? quietTransport;
-  return Promise.all(hosts.map(async (host): Promise<HostListRow> => {
-    const base = { name: host.name, ssh: host.ssh, agentHost: host.name === options.agentHost };
+  return Promise.all(hosts.map(async (host, index): Promise<HostListRow> => {
+    const base = { name: host.name, ssh: host.ssh, default: index === 0 };
     try {
       const hello = await helloFrame(host, transport);
       const mismatch = incompatibility(hello);
@@ -45,12 +45,12 @@ export async function probeHosts(hosts: HostConfig[], options: { agentHost?: str
   }));
 }
 
-export function cachedHostRows(hosts: HostConfig[], agentHost?: string, rows: RemoteHostRow[] = listRemoteHosts()): HostListRow[] {
+export function cachedHostRows(hosts: HostConfig[], rows: RemoteHostRow[] = listRemoteHosts()): HostListRow[] {
   const byName = new Map(rows.map(row => [row.name, row]));
-  return hosts.map(host => {
+  return hosts.map((host, index) => {
     const row = byName.get(host.name);
     return {
-      name: host.name, ssh: host.ssh, agentHost: host.name === agentHost,
+      name: host.name, ssh: host.ssh, default: index === 0,
       status: row && row.status !== "connecting" ? row.status : "unknown",
       tackVersion: row?.tack_version ?? null, protocolVersion: row?.protocol_version ?? null, hostName: row?.remote_host_name ?? null,
       runtimes: null, lastSeenAt: row?.last_seen_at ?? null, error: row?.sync_error ?? null,
@@ -76,7 +76,7 @@ const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 export function formatHostTable(rows: HostListRow[], now = Date.now()): string {
   const header = ["NAME", "SSH", "STATUS", "TACK", "PROTOCOL", "RUNTIMES", "LAST SEEN", "DETAIL"];
   const body = rows.map(row => [
-    row.agentHost ? `${row.name} (agent host)` : row.name,
+    row.default ? `${row.name} (default)` : row.name,
     row.ssh,
     STATUS_COLOR[row.status](row.status),
     row.tackVersion ?? "-",
