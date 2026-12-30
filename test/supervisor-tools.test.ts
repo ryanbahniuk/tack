@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { TackConfig } from "../src/config/schema";
 import { createSupervisorServer } from "../src/mcp/supervisor-server";
 import { DIFF_PAGE_LINES, pageDiff, pathMatches, splitDiffByFile } from "../src/mcp/diff-pages";
-import { createAgent, createSession, deleteSession, setAgentRefs, setAgentRoutedModel, setAgentCost, setAgentStatus, setAgentError } from "../src/db";
+import { createAgent, createSession, deleteSession, setAgentRefs, setAgentRoutedModel, setAgentCost, setAgentPlacement, setAgentStatus, setAgentError } from "../src/db";
 import { writeAgentArtifact } from "../src/artifacts/store";
 
 const READ_ONLY_TOOLS = [
@@ -231,4 +231,28 @@ test("a failed builder's error reaches check_agents, wait_for_agents and read_ag
     await client.close();
     deleteSession(session.id);
   }
+});
+
+test("agent tools report placement and retain nulls for older agents", async () => {
+  const session = createSession({});
+  const agent = createAgent({ sessionId: session.id, projectName: "app", model: "model", runtime: "claude" });
+  setAgentStatus(agent.id, "done");
+  const config = { projects: [], personas: [], prWatch: { enabled: false } } as unknown as TackConfig;
+  const server = createSupervisorServer(session.id, config, join(tmpdir(), "tack-missing-config.ts"));
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      return JSON.parse((result.content as { text: string }[])[0]!.text);
+    };
+    for (const placement of [null, { placement: "remote", placementHost: "devbox", placementReason: "selected" }]) {
+      if (placement) setAgentPlacement(agent.id, "remote", "devbox", "selected");
+      const expected = placement ?? { placement: null, placementHost: null, placementReason: null };
+      expect((await call("check_agents", {}))[0]).toMatchObject(expected);
+      expect((await call("wait_for_agents", { agentIds: [agent.id], timeoutSeconds: 5 })).agents[0]).toMatchObject(expected);
+      expect(await call("read_agent_output", { agentId: agent.id })).toMatchObject(expected);
+    }
+  } finally { await client.close(); deleteSession(session.id); }
 });

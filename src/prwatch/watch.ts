@@ -651,7 +651,7 @@ function conversationIneligibility(a: AgentRow, pr: SessionPrRow, model: Model, 
   const finished = Date.parse(a.finished_at ?? "");
   if (!Number.isFinite(finished) || Date.now() - finished > (config.agentReuse?.maxIdleHours ?? 24) * 3600_000)
     return "idle window exceeded";
-  if (!a.worktree_path || !a.branch || !existsSync(a.worktree_path)) return "worktree missing";
+  if (!a.branch || !(a.placement === "remote" ? a.remote_worktree_path : a.worktree_path && existsSync(a.worktree_path))) return "worktree missing";
   if (!pr.head_branch) return "PR head branch missing";
   return null;
 }
@@ -689,6 +689,7 @@ export async function prContinuationDecision(pr: SessionPrRow, model: Model, con
   if (isManualWorkspace(head)) return fallback("manual workspace has no conversation");
   const why = conversationIneligibility(head, pr, model, config);
   if (why) return fallback(why);
+  if (head.placement === "remote") return { head, base: head.diff_base ?? "HEAD" };
   if (head.worktree_path === primaryWorktreePath(head.session_id, head.project_name))
     return fallback("head shares the primary worktree");
   if (known?.agentId === head.id) return fallback(known.reason);
@@ -898,6 +899,11 @@ async function startPrFixRun(
 
   const { snapshot, prior, runId } = first.requeued;
   try {
+    if (prior.placement === "remote" && !prFixReuseIneligibility(prior, pr, model, config, forceFresh)) {
+      setPrFixRunLineage(runId, "reused");
+      launch();
+      return { agent: getAgent(agentId)!, ...counts, requeued: true, continued: agentId, lineage: "reused" };
+    }
     if (prior.worktree_path === primaryWorktreePath(session.id, project.name)) {
       update(`resume_ref = NULL, continues_agent_id = NULL, continuation_started_at = NULL, worktree_path = NULL, branch = NULL, diff_base = NULL`);
       setPrFixRunLineage(runId, "fresh");
@@ -922,8 +928,8 @@ async function startPrFixRun(
     }
     const decision = await prContinuationDecision(pr, model, config, forceFresh, known, prior);
     if (decision.head) {
-      update(`continues_agent_id = ?, worktree_path = ?, branch = ?, resume_ref = ?, diff_base = ?, continuation_started_at = NULL`,
-        decision.head.id, decision.head.worktree_path, decision.head.branch, decision.head.resume_ref, decision.base);
+      update(`continues_agent_id = ?, worktree_path = ?, branch = ?, resume_ref = ?, diff_base = ?, placement = ?, placement_host = ?, placement_reason = ?, remote_worktree_path = ?, continuation_started_at = NULL`,
+        decision.head.id, decision.head.worktree_path, decision.head.branch, decision.head.resume_ref, decision.base, decision.head.placement, decision.head.placement_host, decision.head.placement_reason, decision.head.remote_worktree_path);
     } else {
       if (!pr.head_branch) throw new Error(`PR #${pr.number ?? "?"} has no head branch to fix`);
       const reset = await resetPrWorktree(project.path, session.id, agentId, pr.head_branch, runId);
@@ -1000,13 +1006,14 @@ export async function postFix(
 ): Promise<void> {
   if (pr.review_only) return;
   const primary = agent.worktree_path === primaryWorktreePath(agent.session_id, agent.project_name);
-  if (primary && agent.status !== "stopped" && getPrimaryLock(agent.session_id, agent.project_name)?.holder_agent_id !== agent.id) {
+  const requiresLock = agent.placement === "remote" ? agent.status === "done" : agent.status !== "stopped";
+  if (primary && requiresLock && getPrimaryLock(agent.session_id, agent.project_name)?.holder_agent_id !== agent.id) {
     setAgentError(agent.id, "PR fix no longer holds its primary worktree lock");
     releaseAgentPrFeedback(agent.id);
     finishPrFixRun(agent, "failed");
     return;
   }
-  if (primary && agent.status !== "stopped" && !updatePrimaryLockPid(agent.session_id, agent.project_name, agent.id, process.pid)) {
+  if (primary && requiresLock && !updatePrimaryLockPid(agent.session_id, agent.project_name, agent.id, process.pid)) {
     setAgentError(agent.id, "PR fix no longer holds its primary worktree lock");
     releaseAgentPrFeedback(agent.id);
     finishPrFixRun(agent, "failed");

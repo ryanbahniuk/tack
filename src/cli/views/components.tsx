@@ -8,7 +8,7 @@ import type { ShellOption } from "../../session/shell";
 import { renderStatus, statusLabel, type RowStatus } from "../dashboard-status";
 import { agentDisplayStatus } from "../liveness";
 import type { View } from "./data";
-import { AgentCost, agentLabel, agentViewTarget, fixRunCount } from "./format";
+import { AgentCost, placementBadge, agentLabel, agentViewTarget, fixRunCount } from "./format";
 
 export function Pane({ focused, ...props }: React.ComponentProps<typeof Box> & { focused: boolean }) {
   return <Box borderStyle="round" borderColor={focused ? "cyan" : undefined} borderDimColor={!focused} flexDirection="column" overflowX="hidden" overflowY="hidden" {...props} />;
@@ -51,8 +51,8 @@ export function ShellPickPanel({ pick, status, frame, confirmText }: {
 
 /** The agent picker shows worktree paths alongside output so the human can inspect or
  * edit; `n` opens the shell picker to start a workspace. */
-export function AgentsPanel({ view, cursor, status, frame, confirmText }: {
-  view: View; cursor: number; status: RowStatus | null; frame: number; confirmText: string | null;
+export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHost }: {
+  agentHost?: string; view: View; cursor: number; status: RowStatus | null; frame: number; confirmText: string | null;
 }) {
   return (
     <Box flexDirection="column">
@@ -77,6 +77,7 @@ export function AgentsPanel({ view, cursor, status, frame, confirmText }: {
                   {a.runtime}:{a.model}{a.routed_model ? ` → ${a.routed_model}` : ""}
                 </Text>
               ) : null}
+              {placementBadge(a, !!agentHost) ? <Text dimColor> {placementBadge(a, true)}</Text> : null}
               <AgentCost agent={a} view={view} />
               {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
               <Text dimColor> {a.project_name}</Text>

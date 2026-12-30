@@ -30,6 +30,7 @@ import {
   setSessionStatus,
 } from "../db";
 import { spawnAgentRunner } from "../agent/detached";
+import { cleanupRemoteAgents } from "../agent/remote-cleanup";
 import { ensureSessionMonitorQuietly } from "../monitor/runner";
 import { isAlive } from "../process/self";
 import { tmuxKillSession, tmuxKillWorkspaceSession } from "./tmux";
@@ -121,6 +122,7 @@ export function archiveSession(sessionId: string): void {
   tmuxKillSession(sessionId);
   for (const agent of listAgents(sessionId)) tmuxKillWorkspaceSession(agent.id);
   setSessionStatus(sessionId, "archived");
+  void cleanupRemoteAgents(sessionId, listAgents(sessionId));
 }
 
 /** Restores interrupted agents; the human rejoins the supervisor separately. */
@@ -157,10 +159,12 @@ export function unarchiveSession(sessionId: string, config?: TackConfig | null):
 export function deleteSession(sessionId: string, config?: TackConfig | null): void {
   try { for (const result of unbootSession(null, sessionId)) if (result.error) console.error(result.error); } catch (error) { console.error(error); }
   stopSession(sessionId);
+  const agents = listAgents(sessionId);
   tmuxKillSession(sessionId);
-  for (const agent of listAgents(sessionId)) tmuxKillWorkspaceSession(agent.id);
+  for (const agent of agents) tmuxKillWorkspaceSession(agent.id);
   if (config) removeSessionGitState(sessionId, config);
   purgeSessionWorktrees(sessionId);
+  void cleanupRemoteAgents(sessionId, agents, config);
   rmSync(sessionSnapshotsRoot(sessionId), { recursive: true, force: true });
   dbDeleteSession(sessionId);
   for (const dir of [ARTIFACTS_DIR, CONTEXT_DIR, LOGS_DIR]) {

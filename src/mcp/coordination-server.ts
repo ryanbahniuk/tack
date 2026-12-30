@@ -30,6 +30,7 @@ import { sessionLive } from "../cli/liveness";
 import { shortId } from "../util/id";
 import { flagRun } from "../session/run-flags";
 import { readEventBody, recordSessionEvent } from "../session/events";
+import { COORDINATION_RELAY_TOOLS } from "../remote/relay";
 
 /** How long `propose_amendment` waits for a verdict; below every runtime's MCP tool timeout. */
 export const AMENDMENT_WAIT_MS = 3 * 60_000;
@@ -59,37 +60,52 @@ export async function runCoordinationServer(sessionId: string, agentId: string):
 
 /** Builds the server without connecting it, so tests can list its tools. Agent-kind
  * tools are registered only for that kind; `cleanup` releases what they hold. */
-export function createCoordinationServer(sessionId: string, agentId: string, deps: { screenshot?: Partial<ScreenshotToolDeps>; task?: Partial<TaskDeps>; amendment?: { waitMs?: number; pollMs?: number } } = {}): { server: McpServer; cleanup: () => void } {
+type CoordinationResult = { content: Array<{ type: "text"; text: string }> };
+type CoordinationCall = (name: string, args: unknown, signal?: AbortSignal) => Promise<CoordinationResult>;
+type CoordinationDeps = { screenshot?: Partial<ScreenshotToolDeps>; task?: Partial<TaskDeps>; amendment?: { waitMs?: number; pollMs?: number }; relay?: CoordinationCall; fixer?: boolean };
+
+export function createCoordinationServer(sessionId: string, agentId: string, deps: CoordinationDeps = {}): { server: McpServer; cleanup: () => void; call: CoordinationCall } {
   const server = new McpServer({ name: "tack", version: "1.0.0" });
+  const tools = new Map<string, { schema: z.ZodType; handler: (args: unknown, extra: { signal: AbortSignal }) => Promise<CoordinationResult> }>();
+  const registerTool = ((name: string, config: { inputSchema?: z.ZodRawShape }, handler: (args: unknown, extra: { signal: AbortSignal }) => Promise<CoordinationResult>) => {
+    tools.set(name, { schema: z.object(config.inputSchema ?? {}), handler });
+    const callback = deps.relay ? (args: unknown, extra: { signal: AbortSignal }) => deps.relay!(name, args, extra.signal) : handler;
+    return server.registerTool(name, config, callback as never);
+  }) as typeof server.registerTool;
+  const call: CoordinationCall = async (name, args, signal) => {
+    const tool = tools.get(name);
+    if (!tool || !COORDINATION_RELAY_TOOLS.has(name)) throw new Error(`Coordination tool ${name} is not allowed`);
+    return tool.handler(tool.schema.parse(args), { signal: signal ?? new AbortController().signal });
+  };
   const cleanups: Array<() => void> = [];
   const cleanup = () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } };
 
-  const caller = getAgent(agentId);
+  const caller = deps.relay ? null : getAgent(agentId);
   if (caller?.session_id === sessionId && isMonitorAgent(caller)) {
     registerMonitorTools(server, sessionId, agentId);
-    return { server, cleanup };
+    return { server, cleanup, call };
   }
 
   // A screenshot session is an attended Claude session, mounted with only its own
   // tools. Booting and publishing run here, in Tack's process; its servers are torn
   // down when this exits.
-  if (getAgent(agentId)?.workspace_type === "screenshot") {
+  if (!deps.relay && getAgent(agentId)?.workspace_type === "screenshot") {
     let config: Promise<TackConfig> | null = null;
     const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
     registerScreenshotTools(server, sessionId, agentId, { loadConfig: load, ...deps.screenshot });
     cleanups.push(() => { unbootForAgent(sessionId, agentId); });
-    return { server, cleanup };
+    return { server, cleanup, call };
   }
 
   let config: Promise<TackConfig> | null = null;
   const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
-  server.registerTool("run_task", {
+  registerTool("run_task", {
     description: "Run an app task outside the sandbox from this agent's worktree. Accepts only commands listed in the project's `agentSandbox.unsandboxedCommands` (e.g. installs, `bin/rails db:migrate`); run other commands such as tests, typecheck and lint in your own shell. Pass one plain command without shell syntax. Returns exitCode, signal, timedOut, durationMs and the output tail; full output is saved in the agent log.",
     inputSchema: { command: z.string() },
   }, async ({ command }) => ({ content: [{ type: "text", text: JSON.stringify(await runAgentTask(sessionId, agentId, command, { loadConfig: load, ...deps.task })) }] }));
   cleanups.push(() => stopTask(agentId));
 
-  server.registerTool(
+  registerTool(
     "read_shared_context",
     {
       description:
@@ -104,7 +120,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     },
   );
 
-  server.registerTool(
+  registerTool(
     "list_agents",
     {
       description: "List the sibling agents in this session and their status, model, and cost.",
@@ -125,7 +141,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     },
   );
 
-  server.registerTool(
+  registerTool(
     "propose_amendment",
     {
       description:
@@ -173,7 +189,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     },
   );
 
-  server.registerTool("report_review", {
+  registerTool("report_review", {
     description: "Report a persona review once before finishing. Only review agents may use this tool.",
     inputSchema: {
       verdict: z.enum(["approve", "changes_requested", "comment"]),
@@ -197,9 +213,9 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
   // PR-fix agents only: the channel through which a fix agent hands its per-comment
   // verdicts back to the PR watcher. The agent never talks to GitHub; the watcher
   // reads these rows after the run, pushes, and posts each reply.
-  const fixer = getAgent(agentId);
-  if (fixer && isPrFixAgent(fixer)) {
-    server.registerTool("report_pr_description", {
+  const fixer = deps.relay ? null : getAgent(agentId);
+  if (deps.relay ? deps.fixer : fixer && isPrFixAgent(fixer)) {
+    registerTool("report_pr_description", {
       description: "Report the full updated PR description for Tack to apply on GitHub.",
       inputSchema: { body: z.string().min(1) },
     }, async ({ body }) => {
@@ -207,7 +223,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
       return { content: [{ type: "text", text: JSON.stringify({ ok: true }) }] };
     });
 
-    server.registerTool(
+    registerTool(
       "report_pr_feedback",
       {
         description:
@@ -290,7 +306,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     );
   }
 
-  return { server, cleanup };
+  return { server, cleanup, call };
 }
 
 const MONITOR_EVENT_LIMIT = 200;
@@ -349,4 +365,12 @@ function registerMonitorTools(server: McpServer, sessionId: string, agentId: str
       throw new Error("The monitor cannot flag itself or another monitor.");
     return json(flagRun({ sessionId, agentId: targetId, reason, severity }));
   });
+}
+
+export async function callCoordinationTool(sessionId: string, agentId: string, tool: string, args: unknown, signal?: AbortSignal): Promise<CoordinationResult> {
+  const agent = getAgent(agentId);
+  if (!agent || agent.session_id !== sessionId || agent.workspace_type || isMonitorAgent(agent)) throw new Error("Coordination requires an agent in this session");
+  const coordination = createCoordinationServer(sessionId, agentId);
+  try { return await coordination.call(tool, args, signal); }
+  finally { coordination.cleanup(); }
 }

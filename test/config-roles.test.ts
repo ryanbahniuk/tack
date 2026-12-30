@@ -156,3 +156,28 @@ describe("role config", () => {
     expect(readFileSync(path, "utf8")).toContain('supervisor: "a",');
   });
 });
+
+describe("agent host configuration", () => {
+  test("rejects an agent host that is not configured", async () => {
+    const path = configFile({ supervisor: "a", agent: "b", summary: "c" });
+    writeFileSync(path, readFileSync(path, "utf8").replace("  projects:", '  agentHost: "missing",\n  projects:'));
+    await expect(loadConfig(path)).rejects.toThrow('agentHost = "missing" is not a defined host');
+  });
+
+  test("requires an agent host for a remote-only persona", async () => {
+    const path = configFile({ supervisor: "a", agent: "b", summary: "c" });
+    writeFileSync(path, readFileSync(path, "utf8").replace('name: "monitor",', 'placement: "remote", name: "monitor",'));
+    await expect(loadConfig(path)).rejects.toThrow('requires agentHost');
+  });
+});
+
+test("loads an agent host and remote placement", async () => {
+  const path = configFile({ supervisor: "a", agent: "b", summary: "c" });
+  const source = readFileSync(path, "utf8")
+    .replace('name: "monitor",', 'placement: "remote", name: "monitor",')
+    .replace("  projects:", '  agentHost: "box",\n  hosts: [{ name: "box", ssh: "devbox" }],\n  projects:');
+  writeFileSync(path, source);
+  const config = await loadConfig(path);
+  expect(config.agentHost).toBe("box");
+  expect(config.personas.find(p => p.name === "monitor")?.placement).toBe("remote");
+});

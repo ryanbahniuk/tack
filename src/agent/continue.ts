@@ -27,12 +27,12 @@ export function prepareContinuation(sessionId: string, agentId: string, prompt: 
   if (listSessionPrs(sessionId).some(p => p.agent_id === agentId && ["open", "draft"].includes(p.state ?? "")))
     throw new Error("Agent already has an open PR; use fix_pr.");
   if (!agent.resume_ref) throw new Error("Agent has no resume_ref; use spawn_agent.");
-  if (!agent.worktree_path || !agent.branch || !existsSync(agent.worktree_path))
+  if (!agent.branch || !(agent.placement === "remote" ? agent.remote_worktree_path : agent.worktree_path && existsSync(agent.worktree_path)))
     throw new Error("Agent worktree is missing; use spawn_agent.");
   const model = resolveModel(config, modelKey ?? agent.model ?? "");
   if (model.runtime !== agent.runtime)
     throw new Error("Conversations cannot cross runtimes; use spawn_agent.");
-  const offered = checkModelOffered(config, model);
+  const offered = agent.placement === "remote" ? { ok: true as const } : checkModelOffered(config, model);
   if (!offered.ok) throw new Error(`Refusing to continue: ${offered.message}`);
   if (!queueContinuation(sessionId, agentId, prompt, model.key, ["done", "failed"]))
     throw new Error("Agent is already queued; use wait_for_agents before continue_agent.");

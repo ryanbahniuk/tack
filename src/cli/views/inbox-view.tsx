@@ -11,9 +11,8 @@ import { Footer, cycleLayout, footerHeight, handleNavigation, type ViewProps } f
 import { StatusLine } from "./components";
 import { useKeyBar, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
 import { TodosView } from "./todos-view";
-import { RemoteView } from "./remote-view";
 
-export function InboxView({ config, host, initialNotice, remoteOptions }: ViewProps) {
+export function InboxView({ config, host, initialNotice }: ViewProps) {
   const size = useTerminalSize();
   const [state, update] = useShared();
   const visible = useVisible(host);
@@ -29,8 +28,8 @@ export function InboxView({ config, host, initialNotice, remoteOptions }: ViewPr
   const [scroll, setScroll] = useState(0);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [capture, setCapture] = useState("");
-  const [inline, setInline] = useState<"todos" | "remote" | null>(null);
-  const open = (view: "todos" | "remote") => { if (!host.openWindow(view)) setInline(view); };
+  const [inline, setInline] = useState<"todos" | null>(null);
+  const open = (view: "todos") => { if (!host.openWindow(view)) setInline(view); };
   useKeyBar(host, INBOX_HINT);
   const actions = useSessionActions({ view: "inbox", config, host, rows, refresh, selected, state, update, height: size.rows, visible, initialNotice });
 
@@ -120,7 +119,6 @@ export function InboxView({ config, host, initialNotice, remoteOptions }: ViewPr
 
   if (actions.modal) return actions.modal;
   if (inline === "todos") return <TodosView config={config} host={host} onBack={() => setInline(null)} />;
-  if (inline === "remote") return <RemoteView config={config} host={host} remoteOptions={remoteOptions} onBack={() => setInline(null)} />;
 
   const footer = !host.inDashboard && size.rows >= 16 ? [`${INBOX_HINT}${focusHint(state.prefix, state.nested)}`] : [];
   const headingRows = host.inDashboard ? 0 : 1;

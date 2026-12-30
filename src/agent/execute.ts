@@ -1,6 +1,6 @@
 import { prependPath, resolveNvmNodeBin } from "./node-toolchain";
 import { usablePreflight, type RunnerPreflight } from "./preflight";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
@@ -10,6 +10,10 @@ import { blockedTlsTrust } from "../config/tls-trust";
 import { claudeReadDenies } from "../config/claude-policy";
 import { pruneDescendants, resolveSandboxPaths } from "../config/sandbox-paths";
 import {
+  acquirePrimaryLock,
+  listRemoteHosts,
+  saveRemoteHost,
+  setAgentPlacement,
   createAgent,
   getAgent,
   isMonitorAgent,
@@ -47,6 +51,8 @@ import { worktreeGitPaths } from "../worktree/git-paths";
 import { triggerPrWatch } from "../prwatch/watch";
 import { MANUAL_NOT_RUNNABLE } from "../session/manual";
 import { recordSessionEvent, recordToolResult } from "../session/events";
+import { decidePlacement } from "./placement";
+import { RemoteBackend, RemoteCasError, RemoteStageError, remoteGit, type RemoteBackendOptions } from "./remote-backend";
 
 /** Creates the agent record and persists its prompt — fast, in-process. The heavy
  * execution is `runAgent`, so a supervisor tool can prepare an agent then hand it
@@ -98,7 +104,7 @@ export function prepareAgent(input: {
 export async function* runAgent(
   agentId: string,
   config: TackConfig,
-  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch; signal?: AbortSignal } = {},
+  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch; signal?: AbortSignal; remote?: Pick<RemoteBackendOptions, "transport" | "git" | "url">; sleep?: (ms: number) => Promise<void>; fallbackReason?: string; freshPromptSuffix?: string } = {},
 ): AsyncGenerator<AgentEvent, { ok: boolean; agent: AgentRow }> {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
@@ -118,8 +124,38 @@ export async function* runAgent(
   // agents, `tack agent`, retries): a model the login doesn't offer fails the agent
   // right away — before a worktree or a runtime run — with the remediation inline,
   // instead of a late `model_not_found` buried in the log. Unknown never blocks.
+  const priorFallback = agent.status === "failed" && agent.placement === "local" && agent.placement_reason?.startsWith("fallback") ? agent.placement_reason : null;
+  const continuing = Boolean(options.resume || agent.continuation_prompt_ref || agent.continues_agent_id);
+  const stickyHost = continuing && agent.placement === "remote" ? config.hosts?.find(host => host.name === agent.placement_host) : undefined;
+  const missingHost = continuing && agent.placement === "remote" && !stickyHost;
+  const missingReason = missingHost ? `fallback: connect: recorded host ${agent.placement_host ?? "unknown"} is not configured` : null;
+  const forcedMissing = missingHost && agentPersona(config, agent).placement === "remote";
+  if (missingHost && !forcedMissing) {
+    getDb().prepare("UPDATE agents SET resume_ref = NULL WHERE id = ?").run(agent.id);
+    options = { ...options, resume: false, freshPromptSuffix: `\n\nA remote attempt was interrupted; the branch may contain partial work.${agent.output_ref ? `\nPrevious output: ${readArtifact(agent.output_ref).slice(-1000)}` : ""}` };
+  }
+  const localReason = options.fallbackReason ?? priorFallback ?? missingReason;
+  const stickyLocal = continuing && agent.placement === "local";
+  const initialPlacement = localReason || stickyLocal ? { want: "local" as const, reason: localReason ?? agent.placement_reason ?? "continued locally" }
+    : stickyHost ? { want: "remote" as const, host: stickyHost }
+    : decidePlacement(config, agent, config.personas ? agentPersona(config, agent) : { placement: undefined }, project);
+  const placement = (where: "local" | "remote", host: string | null, reason: string | null) => {
+    setAgentPlacement(agent.id, where, host, reason);
+    recordSessionEvent({ sessionId: session.id, source: "agent", agentId: agent.id, type: "status", summary: `${agent.id} placement: ${where}${host ? ` @${host}` : ""}${reason ? ` (${reason})` : ""}`, body: { placement: where, placementHost: host, placementReason: reason } });
+  };
+  if (forcedMissing) {
+    const reason = `connect: recorded host ${agent.placement_host ?? "unknown"} is not configured`;
+    placement("remote", agent.placement_host, reason);
+    setAgentError(agent.id, reason);
+    setAgentStatus(agent.id, "failed");
+    yield { type: "error", message: reason };
+    yield { type: "done", ok: false };
+    return { ok: false, agent: getAgent(agent.id)! };
+  }
+  if (initialPlacement.want === "remote") placement("remote", initialPlacement.host.name, null);
+  else placement("local", null, initialPlacement.reason);
   const preflight = usablePreflight(options.preflight, model.key, model.runtime) ? options.preflight : undefined;
-  const offered = preflight ? { ok: preflight.modelOffered } : checkModelOffered(config, model, { persona: agent.model ? undefined : agentPersona(config, agent).name });
+  const offered = initialPlacement.want === "remote" ? { ok: true as const } : preflight ? { ok: preflight.modelOffered } : checkModelOffered(config, model, { persona: agent.model ? undefined : agentPersona(config, agent).name });
   if (offered.ok === false) {
     setAgentError(agent.id, offered.message);
     setAgentStatus(agent.id, "failed");
@@ -136,15 +172,120 @@ export async function* runAgent(
     if (phase && options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`);
     phase = next; phaseStarted = Date.now(); setAgentActivity(agent.id, next);
   };
+  const decision = initialPlacement;
+  let backend: RemoteBackend | undefined;
+  let syncedRemote = false;
+  let prepared: { worktreePath: string; branch: string; base: string } | undefined;
+  if (decision.want === "remote") {
+    const resolvedPersona = agentPersona(config, agent);
+    const host = decision.host;
+    const lock = acquirePrimaryLock(session.id, project.name, agent.id, process.pid);
+    if (!lock.ok) throw new PrimaryWorktreeLocked(lock.holder);
+    try {
+      const down = listRemoteHosts().find(h => h.name === host.name && h.status === "unreachable" && Date.now() - Date.parse(h.updated_at) < 60_000);
+      if (down) throw new RemoteStageError("connect", down.sync_error ?? "host recently unreachable");
+      const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
+      const pr = agent.session_pr_id ? getSessionPr(agent.session_pr_id) : null;
+      const shared = latestSharedContext(session.id);
+      const branch = isPrFixAgent(agent) ? `tack/${session.id}/${agent.id}` : agent.branch ?? `tack/${session.id}/${agent.id}`;
+      const primary = primaryWorktreePath(session.id, project.name);
+      const git = options.remote?.git ?? remoteGit;
+      if (existsSync(primary) && git(primary, ["branch", "--show-current"]) === branch) {
+        parkPrimary(primary, branch, agent.id);
+        git(primary, ["checkout", "--detach"]);
+      }
+      const continuation = Boolean(agent.continuation_prompt_ref || agent.continues_agent_id);
+      const resume = Boolean(!options.freshPromptSuffix && (options.resume || continuation) && agent.resume_ref);
+      const prompt = resume && options.resume && (!continuation || agent.continuation_started_at)
+        ? "You were interrupted; continue the task where you left off." + (continuation ? "\n\nCurrent instruction:\n" + readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) : "")
+        : readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) || "Continue.";
+      const worktree: RemoteBackendOptions["worktree"] = isPrFixAgent(agent) && pr?.head_branch ? { kind: "pr", head: pr.head_branch }
+        : agent.continues_agent_id && agent.continues_agent_id !== agent.id && agent.diff_base ? { kind: "branch", base: agent.diff_base }
+        : agent.remote_worktree_path ? { kind: "continue", remoteWorktreePath: agent.remote_worktree_path }
+        : reviewed?.diff_base ? { kind: "branch", base: reviewed.diff_base }
+        : isReviewAgent(agent) && pr?.head_branch ? { kind: "review_pr", head: pr.head_branch, base: pr.base_branch ?? "main" }
+        : agent.branch && agent.diff_base ? { kind: "branch", base: agent.diff_base } : { kind: "fresh" };
+      const projectSandbox = project.agentSandbox;
+      backend = new RemoteBackend({ host, sessionId: session.id, agentId: agent.id, repoPath: project.path, branch, pushBranch: reviewed?.branch ?? (isPrFixAgent(agent) && agent.remote_worktree_path ? agent.branch ?? undefined : undefined),
+        project: { name: project.name, repo: project.repo!, description: project.description }, worktree,
+        run: { type: "run", prompt, model, pricing: Object.fromEntries(config.models.filter(m => m.pricing).map(m => [m.id, m.pricing!])), sessionRef: resume ? agent.resume_ref! : uuid(), resume, fork: !options.freshPromptSuffix && continuation && !agent.continuation_started_at && Boolean(agent.resume_ref), posture: resolvedPersona.permissions,
+          contextInputs: { sharedContext: shared ? readArtifact(shared.body_ref) : undefined, review: isReviewAgent(agent), prFix: isPrFixAgent(agent), bootConfigured: !!project.boot, persona: isReviewAgent(agent) ? resolvedPersona : undefined,
+            reviewedAgent: reviewed ? { id: reviewed.id, branch: reviewed.branch!, base: reviewed.diff_base! } : undefined,
+            reviewedPr: isReviewAgent(agent) && !reviewed && pr?.head_branch ? { number: pr.number, url: pr.url, headBranch: pr.head_branch, base: pr.base_branch ?? "main" } : undefined },
+          sandboxOverlay: { ...host.sandbox, allowedDomains: [...(host.sandbox?.allowedDomains ?? []), ...(projectSandbox?.allowedDomains ?? [])], unsandboxedCommands: [...(host.sandbox?.unsandboxedCommands ?? []), ...(projectSandbox?.unsandboxedCommands ?? [])], allowLocalBinding: !!(host.sandbox?.allowLocalBinding || projectSandbox?.allowLocalBinding) } },
+        logPath: join(LOGS_DIR, session.id, `${agent.id}.log`), signal: options.signal, onPhase: setPhase, onPrepared: value => { prepared = value; }, ...options.remote });
+      setPhase("connecting to agent host");
+      await backend.prepare();
+      saveRemoteHost({ name: host.name, status: "ok", error: null, info: null, seenAt: new Date().toISOString() });
+    } catch (error) {
+      backend?.close(); backend = undefined;
+      releasePrimaryLock(session.id, project.name, agent.id);
+      const stage = error instanceof RemoteStageError ? error.stage : "connect";
+      const message = error instanceof Error ? error.message : String(error);
+      if (stage === "connect" || stage === "hello" && /closed|ECONN|ssh/i.test(message)) saveRemoteHost({ name: host.name, status: "unreachable", error: message, info: null, seenAt: null });
+      const reason = `fallback: ${stage}: ${message}`;
+      if (resolvedPersona.placement === "remote") {
+        const failure = `${stage}: ${message}`;
+        placement("remote", host.name, failure);
+        setAgentError(agent.id, failure);
+        setAgentStatus(agent.id, "failed");
+        nudgePrWatch(agent, config, options.triggerPrWatch);
+        yield { type: "error", message: failure };
+        yield { type: "done", ok: false };
+        return { ok: false, agent: getAgent(agent.id)! };
+      }
+      placement("local", null, reason);
+      if (continuing && agent.placement === "remote") {
+        getDb().prepare("UPDATE agents SET resume_ref = NULL WHERE id = ?").run(agent.id);
+        options = { ...options, resume: false, freshPromptSuffix: `\n\nA remote attempt was interrupted; the branch may contain partial work.${agent.output_ref ? `\nPrevious output: ${readArtifact(agent.output_ref).slice(-1000)}` : ""}` };
+      }
+      const localOffered = preflight ? { ok: preflight.modelOffered } : checkModelOffered(config, model, { persona: agent.model ? undefined : agentPersona(config, agent).name });
+      if (localOffered.ok === false) {
+        setAgentError(agent.id, localOffered.message);
+        setAgentStatus(agent.id, "failed");
+        nudgePrWatch(agent, config, options.triggerPrWatch);
+        yield { type: "error", message: localOffered.message };
+        yield { type: "done", ok: false };
+        return { ok: false, agent: getAgent(agent.id)! };
+      }
+    }
+  }
   setPhase(agent.worktree_path && existsSync(agent.worktree_path) || existsSync(join(sessionWorktreesRoot(agent.session_id), agent.id)) ? "reusing worktree" : "creating worktree");
-  const worktree = agentWorktree(agent, project.path, project.name, config, setPhase);
-  const onPrimary = (!isPrFixAgent(agent) && agent.workspace_type === null) && worktree.path === primaryWorktreePath(agent.session_id, project.name);
+  const worktree = backend && prepared ? { repo: project.path, path: primaryWorktreePath(session.id, project.name), branch: isPrFixAgent(agent) ? `tack/${session.id}/${agent.id}` : agent.branch ?? `tack/${session.id}/${agent.id}`, base: isPrFixAgent(agent) ? prepared.base : agent.diff_base ?? prepared.base } : agentWorktree(agent, project.path, project.name, config, setPhase);
+  const onPrimary = backend ? true : (!isPrFixAgent(agent) && agent.workspace_type === null) && worktree.path === primaryWorktreePath(agent.session_id, project.name);
   let finished: { diffRef: string | null } | null = null;
   // Capture the diff and, on the shared primary, park leftovers first and release the lock after.
   const finishWorktree = (): string | null => {
     if (finished) return finished.diffRef;
     finished = { diffRef: null };
+    let retainLock = false;
     try {
+      if (backend) {
+        backend.sync();
+        const diff = (options.remote?.git ?? remoteGit)(project.path, ["diff", worktree.base, worktree.branch]);
+        if (diff.trim()) finished.diffRef = writeAgentArtifact(session.id, agent.id, "diff", diff);
+        if (isPrFixAgent(agent)) {
+          const pr = agent.session_pr_id ? getSessionPr(agent.session_pr_id) : null;
+          if (!pr?.head_branch) throw new Error("Cannot hand off remote PR fix: PR head branch is missing");
+          const git = options.remote?.git ?? remoteGit;
+          const primary = primaryWorktreePath(session.id, project.name);
+          try {
+            try { git(project.path, ["rev-parse", "--verify", `refs/heads/${pr.head_branch}`]); }
+            catch { git(project.path, ["branch", pr.head_branch, worktree.base]); }
+            if (existsSync(primary)) {
+              if (git(primary, ["status", "--porcelain"])) throw new Error("primary worktree has uncommitted changes");
+              git(primary, ["checkout", pr.head_branch]);
+            } else {
+              mkdirSync(join(sessionWorktreesRoot(session.id), "primary"), { recursive: true });
+              git(project.path, ["worktree", "add", primary, pr.head_branch]);
+            }
+            git(primary, ["merge", "--ff-only", worktree.branch]);
+          } catch (error) { throw new Error(`Cannot fast-forward PR head ${pr.head_branch}: ${error instanceof Error ? error.message : String(error)}`); }
+          setAgentWorktree(agent.id, primary, pr.head_branch);
+          retainLock = true;
+        }
+        return finished.diffRef;
+      }
       if (onPrimary) {
         try { parkPrimary(worktree.path, worktree.branch, agent.id); }
         catch (error) { console.error(`Could not park uncommitted changes from ${agent.id}: ${(error as Error).message}`); }
@@ -153,11 +294,13 @@ export async function* runAgent(
       if (diff.trim()) finished.diffRef = writeAgentArtifact(session.id, agent.id, "diff", diff);
       return finished.diffRef;
     } finally {
-      if (onPrimary) releasePrimaryLock(agent.session_id, project.name, agent.id);
+      if (onPrimary && !retainLock) releasePrimaryLock(agent.session_id, project.name, agent.id);
+      backend?.close();
     }
   };
   try {
-    const nodeToolchain = resolveNvmNodeBin(worktree.path);
+    const resolvedPersona = agentPersona(config, agent);
+    const nodeToolchain = backend ? null : resolveNvmNodeBin(worktree.path);
     const env = nodeToolchain ? { PATH: prependPath(process.env, nodeToolchain.bin).PATH } : undefined;
     setPhase("preparing context");
     setAgentWorktree(agent.id, worktree.path, worktree.branch);
@@ -166,11 +309,12 @@ export async function* runAgent(
     getDb().prepare(isPrFixAgent(agent) && worktree.path === primaryWorktreePath(agent.session_id, project.name)
       ? "UPDATE agents SET diff_base = ? WHERE id = ?" : "UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
     const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
-    const resolvedPersona = agentPersona(config, agent);
     const persona = isReviewAgent(agent) ? resolvedPersona : undefined;
     const shared = latestSharedContext(session.id);
-    const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
-    const gitPaths = worktreeGitPaths(worktree.path);
+    const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = backend
+      ? { sandbox: undefined, unmatched: [], tooBroad: [] }
+      : resolveSandboxPaths(effectiveAgentSandbox(config, project.name));
+    const gitPaths = backend ? { readPaths: [], writePaths: [] } : worktreeGitPaths(worktree.path);
     const sandbox = {
       humanPaths: { readPaths: humanSandbox?.readPaths ?? [], writePaths: humanSandbox?.writePaths ?? [] },
       unsandboxedCommands: humanSandbox?.unsandboxedCommands ?? [],
@@ -179,8 +323,8 @@ export async function* runAgent(
       readPaths: pruneDescendants([...(humanSandbox?.readPaths ?? []), ...gitPaths.readPaths]),
       writePaths: pruneDescendants([...(humanSandbox?.writePaths ?? []), ...gitPaths.writePaths]),
     };
-    const denies = model.runtime === "claude" ? claudeReadDenies() : [];
-    const contextFile = buildAgentContext({
+    const denies = !backend && model.runtime === "claude" ? claudeReadDenies() : [];
+    const contextFile = backend ? "" : buildAgentContext({
       sessionId: session.id,
       agentId: agent.id,
       projectName: project.name,
@@ -206,17 +350,17 @@ export async function* runAgent(
     });
 
     const runtime = selectRuntime(model.runtime);
-    const resolved = preflight ?? resolveModelRuntime(config, model); // verifies the version pin
+    const resolved = backend ? { bin: "" } : preflight ?? resolveModelRuntime(config, model); // verifies the version pin
     const coordination = selfCommand(["__mcp", session.id, agent.id]);
     const logPath = join(LOGS_DIR, session.id, `${agent.id}.log`);
     // Both runtime adapters support headless resume. Pending agents that never
     // acquired a handle still start with their original prompt in the same worktree.
     const continuation = Boolean(agent.continuation_prompt_ref || agent.continues_agent_id);
-    const resume = Boolean((options.resume || continuation) && agent.resume_ref);
+    const resume = Boolean(!options.freshPromptSuffix && (options.resume || continuation) && agent.resume_ref);
     const prompt = resume && options.resume && (!continuation || agent.continuation_started_at)
       ? "You were interrupted; continue the task where you left off." +
         (continuation ? "\n\nCurrent instruction:\n" + readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) : "")
-      : readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) || "Continue.";
+      : (readArtifact(agent.continuation_prompt_ref ?? agent.prompt_ref) || "Continue.") + (options.freshPromptSuffix ?? "");
 
     if (options.resume || continuation)
       appendAgentArtifact(session.id, agent.id, "transcript", `\n── resumed ${new Date().toISOString()} ──\n`);
@@ -243,7 +387,43 @@ export async function* runAgent(
     setPhase(`starting ${model.runtime}`);
     let firstEvent = true, firstResponse = false;
     setAgentRoutedModel(agent.id, null);
-    for await (const ev of runtime.run({
+    if (backend && prepared) getDb().prepare("UPDATE agents SET remote_worktree_path = ? WHERE id = ?").run(prepared.worktreePath, agent.id);
+    const remoteEvents = async function* (): AsyncGenerator<AgentEvent> {
+      try { yield* backend!.run(); return; }
+      catch (error) {
+        if (options.signal?.aborted || !(error instanceof RemoteStageError) || !/channel closed|EPIPE|ECONNRESET/i.test(error.message)) throw error;
+        let lastError: unknown = error;
+        let synced = false;
+        try { backend!.sync(); synced = true; syncedRemote = true; } catch (syncError) { if (syncError instanceof RemoteCasError) throw syncError; }
+        backend!.close();
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await (options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(5000 * (attempt + 1));
+          if (options.signal?.aborted) throw lastError;
+          if (!synced) {
+            try { backend!.sync(); synced = true; syncedRemote = true; }
+            catch (syncError) { if (syncError instanceof RemoteCasError) throw syncError; lastError = syncError; continue; }
+          }
+          const current = getAgent(agent.id)!;
+          const next = new RemoteBackend({ ...backend!.options, pushBranch: backend!.options.branch,
+            worktree: prepared ? { kind: "continue", remoteWorktreePath: prepared.worktreePath } : backend!.options.worktree,
+            run: { ...backend!.options.run, prompt: "You were interrupted; continue the task where you left off.", sessionRef: current.resume_ref ?? undefined, resume: !!current.resume_ref, fork: false } });
+          try {
+            await next.prepare();
+            backend = next;
+            yield* next.run();
+            return;
+          } catch (reconnectError) {
+            lastError = reconnectError;
+            if (backend === next) { synced = false; try { next.sync(); synced = true; syncedRemote = true; } catch (syncError) { if (syncError instanceof RemoteCasError) throw syncError; } }
+            next.close();
+            if (options.signal?.aborted || reconnectError instanceof RemoteStageError && reconnectError.stage === "run" && !/channel closed|EPIPE|ECONNRESET/i.test(reconnectError.message)) throw reconnectError;
+          }
+        }
+        throw new RemoteStageError("mid-run", lastError instanceof Error ? lastError.message : String(lastError));
+      }
+    };
+    try {
+    for await (const ev of backend ? remoteEvents() : runtime.run({
       routedPricing: (id) => routedPricing(id, config.models),
       prompt,
       cwd: worktree.path,
@@ -255,7 +435,7 @@ export async function* runAgent(
       sessionRef: resume ? agent.resume_ref! : uuid(),
       resume,
       // A fresh pr_fix run carries a continuation prompt but no conversation to fork.
-      fork: continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
+      fork: !options.freshPromptSuffix && continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
       contextFile,
       agentSandbox: true,
       ...(resolvedPersona.permissions.access === "write" && runtimeHasPreActionGate(model.runtime) ? { gateCheck: selfCommand(["gate", "check", session.id, agent.id]) } : {}),
@@ -320,6 +500,18 @@ export async function* runAgent(
         }
       }
       yield ev;
+    }
+    } catch (error) {
+      if (!(error instanceof RemoteStageError) || error.stage !== "mid-run" || resolvedPersona.placement === "remote") throw error;
+      const reason = `fallback mid-run: ${error.message}`;
+      placement("local", null, reason);
+      try { if (backend) { backend.sync(); syncedRemote = true; } } catch (syncError) { if (syncError instanceof RemoteCasError) throw syncError; }
+      if (!syncedRemote && (!agent.branch || !agent.diff_base)) getDb().prepare("UPDATE agents SET diff_base = NULL WHERE id = ?").run(agent.id);
+      backend?.close();
+      releasePrimaryLock(session.id, project.name, agent.id);
+      finished = { diffRef: null };
+      getDb().prepare("UPDATE agents SET resume_ref = NULL WHERE id = ?").run(agent.id);
+      return yield* runAgent(agent.id, config, { ...options, resume: false, fallbackReason: reason, freshPromptSuffix: "\n\nA remote attempt was interrupted; the branch may contain partial work." });
     }
 
     if (phase && options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`);

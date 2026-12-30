@@ -9,9 +9,8 @@ import { StatusLine } from "./components";
 import { layoutOf, useKeyBar, useRows, useShared, useTerminalSize, useVisible } from "./hooks";
 import { TicketsView } from "./tickets";
 import { TodosView } from "./todos-view";
-import { RemoteView } from "./remote-view";
 
-export function InsightsView({ config, host, initialNotice, remoteOptions }: ViewProps) {
+export function InsightsView({ config, host, initialNotice }: ViewProps) {
   const size = useTerminalSize();
   const [state, update] = useShared();
   const visible = useVisible(host);
@@ -37,8 +36,8 @@ export function InsightsView({ config, host, initialNotice, remoteOptions }: Vie
   }, [range, chartWidth, visible]);
   const { rows, refresh } = useRows(config, state.showArchived ?? false, visible, false);
   const selected = rows.find((r) => r.session.id === state.sessionId) ?? rows[0];
-  const [inline, setInline] = useState<"tickets" | "todos" | "remote" | null>(null);
-  const open = (view: "tickets" | "todos" | "remote") => { if (!host.openWindow(view)) setInline(view); };
+  const [inline, setInline] = useState<"tickets" | "todos" | null>(null);
+  const open = (view: "tickets" | "todos") => { if (!host.openWindow(view)) setInline(view); };
   useKeyBar(host, INSIGHTS_HINT);
   const actions = useSessionActions({ view: "insights", config, host, rows, refresh, selected, state, update, height: size.rows, visible, initialNotice });
   actions.setOpenTickets(() => open("tickets"));
@@ -54,7 +53,6 @@ export function InsightsView({ config, host, initialNotice, remoteOptions }: Vie
   if (actions.modal) return actions.modal;
   if (inline === "tickets") return <TicketsView config={config} host={host} onBack={() => setInline(null)} />;
   if (inline === "todos") return <TodosView config={config} host={host} onBack={() => setInline(null)} />;
-  if (inline === "remote") return <RemoteView config={config} host={host} remoteOptions={remoteOptions} onBack={() => setInline(null)} />;
 
   const statusRows = actions.shownGlobal ? 1 : 0;
   return (
