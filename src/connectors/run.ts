@@ -6,7 +6,7 @@ import { ARTIFACTS_DIR, SNAPSHOTS_DIR, TACK_HOME } from "../paths";
 import { connectorRunArtifactPath, writeConnectorRunArtifact } from "../artifacts/store";
 import { insertConnectorRun, finishConnectorRun } from "../db";
 import { shortId } from "../util/id";
-import { routedPricing, selectRuntime, resolveRuntime } from "../runtimes";
+import { billingSource, routedPricing, selectRuntime, resolveRuntime } from "../runtimes";
 import { pricingFor } from "../runtimes/catalog";
 import { costFromPricing } from "../runtimes/pricing";
 import { freshAgentEnv } from "../runtimes/gateway";
@@ -64,7 +64,7 @@ export async function runConnector(config: TackConfig, input: { sessionId: strin
     const runner = deps.runner ?? (opts => runtime.run(opts));
     const iter = runner({
       baseEnv: freshAgentEnv(),
-      routedPricing: (id) => routedPricing(id, config.models),
+      routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
       prompt: connectorPrompt(input.task, input.mode, tools, files), cwd: dir, model, bin: deps.runner ? "claude" : resolveRuntime(config, "claude").bin, readOnly: true, disallowShell: true, mcpServers: inlineConnectionServers(input.connector), inheritUserMcp: (input.connector.mcpServers ?? []).some(s => !("command" in s) && !("url" in s)), allowTools: tools, addDirs: [dir, ...new Set(files.map(dirname))], logPath: transcriptRef, signal: controller.signal })[Symbol.asyncIterator]();
     const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error(`timed out after ${timeout}s`)), { once: true }));
     while (true) {

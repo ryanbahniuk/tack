@@ -11,7 +11,7 @@ import type { AwaitingDetail } from "../db/repositories";
 import { LOGS_DIR } from "../paths";
 import { selfInvocation } from "../process/self";
 import { tidy } from "../projects/summarize";
-import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
+import { billingSource, routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import { runSummaryModel } from "../runtimes/summary";
 
 export async function generateInboxSummary(
@@ -36,7 +36,7 @@ export async function generateInboxSummary(
   const cwd = join(LOGS_DIR, sessionId);
   mkdirSync(cwd, { recursive: true });
   const output = await runSummaryModel(runtime, {
-    routedPricing: (id) => routedPricing(id, config.models),
+    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
     prompt: (detail?.kind === "permission" ? "In one short imperative sentence (≤160 chars), say what Claude is asking permission to do so the human can approve or deny it, naming the tool and the concrete target (command, file, or MCP tool and its key argument), e.g. 'Allow Bash to run `git push origin feat/x`'. No preamble, no markdown." : "Tell the human, in one or two short sentences (≤200 chars), what decision or action this prompt needs from them, in imperative voice (e.g. 'Approve plan to …', 'Choose whether to …'). No preamble, no markdown.") + "\n\nThe prompt is between the markers below.\n\n<<<PROMPT\n" + source + "\nPROMPT>>>",
     cwd, model, bin, readOnly: true, disallowShell: true, logPath: join(cwd, "inbox-summary.log"),
   }, { kind: "inbox_summary", sessionId, model });

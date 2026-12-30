@@ -1,4 +1,5 @@
 import type { Model, Pricing } from "../config/schema";
+import { billingSource, type BillingSource } from "./catalog";
 
 /**
  * Pricing sync from models.dev — so codex models don't need a hand-maintained USD
@@ -51,34 +52,45 @@ export function idKeys(id: string): string[] {
   return [...new Set([lower, bare, bare.replace(/\./g, "-")])];
 }
 
+/** The models.dev provider that publishes a billing source's prices. Grok Build isn't on models.dev. */
+export const MODELS_DEV_PROVIDER: Partial<Record<BillingSource, string>> = { claude: "anthropic", codex: "openai", openrouter: "openrouter" };
+
+/** models.dev prices by provider, then by normalized model id. */
+export type PricingCatalog = Map<string, Map<string, Pricing>>;
+
 /**
- * Fetches the models.dev catalog and returns a map from model id (both the full
- * `provider/id` and the bare id, lowercased) to `Pricing`. Throws on a network or
- * parse failure so the caller can report it rather than silently no-op.
+ * Fetches the models.dev catalog and returns, per provider, a map from model id (both
+ * the full `provider/id` and the bare id, lowercased) to `Pricing`. Throws on a
+ * network or parse failure so the caller can report it rather than silently no-op.
  */
-export async function fetchPricingCatalog(url = MODELS_DEV_URL): Promise<Map<string, Pricing>> {
+export async function fetchPricingCatalog(url = MODELS_DEV_URL): Promise<PricingCatalog> {
   const res = await fetch(url, { headers: { accept: "application/json" } });
   if (!res.ok) throw new Error(`models.dev returned HTTP ${res.status}`);
   const data = (await res.json()) as ModelsDevApi;
 
-  const byId = new Map<string, Pricing>();
-  for (const provider of Object.values(data)) {
+  const catalog: PricingCatalog = new Map();
+  for (const [providerName, provider] of Object.entries(data)) {
     const models = provider?.models;
     if (!models) continue;
+    const byId = new Map<string, Pricing>();
     for (const [key, entry] of Object.entries(models)) {
       const pricing = toPricing(entry?.cost);
       if (!pricing) continue;
       for (const k of idKeys(key)) byId.set(k, pricing);
       if (typeof entry.id === "string") for (const k of idKeys(entry.id)) byId.set(k, pricing);
     }
+    catalog.set(providerName, byId);
   }
-  return byId;
+  return catalog;
 }
 
-/** The pricing a fetched catalog has for a model, matched by its CLI `id`. */
-export function pricingForModel(model: Model, catalog: Map<string, Pricing>): Pricing | undefined {
+/** The pricing a fetched catalog has for a model, matched by its CLI `id` within its billing source's provider only. */
+export function pricingForModel(model: Model, catalog: PricingCatalog): Pricing | undefined {
+  const provider = MODELS_DEV_PROVIDER[billingSource(model)];
+  const byId = provider ? catalog.get(provider) : undefined;
+  if (!byId) return undefined;
   for (const k of idKeys(model.id)) {
-    const p = catalog.get(k);
+    const p = byId.get(k);
     if (p) return p;
   }
   return undefined;

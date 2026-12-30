@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { gatewayCommand, gatewayEnv, checkGatewayLauncher } from "./gateway";
+import { billingSource } from "./catalog";
 import { priceRoutedUsage, routedPricing, type RoutedMessage } from "./routed-pricing";
 import { isHttpMcpServer } from "../config/schema";
 import type {
@@ -182,7 +183,7 @@ export class ClaudeRuntime implements Runtime {
             };
             yield usage;
             if (opts.model.gateway) {
-              const cost = priceRoutedUsage(usage, messages, opts.routedPricing ?? routedPricing, opts.model.pricing);
+              const cost = priceRoutedUsage(usage, messages, opts.routedPricing ?? ((id) => routedPricing(id, [], billingSource(opts.model))), opts.model.pricing);
               if (cost) yield { type: "cost", ...cost };
             } else if (typeof ev.total_cost_usd === "number")
               yield { type: "cost", usd: ev.total_cost_usd, source: "runtime" };

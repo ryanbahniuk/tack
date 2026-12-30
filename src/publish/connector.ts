@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import { resolveModel, inlineConnectionServers } from "../config/load";
 import type { Connection, TackConfig } from "../config/schema";
-import { routedPricing, resolveRuntime, selectRuntime } from "../runtimes";
+import { billingSource, routedPricing, resolveRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
 import { trackOperational } from "../ops/cost";
 import { freshAgentEnv } from "../runtimes/gateway";
@@ -26,7 +26,7 @@ export async function runPublishTurn(config: TackConfig, file: string, prompt: s
   let text = "", summary = "";
   for await (const ev of trackOperational((opts.runner ?? ((o) => runtime.run(o)))({
     baseEnv: freshAgentEnv(),
-    routedPricing: (id) => routedPricing(id, config.models),
+    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
     prompt, cwd: dirname(file), model, bin, readOnly: true, disallowShell: true, addDirs: [dirname(file)], logPath: `${file}.publish.log`, allowTools: opts.allowTools, ...(opts.inheritUserMcp || opts.connection?.mcpServers?.some(s => !("command" in s) && !("url" in s)) ? { inheritUserMcp: true } : {}), ...(opts.connection ? { mcpServers: inlineConnectionServers(opts.connection) } : {}) }), { kind: "publish", sessionId: opts.sessionId, model })) {
     if (ev.type === "text") text += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";

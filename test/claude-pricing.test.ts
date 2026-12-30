@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { Model } from "../src/config/schema";
+import { fetchPricingCatalog, pricingForModel } from "../src/runtimes/pricing-sync";
 import { MODEL_CATALOG, pricingFillTargets, pricingFor, repairStaleClaudePricing } from "../src/runtimes/catalog";
 
 const model = (over: Partial<Model> & { id: string }): Model =>
@@ -49,6 +50,67 @@ describe("repairStaleClaudePricing", () => {
       model({ id: "claude-opus-5-5", key: "codex", runtime: "codex", pricing: STALE_OPUS }),
     ]);
     expect(repairs.size).toBe(0);
+  });
+});
+
+describe("repairStaleClaudePricing is scoped by billing source", () => {
+  const FRESH_OPUS = { inputPer1M: 4, outputPer1M: 20, cacheReadPer1M: 0.2, cacheWritePer1M: 5 };
+
+  test("a claude opus-5.5 at stale rates is repaired while a grok model with the same id and rates is untouched", () => {
+    const repairs = repairStaleClaudePricing([
+      model({ id: "claude-opus-5-5", key: "opus-5.5", pricing: STALE_OPUS }),
+      model({ id: "claude-opus-5-5", key: "grok-opus", runtime: "grok", pricing: STALE_OPUS }),
+    ]);
+    expect([...repairs.keys()]).toEqual(["opus-5.5"]);
+    expect(repairs.get("opus-5.5")).toEqual(FRESH_OPUS);
+  });
+
+  test("a gateway-routed model at the stale rates is untouched", () => {
+    expect(repairStaleClaudePricing([model({ id: "claude-opus-5-5", key: "gw", gateway: "openrouter", pricing: STALE_OPUS })]).size).toBe(0);
+  });
+
+  test("a grok price never feeds a claude repair", () => {
+    const repairs = repairStaleClaudePricing([
+      model({ id: "claude-opus-5-5", key: "grok-opus", runtime: "grok", pricing: { inputPer1M: 1, outputPer1M: 2, cacheReadPer1M: 3, cacheWritePer1M: 4 } }),
+      model({ id: "claude-opus-5-5", key: "opus-5.5", pricing: STALE_OPUS }),
+    ]);
+    expect(repairs.get("opus-5.5")).toEqual(FRESH_OPUS);
+  });
+
+  test("a hand-edited claude price is untouched", () => {
+    expect(repairStaleClaudePricing([model({ id: "claude-opus-5-5", pricing: { ...STALE_OPUS, outputPer1M: 70 } })]).size).toBe(0);
+  });
+});
+
+describe("models.dev pricing is scoped to the billing source's provider", () => {
+  const original = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = original; });
+  const fixture = {
+    anthropic: { models: { "claude-opus-5-5": { cost: { input: 4, output: 20 } } } },
+    openrouter: { models: { "anthropic/claude-opus-5-5": { cost: { input: 5, output: 25 } } } },
+    openai: { models: { "gpt-x": { cost: { input: 1, output: 2 } }, "claude-opus-5-5": { cost: { input: 99, output: 99 } } } },
+    xai: { models: { "claude-opus-5-5": { cost: { input: 77, output: 77 } } } },
+  };
+  const catalog = async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify(fixture))) as unknown as typeof fetch;
+    return fetchPricingCatalog();
+  };
+
+  test("a claude model gets the anthropic price and an openrouter-gateway model gets the openrouter price", async () => {
+    const c = await catalog();
+    expect(pricingForModel(model({ id: "claude-opus-5-5" }), c)).toEqual({ inputPer1M: 4, outputPer1M: 20 });
+    expect(pricingForModel(model({ id: "claude-opus-5-5", gateway: "openrouter" }), c)).toEqual({ inputPer1M: 5, outputPer1M: 25 });
+  });
+
+  test("a grok model with that id is a miss", async () => {
+    expect(pricingForModel(model({ id: "claude-opus-5-5", runtime: "grok" }), await catalog())).toBeUndefined();
+  });
+
+  test("a codex model matches only openai", async () => {
+    const c = await catalog();
+    expect(pricingForModel(model({ id: "gpt-x", runtime: "codex" }), c)).toEqual({ inputPer1M: 1, outputPer1M: 2 });
+    expect(pricingForModel(model({ id: "claude-opus-5-5", runtime: "codex" }), c)).toEqual({ inputPer1M: 99, outputPer1M: 99 });
+    expect(pricingForModel(model({ id: "gpt-x", runtime: "claude" }), c)).toBeUndefined();
   });
 });
 

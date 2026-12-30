@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import { ProjectMetadataSchema, type ProjectMetadata, type TackConfig } from "../config/schema";
 import { modelForRole } from "../config/load";
-import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
+import { billingSource, routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import { runSummaryModel } from "../runtimes/summary";
 
 const PROMPT =
@@ -69,7 +69,7 @@ export async function summarizeProject(
   const logPath = join(logDir, `${basename(projectPath)}.log`);
 
   const raw = await runSummaryModel(runtime, {
-    routedPricing: (id) => routedPricing(id, config.models),
+    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
     // Run read-only inside the repo so the model reads the right files directly.
     prompt: PROMPT,
     cwd: projectPath,
