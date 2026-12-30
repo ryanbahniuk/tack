@@ -1,0 +1,42 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - name: Check tag version
+        run: |
+          version=$(bun -p 'require("./package.json").version')
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $version" >&2
+            exit 1
+          fi
+      - run: bun run compile --all
+      - run: test "$(./dist/tack-linux-x64 --version)" = "${GITHUB_REF_NAME#v}"
+      - run: cd dist && sha256sum tack-* > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/tack-* dist/SHA256SUMS scripts/install.sh --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tack-darwin-arm64
+          path: dist/tack-darwin-arm64
+  smoke-macos:
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tack-darwin-arm64
+      - run: chmod +x tack-darwin-arm64 && test "$(./tack-darwin-arm64 --version)" = "${GITHUB_REF_NAME#v}"

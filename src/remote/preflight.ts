@@ -108,7 +108,7 @@ export async function preflightHost(
   const homeState = values.get("home_state") ?? "readonly";
   const checks: PreflightCheck[] = [
     { label: "ssh", ok: true, detail: host.ssh },
-    { label: "tack", ok: has("tack_found"), detail: has("tack_found") ? values.get("tack") || "version unknown" : `${host.remoteTackBin ?? "tack"} not found on the non-interactive PATH` },
+    { label: "tack", ok: has("tack_found"), detail: has("tack_found") ? values.get("tack") || "version unknown" : `${host.remoteTackBin ?? "tack"} not found on the non-interactive PATH; install it using install.sh from a Tack GitHub release or set --remote-tack-bin` },
     { label: "claude", ok: has("claude"), detail: has("claude") ? "present" : "not found" },
     { label: "codex", ok: has("codex"), detail: has("codex") ? "present" : "not found" },
     { label: "git", ok: values.has("git"), detail: values.get("git") || "not found" },

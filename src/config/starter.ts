@@ -124,7 +124,7 @@ export default ({
   // Agent hosts use SSH aliases from ~/.ssh/config; no keys or passwords go here.
   // \`tack host add <name>\` adds one and checks it.
   // hosts: [
-  //   { name: "devbox", ssh: "devbox", remoteTackHome: "~/.tack", remoteTackBin: "~/.bun/bin/tack" },
+  //   { name: "devbox", ssh: "devbox", remoteTackHome: "~/.tack", remoteTackBin: "~/.local/bin/tack" },
   // ],
   // agentHost: "devbox",
 

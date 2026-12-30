@@ -41,6 +41,13 @@ test("preflight reports ssh failures and incompatible versions", async () => {
   expect(old.checks.at(-1)).toMatchObject({ label: "agent exec", ok: false, detail: "remote protocol 1, local 3" });
 });
 
+test("missing remote tack suggests the release installer and explicit binary path", async () => {
+  const report = await preflightHost(host("devbox"), {
+    ssh: async () => ({ code: 0, stdout: output({ ...healthy, tack_found: "no" }), stderr: "" }),
+  });
+  expect(report.checks.find(check => check.label === "tack")?.detail).toContain("install.sh from a Tack GitHub release or set --remote-tack-bin");
+});
+
 test("the preflight script is valid sh and creates nothing", () => {
   const home = mkdtempSync(join(tmpdir(), "tack-preflight-"));
   const run = spawnSync("/bin/sh", ["-s"], {
