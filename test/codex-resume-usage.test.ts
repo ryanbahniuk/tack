@@ -53,11 +53,11 @@ test("the baseline rollout is the exact session, never merely the newest one", (
   expect(findSessionRollout("thread-missing")).toBeNull();
 });
 
-async function run(resume: boolean): Promise<AgentEvent[]> {
+async function run(resume: boolean, completed = true): Promise<AgentEvent[]> {
   const bin = join(dir, "codex");
   const lines = [
     { type: "thread.started", thread_id: "thread-a" },
-    { type: "turn.completed", usage: total },
+    ...(completed ? [{ type: "turn.completed", usage: total }] : []),
   ];
   writeFileSync(bin, `#!/bin/sh\ncat <<'JSONL'\n${lines.map((l) => JSON.stringify(l)).join("\n")}\nJSONL\n`);
   chmodSync(bin, 0o755);
@@ -96,4 +96,38 @@ test("a fresh run reports and prices the full amount", async () => {
   const events = await run(false);
   expect(events.find((e) => e.type === "usage")).toEqual({ type: "usage", ...wholeThread });
   expect((events.find((e) => e.type === "cost") as any).usd).toBeCloseTo(1.99);
+});
+
+test("a run whose stream drops before turn.completed recovers usage and cost from the rollout", async () => {
+  writeRollout("thread-a", total);
+  const events = await run(false, false);
+  expect(events.find((e) => e.type === "usage")).toEqual({ type: "usage", ...wholeThread });
+  expect((events.find((e) => e.type === "cost") as any).usd).toBeCloseTo(1.99);
+});
+
+test("a resumed run that drops bills only the rollout's growth over the baseline", async () => {
+  const rollout = writeRollout("thread-a", earlier);
+  const bin = join(dir, "codex");
+  const line = { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: total } } };
+  writeFileSync(bin, `#!/bin/sh\necho '${JSON.stringify(line)}' >> '${rollout}'\necho '{"type":"thread.started","thread_id":"thread-a"}'\n`);
+  chmodSync(bin, 0o755);
+  const events: AgentEvent[] = [];
+  const opts = {
+    bin, cwd: dir, prompt: "Go", logPath: join(dir, "run.log"), readOnly: true, sessionRef: "thread-a", resume: true,
+    model: { key: "gpt", provider: "openai", name: "GPT", version: "1", runtime: "codex", id: "gpt", pricing: { inputPer1M: 1, cacheReadPer1M: 0.1, outputPer1M: 10 } },
+  } as RunOptions;
+  for await (const ev of new CodexRuntime().run(opts)) events.push(ev);
+  expect(events.find((e) => e.type === "usage")).toEqual({ type: "usage", ...thisRun });
+  expect((events.find((e) => e.type === "cost") as any).usd).toBeCloseTo(0.53);
+});
+
+test("turn.completed usage wins over the rollout, so nothing is counted twice", async () => {
+  writeRollout("thread-a", { input_tokens: 9_000_000, cached_input_tokens: 0, output_tokens: 9_000_000 });
+  const events = await run(false, true);
+  expect(events.find((e) => e.type === "usage")).toEqual({ type: "usage", ...wholeThread });
+});
+
+test("a dropped run with no rollout reports zero usage", async () => {
+  const events = await run(false, false);
+  expect(events.find((e) => e.type === "usage")).toEqual({ type: "usage", input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 });
