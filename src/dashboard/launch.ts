@@ -1,5 +1,5 @@
 import { selfCommand } from "../process/self";
-import { withoutQuietRuntimeDrift } from "../runtimes/resolve";
+import { withoutQuietWarnings } from "../util/quiet-warnings";
 import type { AgentRow } from "../db";
 
 export type Launch =
@@ -28,5 +28,5 @@ export function dashboardLaunchCommand(launch: Extract<Launch, { kind: "ops" | "
 }
 
 export function dashboardChildEnv(kind: Exclude<Launch["kind"], "manual" | "shell">): NodeJS.ProcessEnv {
-  return kind === "config" || kind === "edit" || kind === "output" || kind === "projectionEdit" ? withoutQuietRuntimeDrift() : process.env;
+  return kind === "config" || kind === "edit" || kind === "output" || kind === "projectionEdit" ? withoutQuietWarnings() : process.env;
 }

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { spawnSync } from "node:child_process";
-import { QUIET_RUNTIME_DRIFT_ENV, withoutQuietRuntimeDrift } from "../runtimes/resolve";
+import { QUIET_WARNINGS_ENV, withoutQuietWarnings } from "../util/quiet-warnings";
 import { selfCommand } from "../process/self";
 import { currentCodeVersion, currentConfigVersion } from "../process/version";
 import { TACK_HOME } from "../paths";
@@ -24,7 +24,7 @@ export interface Size { width: number; height: number }
 
 const WINDOW = `=${DASHBOARD_SESSION}:${DASHBOARD_WINDOW}`;
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-const run = (deps: TmuxDeps, args: string[]) => tmuxCommand(args, deps.spawn, withoutQuietRuntimeDrift(deps.env ?? process.env));
+const run = (deps: TmuxDeps, args: string[]) => tmuxCommand(args, deps.spawn, withoutQuietWarnings(deps.env ?? process.env));
 
 const paneSizes = (deps: TmuxDeps): PaneSizes => deps.panes?.() ?? { ...DEFAULT_PANES, ...readState().panes };
 
@@ -33,7 +33,7 @@ export function dashboardVersion(): string {
 }
 
 const FORWARDED = ["PATH", "HOME", "SHELL", "LANG", "VISUAL", "EDITOR", "PAGER", "SSH_AUTH_SOCK"];
-const CLEARED = ["TACK_RETURN_TO", "TACK_ATTACHED_SESSION", "TACK_ATTACHED_OPS", "TACK_DASHBOARD_REATTACH", "TACK_WORKSPACE_ID", "TACK_SESSION_ID", QUIET_RUNTIME_DRIFT_ENV];
+const CLEARED = ["TACK_RETURN_TO", "TACK_ATTACHED_SESSION", "TACK_ATTACHED_OPS", "TACK_DASHBOARD_REATTACH", "TACK_WORKSPACE_ID", "TACK_SESSION_ID", QUIET_WARNINGS_ENV];
 
 const VIEW_SCRIPT = `while :; do "$@" && exit 0; status=$?; printf '\\nview %s failed (exit %s) · press enter to restart\\n' "$0" "$status"; read -r _ || exit "$status"; done`;
 
@@ -41,7 +41,7 @@ export function viewCommand(view: ViewName, deps: TmuxDeps = {}): string[] {
   const env = deps.env ?? process.env;
   const self = (deps.self ?? selfCommand)(["dashboard", "view", view]);
   const assignments = FORWARDED.flatMap((key) => env[key] ? [`${key}=${env[key]}`] : []);
-  if (env[QUIET_RUNTIME_DRIFT_ENV]) assignments.push(`${QUIET_RUNTIME_DRIFT_ENV}=${env[QUIET_RUNTIME_DRIFT_ENV]}`);
+  if (env[QUIET_WARNINGS_ENV]) assignments.push(`${QUIET_WARNINGS_ENV}=${env[QUIET_WARNINGS_ENV]}`);
   assignments.push(`TACK_HOME=${TACK_HOME}`, `TACK_DASHBOARD_VIEW=${view}`);
   return ["env", ...CLEARED.flatMap((key) => ["-u", key]), ...assignments, "sh", "-c", VIEW_SCRIPT, view, self.command, ...self.args];
 }

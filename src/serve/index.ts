@@ -11,7 +11,8 @@ import { claimServePid, readServePid, releaseServePid, type ServePidDeps } from 
 import { SERVE_LOG_ENV, shouldRunForeground, startDaemon } from "./daemon";
 import { preflightOk, type PreflightCheck } from "../remote/preflight";
 import { TACK_VERSION } from "../remote/protocol";
-import { quietRuntimeDriftWarnings, runtimeBin, runtimeVersion } from "../runtimes/resolve";
+import { runtimeBin, runtimeVersion } from "../runtimes/resolve";
+import { quietWarnings } from "../util/quiet-warnings";
 
 export type HomeState = "writable" | "creatable" | "readonly";
 
@@ -212,6 +213,6 @@ export async function serveCommand(config: TackConfig, opts: { check?: boolean; 
   if (opts.check) return report.ok ? 0 : 1;
   console.log("");
   if (!shouldRunForeground(opts)) return startDaemon();
-  quietRuntimeDriftWarnings();
+  quietWarnings();
   return runServe(config, { loadConfig: opts.loadConfig });
 }

@@ -76,7 +76,7 @@ function fakeTmux(width = 200, height = 50) {
     }
   }) as unknown as typeof spawnSync;
   let version = "one";
-  const deps: TmuxDeps = { spawn, self: args => ({ command: "tack", args }), env: { PATH: "/bin", TACK_QUIET_RUNTIME_DRIFT: "1", SECRET_TOKEN: "hidden" }, version: () => version };
+  const deps: TmuxDeps = { spawn, self: args => ({ command: "tack", args }), env: { PATH: "/bin", TACK_QUIET_WARNINGS: "1", SECRET_TOKEN: "hidden" }, version: () => version };
   return {
     deps, calls, envs, clients, sessions, commands, globals,
     pane: (view: string) => panes.find(p => p.view === view),
@@ -197,12 +197,12 @@ describe("dashboard tmux sessions", () => {
     expect(command.join(" ")).not.toContain("hidden");
     expect(command.slice(-4)).toEqual(["tack", "dashboard", "view", "sessions"]);
   });
-  test("quiet runtime drift reaches view panes without entering the tmux server environment", () => {
+  test("quiet warnings reach view panes without entering the tmux server environment", () => {
     const tmux = fakeTmux();
     ensureDashboard("list", { width: 200, height: 50 }, tmux.deps);
-    expect(tmux.commands.get("tack-view-prs")).toContain("TACK_QUIET_RUNTIME_DRIFT=1");
+    expect(tmux.commands.get("tack-view-prs")).toContain("TACK_QUIET_WARNINGS=1");
     expect(tmux.envs.length).toBeGreaterThan(0);
-    expect(tmux.envs.every(env => !env.TACK_QUIET_RUNTIME_DRIFT)).toBe(true);
+    expect(tmux.envs.every(env => !env.TACK_QUIET_WARNINGS)).toBe(true);
   });
   test("a failed view stays on screen with its error until restarted", () => {
     expect(viewCommand("prs", fakeTmux().deps).join(" ")).toContain("failed (exit %s) · press enter to restart");

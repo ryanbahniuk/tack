@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { ZodError } from "zod";
 import { CONFIG_PATH, expandHome } from "../paths";
+import { warnUnlessQuiet } from "../util/quiet-warnings";
 import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, FIXER_PERSONA, VERIFIER_PERSONA, ConfigSchema, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection, type RuntimeKind } from "./schema";
 import { connectionOfKind, withBuiltInConnections } from "../publish/connections";
 import { validateBootDependencies } from "../boot/dependencies";
@@ -94,7 +95,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     }
     personas.push({ name: "builder", description: "Implement the assigned task.", model, runtimes: [...new Set(model.map((key) => byKey.get(key)!.runtime))], permissions: { access: "write", canOpenPr: true, network: "sandbox" } });
     names.add("builder");
-    console.warn("! roles.agent is deprecated; configure the builder persona instead.");
+    warnUnlessQuiet("! roles.agent is deprecated; configure the builder persona instead.");
   }
   for (const persona of personas) {
     if (persona.name === FIXER_PERSONA && persona.permissions.access !== "write") throw new Error('Persona "fixer" requires write access.');
@@ -310,7 +311,7 @@ export function modelForPersona(config: TackConfig, persona: ResolvedPersona,
     const author = resolveModel(config, avoidKey);
     const differentFamily = candidates.filter((key) => modelFamily(resolveModel(config, key).id) !== modelFamily(author.id));
     if (differentFamily.length) return resolveModel(config, differentFamily.length === 1 ? differentFamily[0]! : differentFamily[Math.floor(rng() * differentFamily.length)]!);
-    console.warn(`! Background persona "${persona.name}" has no model in a different family from "${avoidKey}"; using the same family.`);
+    warnUnlessQuiet(`! Background persona "${persona.name}" has no model in a different family from "${avoidKey}"; using the same family.`);
   }
   const different = candidates.filter((key) => key !== avoidKey);
   const keys = different.length ? different : candidates;
@@ -336,7 +337,7 @@ function warnUngatedWriteOnce(persona: string, models: Model[]): void {
   const message = `! ${ungatedWriteWarning(persona, models)}`;
   if (warnedUngatedWrite.has(message)) return;
   warnedUngatedWrite.add(message);
-  console.warn(message);
+  warnUnlessQuiet(message);
 }
 
 const warnedStalePricing = new Set<string>();
@@ -345,7 +346,7 @@ function warnStalePricingOnce(keys: string[]): void {
   const message = `! Stale Claude pricing in config.ts for ${keys.join(", ")} is corrected in memory; run \`tack models sync\` to update config.ts`;
   if (warnedStalePricing.has(message)) return;
   warnedStalePricing.add(message);
-  console.warn(message);
+  warnUnlessQuiet(message);
 }
 
 export const CHROME_PATH_DEPRECATION = "screenshots now use Claude in Chrome in an attended session; browser.chromePath is ignored";
@@ -354,7 +355,7 @@ let warnedChromePath = false;
 function warnChromePathOnce(): void {
   if (warnedChromePath) return;
   warnedChromePath = true;
-  console.warn(`! ${CHROME_PATH_DEPRECATION}`);
+  warnUnlessQuiet(`! ${CHROME_PATH_DEPRECATION}`);
 }
 
 export function inlineConnectionServers(connection: Connection): import("./schema").McpServer[] {

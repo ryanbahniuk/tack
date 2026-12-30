@@ -16,9 +16,6 @@ export {
   managedRuntimeBin,
   managedRuntimeDir,
   DEFAULT_VERSION_POLICY,
-  QUIET_RUNTIME_DRIFT_ENV,
-  quietRuntimeDriftWarnings,
-  withoutQuietRuntimeDrift,
   type ResolvedRuntime,
 } from "./resolve";
 export {
@@ -46,3 +43,5 @@ export function selectRuntime(kind: RuntimeKind): Runtime {
 }
 
 export { routedPricing, priceRoutedUsage } from "./routed-pricing";
+
+export { QUIET_WARNINGS_ENV, quietWarnings, withoutQuietWarnings, warnUnlessQuiet } from "../util/quiet-warnings";
