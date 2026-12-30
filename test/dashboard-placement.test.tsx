@@ -29,6 +29,8 @@ import * as repositories from "../src/db/repositories";
     await app.waitUntilRenderFlush();
     const initial = frame;
     frame = "";
+    input.write("S");
+    await Bun.sleep(25);
     input.write("v");
     await new Promise(resolve => setTimeout(resolve, 30));
     await app.waitUntilRenderFlush();

@@ -1,7 +1,7 @@
-export const KEY_HINT = "s layout · [/] range · j/k move · space expand · enter/o open · v agents/output · T shell · S session actions · p PR actions · t ticket actions · l to-dos · c new · O ops · h hold/unhold · a archive/unarchive · d delete · C config · z archived · q quit";
+export const KEY_HINT = "s layout · [/] range · j/k move · space expand · enter/o open · T worktrees · S session actions · p PR actions · t ticket actions · l to-dos · c new · O ops · h hold/unhold · a archive/unarchive · d delete · C config · z archived · q quit";
 export const INBOX_HINT = "s layout · j/k move · y/n plan · 1–9 answer · r reply · space expand/collapse · o/enter open · l to-dos · q quit";
 
-export const HOLD_HINT = "s layout · j/k move · space expand · enter/o open · v agents/output · T shell · S session actions · p PR actions · h unhold · a archive · d delete · q quit";
+export const HOLD_HINT = "s layout · j/k move · space expand · enter/o open · T worktrees · S session actions · p PR actions · h unhold · a archive · d delete · q quit";
 export const INSIGHTS_HINT = "s layout · [/] range · q quit";
 
 export function focusHint(prefix = "C-b", nested = false): string {

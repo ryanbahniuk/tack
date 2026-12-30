@@ -74,18 +74,20 @@ test("session with a reported agent shows supervisor plus agent cost, and only r
   setSessionCost(session.id, 0.5);
   const reported = runningAgent(session.id, "proj-reported");
   setAgentCost(reported.id, 0.25, "pricing");
-  runningAgent(session.id, "proj-pending");
+  const pending = runningAgent(session.id, "proj-pending");
   const ui = await mount([session.id]);
   try {
     await ui.press(" ");
     const pane = ui.listPane();
     expect(pane.find(line => line.includes(session.id))).toMatch(/\S \$0\.7500/);
     expect(pane.find(line => line.includes("├─ Supervisor"))).toContain("$0.5000");
-    const agentLines = pane.filter(line => line.includes("├─ Agent"));
+    expect(ui.header()).toContain("$0.7500 in flight");
+    await ui.press("S");
+    await ui.press("v");
+    const agentLines = ui.listPane().filter(line => line.includes(reported.id) || line.includes(pending.id));
     expect(agentLines).toHaveLength(2);
     expect(agentLines.filter(line => line.includes("$0.2500"))).toHaveLength(1);
     expect(agentLines.filter(line => line.includes("$"))).toHaveLength(1);
-    expect(ui.header()).toContain("$0.7500 in flight");
   } finally {
     ui.cleanup();
   }
@@ -128,6 +130,7 @@ test("agents pane shows cost only for agents whose cost has been reported", asyn
   const pending = runningAgent(session.id, "proj-pending");
   const ui = await mount([session.id]);
   try {
+    await ui.press("S");
     await ui.press("v");
     const lines = ui.frame().split("\n");
     const reportedLine = lines.find(line => line.includes(reported.id))!;
@@ -154,7 +157,7 @@ test("session card summarizes agents, expands, and collapses when the cursor mov
     await ui.press("j");
     expect(ui.frame()).not.toContain("├─ builder");
     await ui.press("k");
-    expect(ui.frame()).toContain("    space expand · o open · v agents");
+    expect(ui.frame()).toContain("    space expand · o open · S actions");
     expect(ui.frame()).not.toContain("├─ builder");
   } finally { ui.cleanup(); }
 });

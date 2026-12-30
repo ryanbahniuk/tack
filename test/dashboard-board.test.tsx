@@ -188,7 +188,7 @@ test("the On hold view expands its selected session card", async () => {
   try {
     await ui.press("j");
     expect(ui.text()).toContain("    no agents");
-    expect(ui.text()).toContain("    space expand · o open · v agents");
+    expect(ui.text()).toContain("    space expand · o open · S actions");
     await ui.press(" ");
     expect(ui.text()).toContain("└─ PR 44");
   } finally { ui.cleanup(); }
