@@ -127,7 +127,6 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   const healthBusy = useRef(false);
   const [docPick, setDocPick] = useState<{ sessionId: string; cursor: number; adding: string | null } | null>(null);
   const [projPick, setProjPick] = useState<{ sessionId: string; cursor: number; step: "list" | "connection" } | null>(null);
-
   const [worktreesPick, setWorktreesPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
   const [frontendPick, setFrontendPick] = useState<{ sessionId: string; apps: { project: string; url: string }[]; cursor: number } | null>(null);
   const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number; projects?: string[]; action: "boot" | "restart" } | null>(null);

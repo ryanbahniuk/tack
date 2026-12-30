@@ -14,7 +14,6 @@ import * as repositories from "../src/db/repositories";
 import type { SessionPrRow } from "../src/db";
 import type { TackConfig } from "../src/config/schema";
 
-
 for (const insights of [false, true]) {
   test(`dashboard C edits config with zero sessions${insights ? " in insights" : ""}`, async () => {
     const list = spyOn(repositories, "listSessions").mockReturnValue([]);

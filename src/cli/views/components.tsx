@@ -22,7 +22,6 @@ export function StatusLine({ status, frame }: { status: RowStatus; frame: number
   return <Text color={renderStatus(status, frame).color} wrap="truncate">{statusLabel(status, frame)}</Text>;
 }
 
-
 export function WorktreesPanel({ pick, status, frame, confirmText }: {
   pick: { sessionId: string; options: ShellOption[]; cursor: number }; status: RowStatus | null; frame: number; confirmText: string | null;
 }) {
@@ -48,7 +47,6 @@ export function WorktreesPanel({ pick, status, frame, confirmText }: {
     </Box>
   );
 }
-
 
 export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHost }: {
   agentHost?: string; view: View; cursor: number; status: RowStatus | null; frame: number; confirmText: string | null;
