@@ -209,7 +209,7 @@ remote-only placement fails. The box streams normalized events and relays coordi
 and gate checks to the laptop. `run_task` runs in the box worktree under its merged
 sandbox; the gate relay fails closed. Push before running and fetch plus CAS afterward;
 keep the local primary lock and compute diffs locally. Tests inject SSH, git and runtimes.
-`tack host add` and `tack host check` preflight the host; `tack host serve` is optional
+`tack host add` and `tack host check` preflight the host; `tack host list` probes every configured host in parallel and records its health; `tack host serve` is optional
 and runs background duties under `duties.lock` without opening a port.
 
 ## Boot worktree selection

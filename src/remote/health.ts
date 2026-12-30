@@ -5,7 +5,9 @@ import { incompatibility, REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "./protoc
 import type { AgentExecOutput } from "./frames";
 
 export type AgentTransportFactory = (host: HostConfig) => RemoteTransport;
-export async function helloHost(host: HostConfig, transport: AgentTransportFactory = sshAgentTransport): Promise<Extract<AgentExecOutput, { type: "hello" }>> {
+export type HelloFrame = Extract<AgentExecOutput, { type: "hello" }>;
+
+export async function helloFrame(host: HostConfig, transport: AgentTransportFactory = sshAgentTransport): Promise<HelloFrame> {
   const channel = transport(host);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -14,13 +16,18 @@ export async function helloHost(host: HostConfig, transport: AgentTransportFacto
     if (!frame) throw new Error("agent host did not answer hello");
     if (frame.type === "error") throw new Error(frame.message);
     if (frame.type !== "hello") throw new Error(`expected hello, received ${frame.type}`);
-    const mismatch = incompatibility(frame);
-    if (mismatch) throw new Error(mismatch);
     return frame;
   } finally { if (timer) clearTimeout(timer); channel.close(); }
 }
 
-const quietTransport: AgentTransportFactory = host => sshAgentTransport(host, { onStderr: () => {} });
+export async function helloHost(host: HostConfig, transport: AgentTransportFactory = sshAgentTransport): Promise<HelloFrame> {
+  const frame = await helloFrame(host, transport);
+  const mismatch = incompatibility(frame);
+  if (mismatch) throw new Error(mismatch);
+  return frame;
+}
+
+export const quietTransport: AgentTransportFactory = host => sshAgentTransport(host, { onStderr: () => {} });
 
 export async function pingAgentHosts(hosts: HostConfig[], transport: AgentTransportFactory = quietTransport): Promise<void> {
   await Promise.all(hosts.map(async host => {

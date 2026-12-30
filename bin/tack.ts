@@ -129,6 +129,7 @@ import { renderStreamEvent, type Pending } from "../src/cli/render";
 import { captureViaEditor, openInEditor, openWorktreeInEditor } from "../src/util/editor";
 import { runCoordinationServer } from "../src/mcp/coordination-server";
 import { preflightHost } from "../src/remote/preflight";
+import { cachedHostRows, formatHostTable, hostListExitCode, probeHosts } from "../src/remote/host-list";
 import { serveCommand } from "../src/serve";
 import { reloadServe, serveStatus, stopServe } from "../src/serve/daemon";
 import { TACK_VERSION } from "../src/remote/protocol";
@@ -2391,6 +2392,25 @@ const hostCheck = defineCommand({
   },
 });
 
+const hostList = defineCommand({
+  meta: { name: "list", alias: "ls", description: "List configured hosts and check each one over SSH (installs nothing)" },
+  args: {
+    cached: { type: "boolean", description: "Skip SSH and show the last recorded state", default: false },
+    json: { type: "boolean", description: "Print JSON", default: false },
+  },
+  async run({ args }) {
+    const config = await requireConfig();
+    const hosts = config.hosts ?? [];
+    if (hosts.length === 0) {
+      console.log(args.json ? "[]" : "No hosts configured. Add one with tack host add <name> --ssh <alias>.");
+      return;
+    }
+    const rows = args.cached ? cachedHostRows(hosts, config.agentHost) : await probeHosts(hosts, { agentHost: config.agentHost });
+    console.log(args.json ? JSON.stringify(rows, null, 2) : formatHostTable(rows));
+    process.exit(args.cached ? 0 : hostListExitCode(rows));
+  },
+});
+
 const serveStart = defineCommand({
   meta: { name: "start", description: "Print a readiness report, then run background duties in the background (the default)" },
   args: {
@@ -2440,7 +2460,7 @@ const hostServe = defineCommand({
 
 const host = defineCommand({
   meta: { name: "host", description: "Manage remote Tack hosts, or host Tack on this box (serve)" },
-  subCommands: { add: hostAdd, check: hostCheck, serve: hostServe },
+  subCommands: { add: hostAdd, list: hostList, check: hostCheck, serve: hostServe },
 });
 
 const gateCheckCommand = defineCommand({

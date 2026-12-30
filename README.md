@@ -544,7 +544,10 @@ Then on the laptop:
 ```bash
 tack host add devbox --ssh devbox --remote-tack-bin ~/.local/bin/tack
 tack host check devbox
+tack host list
 ```
+
+`host list` (alias `ls`) checks every configured host over SSH in parallel and prints status, versions, runtimes and last seen; it exits 1 unless every host is `ok`. `--cached` skips SSH and shows the last recorded state, `--json` prints JSON.
 
 `host add` accepts `--remote-tack-bin` and `--remote-tack-home` when needed. Configure
 `hosts: [{ name: "devbox", ssh: "devbox" }]` and `agentHost: "devbox"` in

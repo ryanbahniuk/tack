@@ -39,3 +39,17 @@ describe("serve lives under the host group", () => {
     expect(result.output).toContain("Unknown command");
   });
 });
+
+describe("host list", () => {
+  test("`tack host list` with no config prints the init hint and exits non-zero", () => {
+    const result = tack("host", "list");
+    expect(result.exitCode).not.toBe(0);
+    expect(result.output).toContain(`No config at ${result.configPath}. Run \`tack init\` first.`);
+  });
+
+  test("`tack host ls --json` with no config fails the same way", () => {
+    const result = tack("host", "ls", "--json");
+    expect(result.exitCode).not.toBe(0);
+    expect(result.output).toContain("Run `tack init` first.");
+  });
+});
