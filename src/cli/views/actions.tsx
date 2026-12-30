@@ -18,6 +18,7 @@ import {
 } from "../../db";
 import type { TackConfig } from "../../config/schema";
 import { bootPickGroups } from "../../boot/pick";
+import { bootWorkerUrl } from "../../boot/worker-url";
 import { bootedFrontends, type SessionServer } from "../../boot";
 import { describeJiraCheckOutcome, jiraWatchPass } from "../../jirawatch/watch";
 import { spawnProjectionRun, type ProjectionRun } from "../../projection/runner";
@@ -192,7 +193,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
     if (bootBusy) return setRowStatus(session, "info", "boot operation already running");
     setBootBusy(true);
     setRowStatus(session, "busy", action === "boot" ? "booting" : action === "restart" ? "restarting" : "unbooting");
-    const worker = new Worker(new URL("../../boot/worker.ts", import.meta.url));
+    const worker = new Worker(bootWorkerUrl());
     worker.onmessage = (event: MessageEvent<{ progress?: string; error?: string; results?: import("../../boot").BootOutcome[] }>) => {
       if (event.data.progress) { setRowStatus(session, "busy", event.data.progress); return; }
       worker.terminate(); setBootBusy(false); refresh();
@@ -210,7 +211,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   const refreshServerHealth = (session: string) => {
     if (!config || healthBusy.current) return;
     healthBusy.current = true;
-    const worker = new Worker(new URL("../../boot/worker.ts", import.meta.url));
+    const worker = new Worker(bootWorkerUrl());
     worker.onmessage = (event: MessageEvent<{ servers?: SessionServer[]; error?: string }>) => {
       worker.terminate(); healthBusy.current = false;
       if (event.data.error) return setRowStatus(session, "error", event.data.error);

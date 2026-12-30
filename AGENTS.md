@@ -244,3 +244,12 @@ stores its path, ordering, completion and optional session link. List reads lazi
 reconcile promoted items: a deleted or archived session, or settled PRs with at
 least one merge, completes the item. Promotion starts an attended supervisor parked
 in tmux. Use `tack todo` or press `l` in the dashboard.
+
+## Releasing
+
+1. Bump `package.json` version in a PR and merge it.
+2. Run `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. The workflow publishes the binaries.
+4. Remote boxes upgrade by re-running `install.sh`.
+
+Boxes and the laptop must share major.minor versions.

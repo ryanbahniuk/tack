@@ -22,7 +22,7 @@ On Linux (Ubuntu/Debian), see [Linux setup](#linux-setup-ubuntudebian) below for
 
 | Tool | Required? | What it enables |
 | --- | --- | --- |
-| [Bun](https://bun.sh) | **Required** | Runs Tack (no build step) and installs the runtimes. |
+| [Bun](https://bun.sh) | For runtime installation or source installs | `tack runtimes install` uses `bun add -g`; source installs run Tack with Bun. |
 | `claude` / `codex` | Installed by Tack (step 4) | The supervisor (Claude) and agents (Codex by default). |
 | [`gh`](https://cli.github.com) | Strongly recommended | Opening PRs, discovering them and PR watch. Without it, PR status never updates. |
 | `tmux` | Recommended | Detaching from a live supervisor and reattaching later. |
@@ -30,18 +30,33 @@ On Linux (Ubuntu/Debian), see [Linux setup](#linux-setup-ubuntudebian) below for
 
 ### 2. Install Tack
 
-Homebrew's bun doesn't add its global bin to PATH. Add it for `tack` and the
-runtimes installed in step 4 (use `~/.bashrc` for bash):
+Install the latest release binary on macOS or Linux:
+
+```bash
+gh auth login
+gh release download -R ryanbahniuk/tack -p install.sh
+sh install.sh
+```
+
+The installer puts Tack in `~/.local/bin` by default and prints a PATH hint if needed.
+Bun's global bin must be on PATH for the runtimes installed by `tack runtimes install`
+and for source installs (use `~/.bashrc` for bash):
 
 ```bash
 echo 'export PATH="$(bun pm bin -g):$PATH"' >> ~/.zshrc
 source ~/.zshrc
+```
+
+#### From source (contributors)
+
+```bash
 git clone git@github.com:ryanbahniuk/tack.git
 cd tack
 bun install
-bun link        # links `tack` into bun's global bin
-which tack
+bun link
 ```
+
+Add `$(bun pm bin -g)` to PATH to run Tack and installed runtimes.
 
 #### Linux setup (Ubuntu/Debian)
 
@@ -66,28 +81,24 @@ mkdir -p ~/.bun/bin && mv bun-linux-x64/bun ~/.bun/bin/
 cd ~
 ```
 
-Put Bun on PATH at the **top** of `~/.bashrc`, not the end. Ubuntu's `~/.bashrc` returns
-early for non-interactive shells, and `tack` is a `#!/usr/bin/env bun` script, so bun has
-to be on the PATH that `ssh <box> tack …` sees. `~/.bun/bin` is also bun's global bin,
-where `bun link` puts `tack` and `tack runtimes install` puts claude and codex.
+Put Bun and Tack on PATH at the **top** of `~/.bashrc`. Ubuntu's `~/.bashrc` returns
+early for non-interactive shells, and `ssh <box>` needs to find Bun and the runtimes
+that `tack runtimes install` puts in `~/.bun/bin`. This also makes the binary in
+`~/.local/bin` available to those shells.
 
 ```bash
-sed -i '1i export PATH="$HOME/.bun/bin:$PATH"' ~/.bashrc
+sed -i '1i export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"' ~/.bashrc
 source ~/.bashrc
 bun --version
 ```
 
-Log in to GitHub, let git push over HTTPS with that login (no SSH agent needed), then
-install Tack:
+Log in to GitHub, configure Git authentication, and install the release binary:
 
 ```bash
 gh auth login
 gh auth setup-git
-gh repo clone ryanbahniuk/tack ~/tack
-cd ~/tack
-bun install
-bun link
-which tack      # ~/.bun/bin/tack
+gh release download -R ryanbahniuk/tack -p install.sh
+sh install.sh
 ```
 
 Desktop tools are optional and only matter on a machine with a display: `wl-copy`
@@ -234,7 +245,7 @@ The dashboard is a tmux session (tmux 3.0 or newer is required) on Tack's privat
 - PR and Jira polling, watcher restarts and the base cache run in the `tack dashboard` process, so they pause while it is detached. On a box running [`tack host serve`](#remote-hosts), serve runs them instead and the dashboard leaves them alone.
 - Sessions are recreated after you update Tack or change the config.
 
-Ops source tools list, search and read the running Tack build; compiled builds embed the source. Run `bun run compile` to build a standalone binary.
+Ops source tools list, search and read the running Tack build; compiled builds embed the source. Run `bun run compile` to build a host standalone binary, or `bun run compile --all` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64.
 
 Ops has read-only, prompt-free access to all of `TACK_HOME`. The global ops agent answers questions across sessions and about how Tack works using its built-in docs, CLI help, and your config, and can perform lifecycle actions and change config after you confirm the diff. Ops can run read-only SQL against the Tack state DB to answer questions about sessions, agents and PRs. Ops reloads onto new Tack code or config when opened; `tack ops --restart` forces a reload. Its destructive actions require approval; those actions are unavailable when ops uses Codex, which cannot enforce per-tool approval. Session creation requires the selected supervisor model to use Claude so the human can approve its plan.
 
@@ -519,14 +530,19 @@ default and their commits return to the laptop. Supervisors, monitors, screensho
 verification sessions, manual workspaces, and projection, connector, summary and ops
 runs always stay local. Projects without a GitHub `repo` also run locally.
 
-Set up an SSH alias with key authentication and accept the host key once. Install Tack,
-Git and the agent runtimes on the box, log in to each runtime (for example `claude` and
-`codex login`), and run `gh auth login`. For a headless Codex login, forward its browser
-callback with `ssh -L 1455:localhost:1455 <alias>` or use `codex login --with-api-key`.
+Set up an SSH alias with key authentication and accept the host key once. Install Git and the agent runtimes on the box, log in to each runtime (for example `claude` and `codex login`), and install Tack on the box:
+
+```bash
+gh auth login
+gh release download -R ryanbahniuk/tack -p install.sh
+sh install.sh
+```
+
+For a headless Codex login, forward its browser callback with `ssh -L 1455:localhost:1455 <alias>` or use `codex login --with-api-key`.
 Then on the laptop:
 
 ```bash
-tack host add devbox --ssh devbox
+tack host add devbox --ssh devbox --remote-tack-bin ~/.local/bin/tack
 tack host check devbox
 ```
 
@@ -1049,7 +1065,7 @@ See [Recommended Chime setup](#recommended-chime-setup) for a working example.
 | A grok agent fails with "This repo tracks .grok/…" | The project checks in its own grok config, which Tack won't overwrite. Pin that work to a claude or codex model. |
 | Agents fail because `codex` isn't installed | `tack runtimes install codex` and `codex login`, or `tack roles set agent opus-5`. |
 | A runtime is outdated or `not found` | `tack runtimes install [runtime]` installs or upgrades it to the latest. A pinned runtime gets its pin. |
-| `tack: command not found` after `bun link` (or `claude`/`codex` not found after `runtimes install`) | Add bun's global bin (`bun pm bin -g`) to PATH as in step 2. |
+| `tack: command not found` (or a runtime is not found) | Add `~/.local/bin` for the binary or Bun's global bin (`bun pm bin -g`) for source installs and runtimes to PATH. On remote hosts set `remoteTackBin` to the installed path. |
 | `runtimes install` warns that PATH resolves elsewhere | Another copy (e.g. a native installer's `~/.local/bin/claude`) shadows bun's. Put bun's global bin (`bun pm bin -g`) earlier on PATH, or remove the other copy. |
 | Version drift warning | `tack runtimes doctor` to see it; `tack runtimes sync` to adopt the installed version, or `tack runtimes install <runtime>` to restore the pin. |
 | `mismatch` / run stops on version | That runtime has `versionPolicy: "strict"`. Sync, install the pin or relax the policy. |
