@@ -353,7 +353,7 @@ export function createWorktree(repo: string, sessionId: string, agentId: string,
 }
 
 /**
- * Creates a worktree for a PR-fix agent: instead of forking off the repo's HEAD
+ * Creates a worktree for a fixer agent: instead of forking off the repo's HEAD
  * like `createWorktree`, it forks off the PR's CURRENT remote head, so the fix agent
  * builds on exactly what reviewers are looking at (including any commits pushed
  * since the PR opened). The local branch keeps the usual `tack/<ses>/<agent>` name;
@@ -427,7 +427,7 @@ export function ensureWorktree(repo: string, sessionId: string, agentId: string,
   return createWorktree(repo, sessionId, agentId, project, config, onPhase);
 }
 
-/** `ensureWorktree` for a PR-fix agent: reuse on resume/retry (so a retried run keeps
+/** `ensureWorktree` for a fixer agent: reuse on resume/retry (so a retried run keeps
  * its partial commits), else fork fresh off the PR's remote head. */
 export function ensurePrWorktree(repo: string, sessionId: string, agentId: string, prBranch: string): Worktree {
   return reuseWorktree(repo, sessionId, agentId) ?? createPrWorktree(repo, sessionId, agentId, prBranch);

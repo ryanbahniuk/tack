@@ -21,7 +21,7 @@ function load(roles: string) {
     { key: "grok", provider: "xai", name: "Grok", version: "4.7", runtime: "grok", id: "grok-4.7" },
   ],
   roles: ${roles},
-  personas: [{ name: "monitor", description: "Monitor", model: "opus", runtime: "claude", permissions: {} }],
+  personas: [{ name: "monitor", description: "Monitor", model: "opus", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "opus", runtime: "claude", permissions: { access: "write" } }],
 };
 `,
   );

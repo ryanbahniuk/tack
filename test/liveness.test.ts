@@ -141,7 +141,7 @@ describe("sessionUnread", () => {
 });
 
 describe("agentDisplayStatus", () => {
-  const fix = { ...agent("done"), ...roleFields("pr_fix"), post_fixed_at: "now", fix_outcome: null } as AgentRow;
+  const fix = { ...agent("done"), ...roleFields("fixer"), post_fixed_at: "now", fix_outcome: null } as AgentRow;
 
   test("successful runtime completion stays yellow while post-fix is pending", () => {
     expect(agentDisplayStatus({ ...fix, post_fixed_at: null })).toEqual({ label: "pushing", color: "yellow" });
@@ -163,7 +163,7 @@ describe("agentDisplayStatus", () => {
 
   test("legacy fixes and normal agents preserve raw status and liveness colors", () => {
     expect(agentDisplayStatus(fix)).toEqual({ label: "done", color: "green" });
-    for (const kind of [null, "pr_fix"] as const) {
+    for (const kind of [null, "fixer"] as const) {
       for (const [status, color] of [["pending", "gray"], ["running", "gray"], ["failed", "red"], ["stopped", "gray"]] as const) {
         expect(agentDisplayStatus({ ...fix, ...roleFields(kind), status, post_fixed_at: null })).toEqual({ label: status, color });
       }

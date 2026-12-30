@@ -23,7 +23,7 @@ reference lives in [README "Agent sandbox"](./README.md#agent-sandbox).
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Supervisor](#supervisor) | claude, codex | Yes, or background | No, except claude page drafts | claude: none; codex: read-only | No Tack rule | No | `tack-supervisor`, plus connections without `tools` | Human: plan, PR comments, PRs when `autoOpenPrs: false` (attended) |
 | [Worktree agent](#worktree-agent-and-continuation) | claude, codex, grok | No | Worktree and `writePaths` | Sandboxed | Off unless allowed | Yes | `tack` coordination | Runtime auto-approval |
-| [PR-fix agent](#pr-fix-agent) | claude, codex, grok | No | As worktree agent | As worktree agent | As worktree agent | Yes | coordination, `report_pr_feedback`, `report_pr_description` | Runtime auto-approval; Tack pushes and replies |
+| [fixer agent](#fixer-agent) | claude, codex, grok | No | As worktree agent | As worktree agent | As worktree agent | Yes | coordination, `report_pr_feedback`, `report_pr_description` | Runtime auto-approval; Tack pushes and replies |
 | [Persona review](#persona-review) | claude, codex, grok | No | **Yes, as worktree agent** | As worktree agent | As worktree agent | Yes | coordination, `report_review` | Human starts it; runtime auto-approval |
 | [Session monitor](#session-monitor) | any | No | No | None | No Tack rule | No | `tack` monitor tools only | Human: Approve/Stop/Dismiss each flag |
 | [Verification session](#verification-session) | claude | Yes | No | None | Browser: localhost navigation | No | `tack` verification tools, Claude in Chrome | Human: publishing |
@@ -177,10 +177,10 @@ inherited environment (`src/agent/task.ts:runAgentTask`).
 - Claude also gets the list as `sandbox.excludedCommands`, so matching Bash commands
   leave the sandbox too (`src/runtimes/claude.ts:agentSandboxSettings`).
 
-## PR-fix agent
+## fixer agent
 
 `fix_target_pr_id` set (`isPrFixAgent`), started by PR watch, `fix_pr` or `spawn_agent` with `sessionPrId`. Posture and sandbox match the worktree
-agent. The configured fixer persona supplies its model and permissions, falling back to builder. It works from the PR's current head.
+agent. The configured fixer persona supplies its model, runtime, permissions and guidance. It works from the PR's current head.
 
 Sources: `src/prwatch/watch.ts`, `src/prwatch/prompt.ts`, `src/mcp/coordination-server.ts`.
 

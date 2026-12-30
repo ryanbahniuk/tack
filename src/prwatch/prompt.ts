@@ -45,7 +45,7 @@ export interface PrFixPromptPr {
 }
 
 /**
- * Builds the task prompt for a PR-fix agent. Pure (no I/O) so it can be unit-tested
+ * Builds the task prompt for a fixer agent. Pure (no I/O) so it can be unit-tested
  * and so the exact instructions a fix agent gets are reviewable in one place.
  *
  * The prompt is deliberately opinionated about judgment: review feedback — human or

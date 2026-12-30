@@ -698,6 +698,7 @@ const migrations: Migration[] = [
     DROP TABLE IF EXISTS mirror_prs;
     DROP TABLE IF EXISTS mirror_sessions;
   ` },
+  { version: 54, name: "fixer_persona", sql: `UPDATE agents SET persona = 'fixer' WHERE fix_target_pr_id IS NOT NULL AND workspace_type IS NULL` },
 ];
 
 /** Applies any pending migrations in a single transaction. */

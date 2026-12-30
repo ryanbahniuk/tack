@@ -98,7 +98,7 @@ test('introspection reads session fixtures, artifacts, history and current activ
 test('creation parks the selected Claude model and rejects Codex before inserting a session', async () => {
   const call = await handlers();
   const configPath = join(mkdtempSync(join(tmpdir(), 'ops-config-')), 'config.ts');
-  writeFileSync(configPath, `export default ${JSON.stringify({ models: ['claude','codex'].map(runtime => ({ key: runtime, name: runtime, id: runtime, provider: 'test', runtime, version: '1' })), roles: { supervisor: ['claude','codex'], summary: 'claude' }, personas: [{ name: 'builder', description: 'Build', model: 'claude', runtime: 'claude', permissions: { access: 'write', canOpenPr: true, network: 'sandbox' } }, { name: 'monitor', description: 'Monitor', model: 'claude', runtime: 'claude', permissions: {} }] })}`);
+  writeFileSync(configPath, `export default ${JSON.stringify({ models: ['claude','codex'].map(runtime => ({ key: runtime, name: runtime, id: runtime, provider: 'test', runtime, version: '1' })), roles: { supervisor: ['claude','codex'], summary: 'claude' }, personas: [{ name: 'builder', description: 'Build', model: 'claude', runtime: 'claude', permissions: { access: 'write', canOpenPr: true, network: 'sandbox' } }, { name: 'monitor', description: 'Monitor', model: 'claude', runtime: 'claude', permissions: {} }, { name: 'fixer', description: 'Fix', model: 'claude', runtime: 'claude', permissions: { access: 'write' } }] })}`);
   const cfg = await config.loadConfig(configPath);
   const configSpy = spyOn(config, 'loadConfig').mockResolvedValue(cfg);
   const modelSpy = spyOn(config, 'modelForRole').mockReturnValue(cfg.models[0]!);

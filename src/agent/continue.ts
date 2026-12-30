@@ -20,7 +20,7 @@ export function prepareContinuation(sessionId: string, agentId: string, prompt: 
       "Open its PR with open_pr when the human asks, or spawn_agent for new agent work.");
   if (isMonitorAgent(agent)) throw new Error("The session monitor is managed by Tack and cannot be continued.");
   // Review agents may answer follow-up questions in the same conversation.
-  if (isPrFixAgent(agent)) throw new Error("PR-fix agents cannot be continued directly; use fix_pr.");
+  if (isPrFixAgent(agent)) throw new Error("fixer agents cannot be continued directly; use fix_pr.");
   if (agent.workspace_type === "screenshot") throw new Error("Screenshot agents cannot be continued; run screenshot_pr again.");
   if (agent.status !== "done" && agent.status !== "failed")
     throw new Error(`Agent is ${agent.status}; use wait_for_agents before continue_agent (only done/failed agents qualify).`);

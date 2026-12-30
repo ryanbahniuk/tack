@@ -13,7 +13,7 @@ const models = ["a", "b", "c"].map((key) => ({
 }));
 const dirs: string[] = [];
 const prefix = "// Preserve this comment.\nexport default {\n  models: " + JSON.stringify(models) + ",\n  ";
-const suffix = ",\n  personas: [{ name: \"monitor\", description: \"Monitor\", model: \"a\", runtime: \"codex\", permissions: {} }],\n  projects: [], // Preserve this too.\n};\n";
+const suffix = ",\n  personas: [{ name: \"monitor\", description: \"Monitor\", model: \"a\", runtime: \"codex\", permissions: {} }, { name: \"fixer\", description: \"Fix\", model: \"a\", runtime: \"codex\", permissions: { access: \"write\" } }],\n  projects: [], // Preserve this too.\n};\n";
 function configFile(roles: Roles): string {
   const dir = mkdtempSync(join(tmpdir(), "tack-roles-"));
   dirs.push(dir);

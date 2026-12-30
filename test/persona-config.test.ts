@@ -2,14 +2,14 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, modelForPersona } from "../src/config/load";
+import { agentPersona, fixerPersona, loadConfig, modelForPersona } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const model = (key: string, runtime: string) => ({ key, runtime, provider: "test", name: key, version: "1", id: key });
 const persona = (name: string) => ({ name, description: name, model: "c", runtime: "claude", permissions: {} });
-const base = () => ({ models: [model("c", "claude"), model("d", "codex"), model("g", "grok")], roles: { supervisor: "c", summary: "c" }, personas: [persona("builder"), persona("monitor")] });
+const base = () => ({ models: [model("c", "claude"), model("d", "codex"), model("g", "grok")], roles: { supervisor: "c", summary: "c" }, personas: [persona("builder"), persona("monitor"), { ...persona("fixer"), permissions: { access: "write" } }] });
 async function load(value: unknown) {
   const dir = mkdtempSync(join(tmpdir(), "tack-persona-config-")); dirs.push(dir);
   const path = join(dir, "config.ts"); writeFileSync(path, `export default ${JSON.stringify(value)}`);
@@ -71,14 +71,14 @@ test("modelForPersona can pick a codex model from a mixed-runtime list", async (
 });
 
 test("builder and monitor are both required", async () => {
-  for (const name of ["builder", "monitor"]) {
+  for (const name of ["builder", "fixer", "monitor"]) {
     const value = base(); value.personas = value.personas.filter(p => p.name !== name);
     await expect(load(value)).rejects.toThrow(`Required persona "${name}" is missing`);
   }
 });
 
 test("legacy roles.agent migration warns about deprecation and ungated writes", async () => {
-  const value = base(); value.models.push(model("legacy-codex", "codex")); value.personas = [persona("monitor")]; (value.roles as any).agent = ["legacy-codex", "legacy-codex"];
+  const value = base(); value.models.push(model("legacy-codex", "codex")); value.personas = [persona("monitor"), { ...persona("fixer"), permissions: { access: "write" } }]; (value.roles as any).agent = ["legacy-codex", "legacy-codex"];
   const warning = spyOn(console, "warn").mockImplementation(() => {});
   try {
     const config = await load(value);
@@ -94,7 +94,7 @@ test("legacy roles.agent migration warns about deprecation and ungated writes", 
 });
 
 test("legacy roles.agent with mixed runtimes migrates to a builder without a runtime", async () => {
-  const value = base(); value.personas = [persona("monitor")]; (value.roles as any).agent = ["c", "d", "g"];
+  const value = base(); value.personas = [persona("monitor"), { ...persona("fixer"), permissions: { access: "write" } }]; (value.roles as any).agent = ["c", "d", "g"];
   const warning = spyOn(console, "warn").mockImplementation(() => {});
   try {
     const builder = (await load(value)).personas.find(p => p.name === "builder")!;
@@ -115,15 +115,15 @@ test("starter config contains valid builder and monitor personas", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tack-persona-starter-")); dirs.push(dir);
   const path = join(dir, "config.ts"); writeFileSync(path, STARTER_CONFIG);
   const config = await loadConfig(path);
-  expect(config.personas.map(p => p.name)).toEqual(["builder", "monitor"]);
+  expect(config.personas.map(p => p.name)).toEqual(["builder", "fixer", "monitor"]);
 });
 
 
 test("reserved fixer and verifier validate their permissions and models", async () => {
   const valid = base();
-  valid.personas.push({ ...persona("fixer"), permissions: { access: "write" } }, persona("verifier"));
+  valid.personas.push(persona("verifier"));
   expect((await load(valid)).personas.map(p => p.name)).toContain("verifier");
-  const badFixer = base(); badFixer.personas.push(persona("fixer"));
+  const badFixer = base(); badFixer.personas[2] = persona("fixer");
   await expect(load(badFixer)).rejects.toThrow('Persona "fixer" requires write access');
   for (const change of [{ model: "d", runtime: undefined }, { permissions: { access: "write" } }, { permissions: { canOpenPr: true } }]) {
     const value = base(); value.personas.push({ ...persona("verifier"), ...change } as any);
@@ -131,4 +131,15 @@ test("reserved fixer and verifier validate their permissions and models", async 
   }
   const gateway = base(); (gateway.models[0] as any).gateway = "openrouter"; gateway.personas.push(persona("verifier"));
   await expect(load(gateway)).rejects.toThrow('Persona "verifier" requires claude models without a gateway');
+});
+
+test("fix rows always resolve the fixer and never fall back to builder", async () => {
+  const config = await load(base());
+  expect(agentPersona(config, { persona: "builder", fix_target_pr_id: "pr", workspace_type: null }).name).toBe("fixer");
+  expect(() => fixerPersona({ ...config, personas: config.personas.filter(p => p.name !== "fixer") })).toThrow('Unknown persona "fixer"');
+});
+
+test("missing fixer error includes a usable configuration example", async () => {
+  const value = base(); value.personas = value.personas.filter(p => p.name !== "fixer");
+  await expect(load(value)).rejects.toThrow('model: "c", permissions: { access: "write", canOpenPr: false, network: "sandbox" }');
 });

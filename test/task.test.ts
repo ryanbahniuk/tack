@@ -16,7 +16,7 @@ afterEach(() => { for (const id of sessions.splice(0)) deleteSession(id); });
 const config = ConfigSchema.parse({
   models: [{ key: "m", provider: "p", name: "M", version: "1", runtime: "claude", id: "m" }],
   roles: { supervisor: "m", agent: "m", summary: "m" },
-  personas: [{ name: "builder", description: "Build", model: ["m"], runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["m"], runtime: "claude", permissions: {} }],
+  personas: [{ name: "builder", description: "Build", model: ["m"], runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["m"], runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: ["m"], runtime: "claude", permissions: { access: "write", network: "sandbox" } }],
   agentSandbox: { unsandboxedCommands: ["bundle update"] },
   projects: [
     { name: "p", path: "/p", description: "P", agentSandbox: { unsandboxedCommands: ["npm ci"] } },
@@ -179,7 +179,7 @@ test("installer refuses agents without a DB worktree or outside its session", as
 
 test("coordination exposes run_task to normal, pr_fix and review agents on every runtime, never screenshots", async () => {
   for (const runtime of ["claude", "codex", "grok"] as const) {
-    for (const kind of [null, "pr_fix", "review", "screenshot"] as const) {
+    for (const kind of [null, "fixer", "review", "screenshot"] as const) {
       const f = fixture("p", kind, runtime);
       let loads = 0;
       const { server, cleanup } = createCoordinationServer(f.sessionId, f.agentId, {
