@@ -13,6 +13,7 @@ import { billingSource, type BillingSource } from "./catalog";
  */
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
+export const MODELS_DEV_TIMEOUT_MS = 15_000;
 
 /** The subset of a models.dev model entry we read. */
 interface ModelsDevEntry {
@@ -63,10 +64,18 @@ export type PricingCatalog = Map<string, Map<string, Pricing>>;
  * the full `provider/id` and the bare id, lowercased) to `Pricing`. Throws on a
  * network or parse failure so the caller can report it rather than silently no-op.
  */
-export async function fetchPricingCatalog(url = MODELS_DEV_URL): Promise<PricingCatalog> {
-  const res = await fetch(url, { headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(`models.dev returned HTTP ${res.status}`);
-  const data = (await res.json()) as ModelsDevApi;
+export async function fetchPricingCatalog(url = MODELS_DEV_URL, { timeoutMs = MODELS_DEV_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<PricingCatalog> {
+  let data: ModelsDevApi;
+  try {
+    const res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`models.dev returned HTTP ${res.status}`);
+    data = (await res.json()) as ModelsDevApi;
+  } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") {
+      throw new Error(`models.dev did not respond within ${Math.round(timeoutMs / 1000)}s — check that https://models.dev is reachable from this machine`);
+    }
+    throw err;
+  }
 
   const catalog: PricingCatalog = new Map();
   for (const [providerName, provider] of Object.entries(data)) {

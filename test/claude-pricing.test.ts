@@ -131,3 +131,33 @@ describe("pricingFillTargets", () => {
     expect(pricingFillTargets(models, true).map((m) => m.key)).toEqual(["c-priced", "c-bare", "x-priced", "x-bare"]);
   });
 });
+
+describe("fetchPricingCatalog fails fast when models.dev is unreachable", () => {
+  const original = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = original; });
+
+  test("a fetch that only settles when its signal aborts rejects with a did-not-respond message", async () => {
+    globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      })) as unknown as typeof fetch;
+    const started = Date.now();
+    await expect(fetchPricingCatalog(undefined, { timeoutMs: 20 })).rejects.toThrow("did not respond within");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test("a non-ok response still rejects with the HTTP status", async () => {
+    globalThis.fetch = (async () => new Response("nope", { status: 503 })) as unknown as typeof fetch;
+    await expect(fetchPricingCatalog()).rejects.toThrow("models.dev returned HTTP 503");
+  });
+
+  test("the fetch receives an AbortSignal", async () => {
+    let signal: unknown;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      signal = init?.signal;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    await fetchPricingCatalog();
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+});
