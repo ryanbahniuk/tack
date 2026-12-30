@@ -833,7 +833,7 @@ tack roles set agent opus-5               # back to a single model
     seeded; hand-edited values are left alone. Claude models without configured
     pricing fall back to a built-in rate table.
   - Sync then fetches codex/grok pricing from [models.dev](https://models.dev). This is
-    a read-only call, and nothing of yours is sent. `--all` re-fetches pricing for
+    a read-only call, and nothing of yours is sent; it gives up after 15s if models.dev is unreachable. `--all` re-fetches pricing for
     every model, including non-gateway claude models.
 - **Preflight:** an agent whose model the login doesn't offer is refused at spawn,
   and `tack runtimes doctor` warns about it. The fix is `tack models sync`. If the
