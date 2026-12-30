@@ -4,7 +4,7 @@ import { format } from "node:util";
 import type { TackConfig } from "../config/schema";
 import { loadConfig } from "../config/load";
 import { LOGS_DIR } from "../paths";
-import { quietRuntimeDriftWarnings } from "../runtimes/resolve";
+import { quietWarnings } from "../util/quiet-warnings";
 import { insideTmux, restoreLegacyPaneNav, tmuxAttachArgs, tmuxBindNewSessionKey, tmuxClientEnv, tmuxHasSession, tmuxPrefixKey, tmuxSupportsDashboard } from "../session/tmux";
 import { startExclusiveDuties } from "../duties/lock";
 import { runHandoff } from "./handoff";
@@ -69,7 +69,7 @@ export async function runDashboard(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  quietRuntimeDriftWarnings();
+  quietWarnings();
   const config = await loadConfig().catch(() => null);
   restoreLegacyPaneNav();
   const wide = () => terminalSize().width >= WIDE_COLUMNS;

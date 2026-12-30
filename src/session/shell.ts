@@ -1,6 +1,6 @@
 import { tmuxAvailable, tmuxEnsureWorkspaceSession, tmuxSetWorkspaceStatusHint, tmuxWorkspaceSessionName, tmuxAttachArgs, tmuxClientEnv, tmuxHasSession, tmuxPrefixKey, insideTmux } from "./tmux";
 import { agentRole, isManualWorkspace } from "../db";
-import { withoutQuietRuntimeDrift } from "../runtimes/resolve";
+import { withoutQuietWarnings } from "../util/quiet-warnings";
 import type { AgentRow, SessionPrRow } from "../db";
 import { collapseHome } from "../paths";
 import { resolveEditTarget, workspaceBase, worktreeEditSummary } from "./edit";
@@ -121,7 +121,7 @@ export async function runWorkspaceShell(agent: AgentRow, prs: SessionPrRow[], pa
   if (useTmux) tmuxSetWorkspaceStatusHint(agent.id, workspaceLabel(agent, prs), agent.project_name, returnTo);
   for (const line of shellBanner(agent, prs, path, returnTo, useTmux)) console.log(line);
   await Bun.spawn(useTmux ? ["tmux", ...tmuxAttachArgs(tmuxWorkspaceSessionName(agent.id))] : [shell], {
-    cwd: path, env: withoutQuietRuntimeDrift(useTmux ? tmuxClientEnv() : { ...process.env, ...env }),
+    cwd: path, env: withoutQuietWarnings(useTmux ? tmuxClientEnv() : { ...process.env, ...env }),
     stdin: "inherit", stdout: "inherit", stderr: "inherit",
   }).exited;
   return useTmux && tmuxHasSession(tmuxWorkspaceSessionName(agent.id));

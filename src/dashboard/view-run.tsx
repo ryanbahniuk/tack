@@ -2,7 +2,7 @@ import React from "react";
 import { render } from "ink";
 import { loadConfig } from "../config/load";
 import { closeJiraClient } from "../projects/jira";
-import { quietRuntimeDriftWarnings } from "../runtimes/resolve";
+import { quietWarnings } from "../util/quiet-warnings";
 import { ViewApp } from "../cli/views/app";
 import { runHandoff } from "./handoff";
 import { createViewHost, type ViewExit } from "./host";
@@ -17,7 +17,7 @@ export async function runDashboardView(name: string): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  quietRuntimeDriftWarnings();
+  quietWarnings();
   const managed = process.env.TACK_DASHBOARD_VIEW === name;
   delete process.env.TACK_DASHBOARD_VIEW;
   let config = await loadConfig().catch(() => null);
