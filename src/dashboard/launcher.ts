@@ -53,12 +53,21 @@ export async function runLauncherLoop(initial: TackConfig | null, deps: Launcher
   }
 }
 
-function muteConsole(): () => void {
+export function muteConsole(): () => void {
   mkdirSync(LOGS_DIR, { recursive: true });
   const original = { log: console.log, info: console.info, warn: console.warn, error: console.error };
-  const write = (...args: unknown[]) => { try { appendFileSync(join(LOGS_DIR, "dashboard.log"), `${format(...args)}\n`); } catch {} };
+  const originalStderrWrite = process.stderr.write;
+  const logPath = join(LOGS_DIR, "dashboard.log");
+  const write = (...args: unknown[]) => { try { appendFileSync(logPath, `${format(...args)}\n`); } catch {} };
+  const writeStderr = ((chunk: string | Uint8Array, encoding?: unknown, callback?: unknown) => {
+    try { appendFileSync(logPath, chunk); } catch {}
+    const done = typeof encoding === "function" ? encoding : callback;
+    if (typeof done === "function") done();
+    return true;
+  }) as typeof process.stderr.write;
   Object.assign(console, { log: write, info: write, warn: write, error: write });
-  return () => { Object.assign(console, original); };
+  process.stderr.write = writeStderr;
+  return () => { Object.assign(console, original); process.stderr.write = originalStderrWrite; };
 }
 
 const terminalSize = () => ({ width: process.stdout.columns || 80, height: process.stdout.rows || 24 });

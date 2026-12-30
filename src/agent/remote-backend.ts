@@ -21,8 +21,14 @@ export function agentExecSshArgs(host: HostConfig): string[] {
   return [...SSH_OPTIONS, "--", host.ssh, `${env}${remoteShellWord(host.remoteTackBin ?? "tack")} __agent-exec`];
 }
 
-export function sshAgentTransport(host: HostConfig): RemoteTransport {
-  const child = spawn("ssh", agentExecSshArgs(host), { stdio: ["pipe", "pipe", "pipe"], env: process.env });
+export interface SshAgentTransportOptions {
+  onStderr?: (line: string) => void;
+  spawn?: typeof spawn;
+}
+
+export function sshAgentTransport(host: HostConfig, options: SshAgentTransportOptions = {}): RemoteTransport {
+  const onStderr = options.onStderr ?? ((line: string) => console.warn(`ssh ${host.name}: ${line}`));
+  const child = (options.spawn ?? spawn)("ssh", agentExecSshArgs(host), { stdio: ["pipe", "pipe", "pipe"], env: process.env });
   const decoder = new FrameDecoder(decodeOutputFrame);
   const queue: AgentExecOutput[] = [];
   let waiter: (() => void) | undefined, ended = false, failure: Error | undefined;
@@ -31,7 +37,14 @@ export function sshAgentTransport(host: HostConfig): RemoteTransport {
     try { queue.push(...decoder.push(data)); } catch (error) { failure = error as Error; child.kill(); }
     wake();
   });
-  child.stderr.on("data", data => { process.stderr.write(data); });
+  let partial = "";
+  const emit = (line: string) => { const text = line.replace(/\r$/, ""); if (text.trim()) onStderr(text); };
+  child.stderr.on("data", (data: Buffer | string) => {
+    const lines = (partial + data.toString()).split("\n");
+    partial = lines.pop() ?? "";
+    lines.forEach(emit);
+  });
+  child.stderr.on("end", () => { const rest = partial; partial = ""; emit(rest); });
   child.on("error", error => { failure = error; ended = true; wake(); });
   child.stdout.on("end", () => { try { decoder.finish(); } catch (error) { failure = error as Error; } ended = true; wake(); });
   child.stdin.on("error", error => { failure = error; ended = true; wake(); });
@@ -44,7 +57,7 @@ export function sshAgentTransport(host: HostConfig): RemoteTransport {
 
 export type GitRunner = (cwd: string, args: string[]) => string;
 export const remoteGit: GitRunner = (cwd, args) => {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } });
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ClearAllForwardings=yes" } });
   if (result.status !== 0) throw new Error(result.stderr?.trim() || result.error?.message || `git ${args[0]} failed`);
   return result.stdout.trim();
 };

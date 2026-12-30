@@ -1,12 +1,13 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { LOGS_DIR } from "../src/paths";
 import { adoptDashboardClient } from "../src/dashboard/attached-env";
 import { startBackgroundDuties } from "../src/duties";
 import { launcherAlive, registerLauncherClient, takeRequest, unregisterLauncherClient, writeRequest } from "../src/dashboard/handoff-request";
 import { createViewHost, type ViewExit } from "../src/dashboard/host";
-import { runLauncherLoop, type LauncherDeps } from "../src/dashboard/launcher";
+import { muteConsole, runLauncherLoop, type LauncherDeps } from "../src/dashboard/launcher";
 import { dashboardDir, readState, updateState } from "../src/dashboard/state";
 import type { TackConfig } from "../src/config/schema";
 import { createSession, deleteSession, setSessionStatus } from "../src/db";
@@ -175,4 +176,16 @@ describe("launcher background duties", () => {
       deleteSession(archived.id);
     }
   });
+});
+
+test("muteConsole sends direct process.stderr writes to dashboard.log and restores them afterwards", () => {
+  const log = join(LOGS_DIR, "dashboard.log");
+  rmSync(log, { force: true });
+  const before = process.stderr.write;
+  const unmute = muteConsole();
+  expect(process.stderr.write).not.toBe(before);
+  process.stderr.write("bind: Address already in use\n");
+  unmute();
+  expect(process.stderr.write).toBe(before);
+  expect(readFileSync(log, "utf8")).toContain("bind: Address already in use");
 });

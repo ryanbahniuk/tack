@@ -20,7 +20,9 @@ export async function helloHost(host: HostConfig, transport: AgentTransportFacto
   } finally { if (timer) clearTimeout(timer); channel.close(); }
 }
 
-export async function pingAgentHosts(hosts: HostConfig[], transport?: AgentTransportFactory): Promise<void> {
+const quietTransport: AgentTransportFactory = host => sshAgentTransport(host, { onStderr: () => {} });
+
+export async function pingAgentHosts(hosts: HostConfig[], transport: AgentTransportFactory = quietTransport): Promise<void> {
   await Promise.all(hosts.map(async host => {
     try {
       const hello = await helloHost(host, transport);

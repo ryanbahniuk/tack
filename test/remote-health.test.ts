@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { listRemoteHosts } from "../src/db";
 import { pingAgentHosts } from "../src/remote/health";
 import { fakeHello, host } from "./remote-fake";
@@ -14,4 +17,24 @@ test("health hello records success and unreachable hosts", async () => {
 test("an incompatible hello marks the host unreachable", async () => {
   await pingAgentHosts([host("health-old")], fakeHello({ protocolVersion: 1 }));
   expect(listRemoteHosts().find(row => row.name === "health-old")).toMatchObject({ status: "unreachable", sync_error: "remote protocol 1, local 3" });
+});
+
+test("the default background ping stays quiet when ssh writes to stderr", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tack-fake-ssh-"));
+  writeFileSync(join(dir, "ssh"), "#!/bin/sh\necho 'bind [127.0.0.1]:38100: Address already in use' >&2\nexit 255\n");
+  chmodSync(join(dir, "ssh"), 0o755);
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  const raw = spyOn(process.stderr, "write");
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await pingAgentHosts([host("health-quiet")]);
+  } finally {
+    process.env.PATH = originalPath;
+  }
+  expect(raw).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
+  expect(listRemoteHosts().find(row => row.name === "health-quiet")?.status).toBe("unreachable");
+  raw.mockRestore();
+  warn.mockRestore();
 });
