@@ -1063,7 +1063,7 @@ either code or config differs; missing/unreadable config returns `unknown`. Ops 
 
 Ops has read-only, prompt-free access to all of `TACK_HOME`.
 
-The ops source tools list, search and read the running Tack build. Compiled builds embed the source; `bun run compile` builds a standalone binary.
+The ops source tools list, search and read the running Tack build. Compiled builds embed the source; `bun run compile` builds a host binary and `bun run compile --all` builds darwin-arm64, darwin-x64, linux-x64 and linux-arm64 assets. The boot worker is an additional build entrypoint so standalone executables embed it. A `vX.Y.Z` tag triggers the release workflow, which requires the tag version to match package.json and publishes the binaries, SHA256SUMS and install.sh.
 
 Ops config edits: `read_config` returns the raw authored config (with
 `connections[].mcpServers[].env` and `.headers` values redacted), the effective scalar settings. `preview_config_update` takes ordered `set`/`unset` changes on segment paths;
