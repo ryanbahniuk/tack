@@ -1581,7 +1581,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    async () => text(listAgents(sessionId).map(agentSummary)),
+    async () => text(supervisorAgents(sessionId).map(agentSummary)),
   );
 
   server.registerTool(
@@ -1618,7 +1618,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
               proposedBy: am.proposed_by,
               proposal: readArtifact(am.proposal_ref),
             })),
-            agents: listAgents(sessionId)
+            agents: supervisorAgents(sessionId)
               .filter((a) => !agentIds || agentIds.includes(a.id))
               .map(agentSummary),
             note:
@@ -1626,14 +1626,14 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
               "(revise the shared context if you accept), then call wait_for_agents again to keep waiting.",
           });
         }
-        const agents = listAgents(sessionId).filter((a) => agentIds ? agentIds.includes(a.id) : !isMonitorAgent(a));
+        const agents = supervisorAgents(sessionId).filter((a) => !agentIds || agentIds.includes(a.id));
         const config = await reloader.get();
         if (agents.length > 0 && agents.every((a) => agentWaitTerminal(a, config.prWatch.enabled))) {
           return text({ done: true, agents: agents.map(agentSummary) });
         }
         await sleep(3000);
       }
-      return text({ done: false, timedOut: true, agents: listAgents(sessionId).map(agentSummary) });
+      return text({ done: false, timedOut: true, agents: supervisorAgents(sessionId).filter((a) => !agentIds || agentIds.includes(a.id)).map(agentSummary) });
     },
   );
 
@@ -1665,7 +1665,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         placement: a.placement, placementHost: a.placement_host, placementReason: a.placement_reason,
         ...fixState(a),
         ...(isPrFixAgent(a) && !a.post_fixed_at && a.fix_outcome === "awaiting_signature" ? { note: "Tack’s signing is blocked; it retries every PR-watch pass. Ask the human to unlock their signing agent." } : isPrFixAgent(a) && !a.post_fixed_at ? { note: "Tack commits staged or uncommitted changes with the human’s signing setup and pushes them; an agent-reported signing failure is not a blocker." } : {}),
-        ...(agentRole(a) ? { kind: agentRole(a) } : {}),
+        ...(isMonitorAgent(a) ? { kind: "monitor", note: "Tack's session monitor: it reviews this session's event feed for security or alignment concerns. Tack starts and manages it; its project field is not meaningful. Don't stop it or report it as an unknown agent." } : agentRole(a) ? { kind: agentRole(a) } : {}),
         cost: a.cost,
         ...(a.cost_source != null ? { costSource: a.cost_source } : {}),
         ...(a.routed_model ? { routedModel: a.routed_model } : {}),
@@ -1697,7 +1697,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     },
     async () => {
       const config = await reloader.get();
-      const collisions = sessionFileCollisions(listAgents(sessionId).filter((a) => !isMonitorAgent(a)), config);
+      const collisions = sessionFileCollisions(supervisorAgents(sessionId), config);
       return text({
         clean: collisions.length === 0,
         collisions,
@@ -1763,7 +1763,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       });
       if (version && newContext) recordSessionEvent({ sessionId, source: "shared_context", type: "message", summary: `shared contract v${version.next} set: ${newContext}`, body: newContext });
       if (!version) return text({ ok: true, decision });
-      const staleAgents = listAgents(sessionId)
+      const staleAgents = supervisorAgents(sessionId)
         .filter((a) => a.status === "running" && a.id !== version.proposedBy && !isScreenshotAgent(a))
         .map((a) => ({ id: a.id, project: a.project_name }));
       return text({
@@ -1779,6 +1779,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
   );
 
   return server;
+}
+
+function supervisorAgents(sessionId: string) {
+  return listAgents(sessionId).filter((a) => !isMonitorAgent(a));
 }
 
 function text(value: unknown) {

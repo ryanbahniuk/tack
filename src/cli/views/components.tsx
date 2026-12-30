@@ -1,5 +1,5 @@
 import React from "react";
-import { agentRole } from "../../db";
+import { agentRole, isMonitorAgent } from "../../db";
 import { existsSync } from "node:fs";
 import { Box, Text } from "ink";
 import { collapseHome } from "../../paths";
@@ -69,7 +69,7 @@ export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHos
             <Text key={a.id}>
               <Text color={i === cursor ? "cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
               <Text bold>{a.id}</Text>
-              {agentRole(a) ? <Text color="cyan"> {agentLabel(a, view.prs)}</Text> : null}{" "}
+              {agentRole(a) || isMonitorAgent(a) ? <Text color="cyan"> {agentLabel(a, view.prs)}</Text> : null}{" "}
               <Text color={display.color}>{display.label.padEnd(8)}</Text>
               {a.runtime ? (
                 <Text dimColor>
@@ -80,7 +80,7 @@ export function AgentsPanel({ view, cursor, status, frame, confirmText, agentHos
               {placementBadge(a, !!agentHost) ? <Text dimColor> {placementBadge(a, true)}</Text> : null}
               <AgentCost agent={a} view={view} />
               {runs > 1 ? <Text color="yellow" dimColor> ×{runs} runs</Text> : null}
-              <Text dimColor> {a.project_name}</Text>
+              {!isMonitorAgent(a) ? <Text dimColor> {a.project_name}</Text> : null}
               {target.kind !== "none" ? null : <Text dimColor> (no output)</Text>}
               {a.worktree_path ? <Text dimColor> {collapseHome(a.worktree_path)}</Text> : null}
             </Text>
