@@ -42,7 +42,7 @@ import { appendAgentArtifact, readArtifact, writeAgentArtifact } from "../artifa
 import { buildAgentContext } from "../context/build";
 import { TASK_TIMEOUT_MS } from "./task";
 import { acquirePrimaryForBranch, acquirePrimaryWorktree, ensureReviewWorktree, ensureRemoteReviewWorktree, ensurePrWorktree, ensureWorktree, existingWorktree, localReviewStart, parkPrimary, PrimaryWorktreeLocked, primaryWorktreePath, remoteReviewStart, resolveStartPoint, sessionWorktreesRoot, worktreeDiff, type StartPoint, type Worktree } from "../worktree/worktree";
-import { routedPricing, resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
+import { billingSource, routedPricing, resolveModelRuntime, selectRuntime, type AgentEvent } from "../runtimes";
 import { checkModelOffered } from "../runtimes/availability";
 import { freshAgentEnv } from "../runtimes/gateway";
 import { selfCommand } from "../process/self";
@@ -208,7 +208,7 @@ export async function* runAgent(
       const projectSandbox = project.agentSandbox;
       backend = new RemoteBackend({ host, sessionId: session.id, agentId: agent.id, repoPath: project.path, branch, pushBranch: reviewed?.branch ?? (isPrFixAgent(agent) && agent.remote_worktree_path ? agent.branch ?? undefined : undefined),
         project: { name: project.name, repo: project.repo!, description: project.description }, worktree,
-        run: { type: "run", prompt, model, pricing: Object.fromEntries(config.models.filter(m => m.pricing).map(m => [m.id, m.pricing!])), sessionRef: resume ? agent.resume_ref! : uuid(), resume, fork: !options.freshPromptSuffix && continuation && !agent.continuation_started_at && Boolean(agent.resume_ref), posture: resolvedPersona.permissions,
+        run: { type: "run", prompt, model, pricing: Object.fromEntries(config.models.filter(m => m.pricing && billingSource(m) === billingSource(model)).map(m => [m.id, m.pricing!])), sessionRef: resume ? agent.resume_ref! : uuid(), resume, fork: !options.freshPromptSuffix && continuation && !agent.continuation_started_at && Boolean(agent.resume_ref), posture: resolvedPersona.permissions,
           contextInputs: { sharedContext: shared ? readArtifact(shared.body_ref) : undefined, review: isReviewAgent(agent), prFix: isPrFixAgent(agent), bootConfigured: !!project.boot, persona: isReviewAgent(agent) ? resolvedPersona : undefined,
             reviewedAgent: reviewed ? { id: reviewed.id, branch: reviewed.branch!, base: reviewed.diff_base! } : undefined,
             reviewedPr: isReviewAgent(agent) && !reviewed && pr?.head_branch ? { number: pr.number, url: pr.url, headBranch: pr.head_branch, base: pr.base_branch ?? "main" } : undefined },
@@ -424,7 +424,7 @@ export async function* runAgent(
     };
     try {
     for await (const ev of backend ? remoteEvents() : runtime.run({
-      routedPricing: (id) => routedPricing(id, config.models),
+      routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
       prompt,
       cwd: worktree.path,
       baseEnv: freshAgentEnv(),

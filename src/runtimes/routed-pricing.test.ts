@@ -2,7 +2,7 @@ import { afterAll, afterEach, expect, test, mock } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fetchAndCachePricing, priceRoutedUsage, routedPricing, setRoutedPricingCachePath } from "./routed-pricing";
+import { fetchAndCachePricing, writeRoutedPricingCache, priceRoutedUsage, routedPricing, setRoutedPricingCachePath } from "./routed-pricing";
 import type { Model } from "../config/schema";
 
 const dir = mkdtempSync(join(tmpdir(), "routed-pricing-"));
@@ -27,14 +27,14 @@ test("missing routed rates fall back or leave cost unknown", () => {
 });
 test("lookup prefers configured rates, then normalized catalog and cached rates", () => {
   const path = join(dir, "pricing.json");
-  writeFileSync(path, JSON.stringify({ pricing: { "vendor/other.1": { inputPer1M: 9 } } }));
+  writeFileSync(path, JSON.stringify({ format: 2, pricing: { openrouter: { "vendor/other.1": { inputPer1M: 9 } } } }));
   setRoutedPricingCachePath(path);
-  const model = { id: "vendor/claude-haiku-4.5", pricing: rates } as Model;
-  expect(routedPricing("vendor/claude-haiku-4.5", [model])).toEqual(rates);
-  expect(routedPricing("anthropic/claude-haiku-4.5")?.inputPer1M).toBe(1);
-  expect(routedPricing("vendor/other.1")?.inputPer1M).toBe(9);
+  const model = { id: "vendor/claude-haiku-4.5", runtime: "claude", gateway: "openrouter", pricing: rates } as Model;
+  expect(routedPricing("vendor/claude-haiku-4.5", [model], "openrouter")).toEqual(rates);
+  expect(routedPricing("anthropic/claude-haiku-4.5", [], "claude")?.inputPer1M).toBe(1);
+  expect(routedPricing("vendor/other.1", [], "openrouter")?.inputPer1M).toBe(9);
   setRoutedPricingCachePath(join(dir, "missing"));
-  expect(routedPricing("unknown")).toBeUndefined();
+  expect(routedPricing("unknown", [], "openrouter")).toBeUndefined();
 });
 test("sync fetch writes the full pricing cache", async () => {
   const path = join(dir, "sync.json");
@@ -44,7 +44,7 @@ test("sync fetch writes the full pricing cache", async () => {
     await fetchAndCachePricing(path);
     const cached = JSON.parse(readFileSync(path, "utf8"));
     expect(new Date(cached.fetchedAt).toISOString()).toBe(cached.fetchedAt);
-    expect(cached).toMatchObject({ url: "https://models.dev/api.json", pricing: { "vendor/model": { inputPer1M: 2 } } });
+    expect(cached).toMatchObject({ url: "https://models.dev/api.json", pricing: { openrouter: { "vendor/model": { inputPer1M: 2 } } } });
   } finally { globalThis.fetch = original; rmSync(path, { force: true }); }
 });
 
@@ -68,24 +68,55 @@ test("mixed routed and configured rates price each share and report routed", () 
   expect(priceRoutedUsage(total, messages, id => id === "known" ? rates : undefined)).toBeUndefined();
 });
 
-test("catalog lookup normalizes dots and dashes", () => {
-  expect(routedPricing("anthropic/claude-opus-5.5")?.inputPer1M).toBe(15);
+test("catalog lookup normalizes dots and dashes within the source's own entries", () => {
+  expect(routedPricing("anthropic/claude-opus-5.5", [], "grok")).toBeUndefined();
+  expect(routedPricing("anthropic/claude-opus-5.5", [], "claude")?.inputPer1M).toBe(4);
 });
 
 test("corrupt cache is empty and does not throw", () => {
   const path = join(dir, "corrupt.json");
   writeFileSync(path, "{");
   setRoutedPricingCachePath(path);
-  expect(routedPricing("vendor/not-in-catalog")).toBeUndefined();
+  expect(routedPricing("vendor/not-in-catalog", [], "openrouter")).toBeUndefined();
 });
 
 test("cache is read only once until reset", () => {
   const path = join(dir, "memo.json");
-  writeFileSync(path, JSON.stringify({ pricing: { "vendor/memo": { inputPer1M: 1 } } }));
+  const cacheOf = (inputPer1M: number) => JSON.stringify({ format: 2, pricing: { openrouter: { "vendor/memo": { inputPer1M } } } });
+  writeFileSync(path, cacheOf(1));
   setRoutedPricingCachePath(path);
-  expect(routedPricing("vendor/memo")?.inputPer1M).toBe(1);
-  writeFileSync(path, JSON.stringify({ pricing: { "vendor/memo": { inputPer1M: 9 } } }));
-  expect(routedPricing("vendor/memo")?.inputPer1M).toBe(1);
+  expect(routedPricing("vendor/memo", [], "openrouter")?.inputPer1M).toBe(1);
+  writeFileSync(path, cacheOf(9));
+  expect(routedPricing("vendor/memo", [], "openrouter")?.inputPer1M).toBe(1);
   setRoutedPricingCachePath(path);
-  expect(routedPricing("vendor/memo")?.inputPer1M).toBe(9);
+  expect(routedPricing("vendor/memo", [], "openrouter")?.inputPer1M).toBe(9);
+});
+
+test("a grok and a claude configured model sharing an id each get their own source's price", () => {
+  const claude = { key: "c", id: "shared-id", runtime: "claude", pricing: { inputPer1M: 4 } } as Model;
+  const grok = { key: "g", id: "shared-id", runtime: "grok", pricing: { inputPer1M: 15 } } as Model;
+  expect(routedPricing("shared-id", [grok, claude], "claude")?.inputPer1M).toBe(4);
+  expect(routedPricing("shared-id", [claude, grok], "grok")?.inputPer1M).toBe(15);
+  expect(routedPricing("shared-id", [claude, grok], "openrouter")).toBeUndefined();
+});
+
+test("an old flat cache file yields no price", () => {
+  const path = join(dir, "flat.json");
+  writeFileSync(path, JSON.stringify({ pricing: { "vendor/flat": { inputPer1M: 9 } } }));
+  setRoutedPricingCachePath(path);
+  expect(routedPricing("vendor/flat", [], "openrouter")).toBeUndefined();
+});
+
+test("cache lookup reads only the source's provider", () => {
+  const path = join(dir, "providers.json");
+  const catalog = new Map([
+    ["anthropic", new Map([["claude-x", { inputPer1M: 1 }]])],
+    ["openrouter", new Map([["claude-x", { inputPer1M: 7 }]])],
+  ]);
+  writeRoutedPricingCache(catalog, path);
+  setRoutedPricingCachePath(path);
+  expect(routedPricing("claude-x", [], "openrouter")?.inputPer1M).toBe(7);
+  expect(routedPricing("claude-x", [], "claude")?.inputPer1M).toBe(1);
+  expect(routedPricing("claude-x", [], "grok")).toBeUndefined();
+  expect(routedPricing("claude-x", [], "codex")).toBeUndefined();
 });

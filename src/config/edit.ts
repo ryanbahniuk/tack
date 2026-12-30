@@ -2,6 +2,7 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { expandHome } from "../paths";
 import { formatConfigSource } from "./format";
 import { loadConfig } from "./load";
+import { repairStaleClaudePricing } from "../runtimes/catalog";
 import {
   ConfigSchema,
   HostSchema,
@@ -602,6 +603,11 @@ export async function removeModelsFromConfig(configPath: string, keys: Set<strin
   if (removed.length === 0) return [];
   await writeModelsBlock(configPath, parsed.models.filter((m) => !keys.has(m.key)));
   return removed;
+}
+
+/** Corrected pricing for models whose authored config.ts values are stale; loadConfig already corrects them in memory. */
+export async function staleClaudePricingRepairs(configPath: string): Promise<Map<string, Pricing>> {
+  return repairStaleClaudePricing((await loadParsedConfig(configPath)).models);
 }
 
 /**

@@ -27,15 +27,25 @@ export const CLAUDE_PRICING: Record<string, Pricing> = {
 
 const claudePrice = (id: string): Pricing => CLAUDE_PRICING[id]!;
 
+export type BillingSource = RuntimeKind | "openrouter";
+
+/** Who bills a model's tokens: its gateway when it has one, else its runtime. */
+export const billingSource = (model: Pick<Model, "runtime" | "gateway">): BillingSource => model.gateway ?? model.runtime;
+
+/** Current list prices by billing source. Only claude has a table; other sources price from their catalog entries. */
+export const CURRENT_PRICING: Partial<Record<BillingSource, Record<string, Pricing>>> = { claude: CLAUDE_PRICING };
+
 const STALE_OPUS = rates(15, 75, 1.5, 18.75);
 const STALE_SMALL = rates(3, 15, 0.3, 3.75);
-/** The pricing earlier Tack versions seeded into configs, by Claude model id. */
-export const STALE_CLAUDE_PRICING: Record<string, Pricing> = {
-  "claude-opus-5-5": STALE_OPUS,
-  "claude-opus-5": STALE_OPUS,
-  "claude-opus-4-8": STALE_OPUS,
-  "claude-sonnet-5": STALE_SMALL,
-  "claude-fable-5": STALE_SMALL,
+/** The pricing earlier Tack versions seeded into configs, by billing source and model id. */
+export const STALE_PRICING: Partial<Record<BillingSource, Record<string, Pricing>>> = {
+  claude: {
+    "claude-opus-5-5": STALE_OPUS,
+    "claude-opus-5": STALE_OPUS,
+    "claude-opus-4-8": STALE_OPUS,
+    "claude-sonnet-5": STALE_SMALL,
+    "claude-fable-5": STALE_SMALL,
+  },
 };
 
 const samePricing = (a: Pricing, b: Pricing) =>
@@ -44,13 +54,14 @@ const samePricing = (a: Pricing, b: Pricing) =>
   a.cacheReadPer1M === b.cacheReadPer1M &&
   a.cacheWritePer1M === b.cacheWritePer1M;
 
-/** Corrected pricing by model key, for claude models whose configured pricing exactly equals a stale value Tack shipped. */
+/** Corrected pricing by model key, for models whose configured pricing exactly equals a stale value Tack shipped for their own billing source. */
 export function repairStaleClaudePricing(models: Model[]): Map<string, Pricing> {
   const repairs = new Map<string, Pricing>();
   for (const m of models) {
-    if (m.runtime !== "claude" || !m.pricing) continue;
-    const stale = STALE_CLAUDE_PRICING[m.id];
-    const fixed = CLAUDE_PRICING[m.id];
+    if (!m.pricing) continue;
+    const source = billingSource(m);
+    const stale = STALE_PRICING[source]?.[m.id];
+    const fixed = CURRENT_PRICING[source]?.[m.id];
     if (stale && fixed && samePricing(m.pricing, stale)) repairs.set(m.key, fixed);
   }
   return repairs;

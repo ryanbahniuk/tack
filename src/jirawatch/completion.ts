@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { TackConfig } from "../config/schema";
 import { modelForRole, resolveModel } from "../config/load";
-import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
+import { billingSource, routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import { LOGS_DIR } from "../paths";
 import { runSummaryModel } from "../runtimes/summary";
 import { latestSharedContext, listAgents, listOtherSessionIdsForJiraTicket, listOtherSessionPrsForJiraTicket, listSessionPrs, setJiraCheckResult, upsertSessionJiraTicket, type SessionPrRow, type SessionJiraTicketRow } from "../db";
@@ -32,7 +32,7 @@ async function runModel(config: TackConfig, sessionId: string, prompt: string, s
   const cwd = join(LOGS_DIR, sessionId);
   mkdirSync(cwd, { recursive: true });
   return runSummaryModel(runtime, {
-    routedPricing: (id) => routedPricing(id, config.models),
+    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
     prompt, cwd, model, bin: resolved.bin, readOnly: true, disallowShell: true, signal, logPath: join(cwd, "jira-check.log"),
   }, { kind: "jira_check", sessionId, model });
 }

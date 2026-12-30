@@ -6,6 +6,7 @@ import { effectiveAgentSandbox, loadConfig } from "../config/load";
 import { resolveSandboxPaths } from "../config/sandbox-paths";
 import { DEFAULT_UNSANDBOXED_COMMANDS, type AgentSandbox } from "../config/schema";
 import { commitConfigChange, prepareConfigChange, readAuthoredConfig, redactConfig, type ConfigChange, type PreparedConfigChange } from "../config/mutate";
+import { staleClaudePricingRepairs } from "../config/edit";
 import { CONFIG_PATH } from "../paths";
 import { uuid } from "../util/id";
 import { APPROVAL_ELICITATION_TIMEOUT_MS, approvalForm } from "./approval-form";
@@ -44,6 +45,8 @@ export async function readConfigView(configPath = CONFIG_PATH, opts: { canWrite?
           .map((p) => [p.name, resolvedAgentSandbox(effectiveAgentSandbox(c, p.name), opts.env)])),
       },
     };
+    const stale = [...(await staleClaudePricingRepairs(configPath)).keys()];
+    if (stale.length) effective.staleClaudePricing = stale;
   } catch (err) {
     effective = { error: `The config doesn't load: ${(err as Error).message}` };
   }
