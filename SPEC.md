@@ -1770,7 +1770,7 @@ failure. Continuations stick to their placement when possible. Session archive a
 send best-effort box cleanup. An approximately 60-second hello health ping updates
 `remote_hosts`; dashboard badges, per-host counts and health read local state.
 
-`tack host add` and `tack host check` use the v3 hello. `tack host serve` is optional
+`tack host add` and `tack host check` use the v3 hello. `tack host list` (alias `ls`) sends it to every configured host in parallel, records the result in `remote_hosts` (`ok`, `version-mismatch` or `unreachable`) and exits 1 unless all are `ok`; `--cached` reads the recorded state and `--json` prints it as JSON. `tack host serve` is optional
 and runs background duties; it is not needed for agent execution. The former box-owned
 session commands, remote MCP server, attach flow, pending projects, dashboard host view
 and replica tables have been removed. Access old box-owned sessions using SSH on the box.
