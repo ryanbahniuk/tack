@@ -49,7 +49,7 @@ src/worktree/            session-scoped worktrees, background base cache, git-en
 src/projects/            prs.ts (gh-based PR discovery + PR-watch fetch/normalize/reply), jira.ts (ticket status and watcher writes via the Atlassian MCP), summarize.ts (auto-describe a repo)
 src/jirawatch/           watch.ts (per-session Jira watcher) + completion.ts
 src/monitor/             runner.ts (per-session `tack __monitor`: event-feed passes, ensure/spawn) + supervisor-feed.ts (Claude supervisor transcript tail)
-src/prwatch/             watch.ts (per-session PR watcher: poll, spawn pr_fix agents, push + reply, promote drafts), prompt.ts
+src/prwatch/             watch.ts (per-session PR watcher: poll, spawn fixer agents, push + reply, promote drafts), prompt.ts
 src/todo/                global to-do persistence, reconciliation, promotion and status
 src/session/lifecycle.ts stop / archive / delete
 src/session/edit.ts      worktree editor target resolution + post-edit Git summary
@@ -188,7 +188,7 @@ belongs in `src/duties/index.ts`, not in a view.
 
 `tack session restart <id>` (dashboard `S` → `r`) stops the supervisor even mid-turn or
 with a pending plan, revives orphaned or transient-failed agents except manual and
-`pr_fix` agents, and restarts dead or stale PR watchers when needed. The supervisor
+fixer agents, and restarts dead or stale PR watchers when needed. The supervisor
 is parked detached in tmux; without tmux it stays stopped until resume. `--all`
 processes active sessions and parks only supervisors that were running. A pending
 plan is re-presented. The `stale` badge identifies processes on older code or config.

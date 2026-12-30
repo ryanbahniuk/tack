@@ -169,7 +169,7 @@ Prefer the CLI? `tack` (same as `tack session create`) or `tack -m "…"` does t
   - `prWatch.enabled: false`: no watcher at all.
   - `prWatch.fixCi: false`, `prWatch.reply: false`, `prWatch.autoPush: false` or
     `prWatch.autoReady: false`: turn off individual behaviours.
-  - Per session: `tack session pr-fix <session> off`, dashboard `p` → All PRs → `f`, or `/pr-fix off`.
+  - Per session: `tack session pr-fix <session> off`, dashboard `p` → All PRs → `f`, or `/auto-fix off`.
   - Per PR: dashboard `p` → pick the PR → `f`. A PR auto-fixes only when both its own
     switch and the session's are on.
 
@@ -254,7 +254,7 @@ Each open or draft PR row shows two badges after its state, both refreshed on ev
 | `T` | Shell picker for the selected session: one row per open/draft PR (`PR #N <title> · <project>`, reusing its PR workspace when one exists), then existing scratch workspaces, then `New scratch · <project>`. `enter` opens `$SHELL` in it (creating it first if needed), `e` opens your editor instead, `D` discards the workspace after a `y` confirmation that names any uncommitted or unpushed work; `j`/`k` move, `esc`/`q` cancel |
 | `S` | Session actions: `c` new, `m` view amendments, `D` Projections, `L` documents (`a` add a URL or file path, `o` open, `x` remove after a confirm), `r` restart, `b` Servers panel, `h` hold/unhold, `f` session PR auto-fix on/off (independent of hold), `x` stop, `a` archive/unarchive, `d` delete. Restart asks first, parks the supervisor in tmux, revives dropped agents and restarts a dead or stale PR watcher. The Projections menu lists the session's projections (`✎` = hand edited): `n` new (pick a connection), `r` refresh (asks first; a hand-edited one asks to overwrite), `e` edit in your editor (with `dashboard.shellInTmux`, detach to return to the dashboard), `p` republish without regenerating, `o` open, `c` copy link, `x` unlink |
 | `t` | Ticket actions: `o` open this session's tickets, `t` browse all tickets, `c` check tickets now (refreshes Jira statuses for every listed session, then re-runs the completion check for the selected session). The tickets view: every Jira ticket linked to any session, archived ones included whatever `z` says (open work first, newest link first), with its session and state. `f` cycles the status filter (all, open, in progress, to do, done), `a` hides or shows archived sessions, `/` filters by ticket key or title and session id or title (`enter` keeps it, `esc` clears it). `enter`/`o` opens a ticket, `g` jumps to its session (showing archived sessions if needed), `P` polls the filtered tickets’ sessions; `esc`/`q` goes back |
-| `p` | PR actions menu. First pick the target: `All PRs (N)` or one PR (skipped when the session has a single PR; PRs with their own auto-fix off say `pr-fix off`). Then pick an action: `o` open in the browser (every PR for All PRs), `c` copy the link (single PR only), `p` poll now, `R` review with a persona, `s` squash and rebase a single PR onto its base, `f` toggle auto-fix (the session switch for All PRs, that PR's own switch otherwise). `j`/`k` + `enter` also work; `esc`/`q` cancels |
+| `p` | PR actions menu. First pick the target: `All PRs (N)` or one PR (skipped when the session has a single PR; PRs with their own auto-fix off say `auto-fix off`). Then pick an action: `o` open in the browser (every PR for All PRs), `c` copy the link (single PR only), `p` poll now, `R` review with a persona, `s` squash and rebase a single PR onto its base, `f` toggle auto-fix (the session switch for All PRs, that PR's own switch otherwise). `j`/`k` + `enter` also work; `esc`/`q` cancels |
 | `a` | Archive, or unarchive (asks first); also in Session actions. Archiving asks first when it would close open PRs |
 | `h` | Also in Session actions. Toggle hold; on-hold sessions remain visible below other sessions and keep running. Hold turns PR auto-fix off; unhold turns it back on |
 | `d` | Delete (asks first, naming how many open PRs it will close); also in Session actions |
@@ -271,7 +271,7 @@ Working supervisors show a spinner and elapsed turn time, a pending plan shows `
 <details>
 <summary>Insights details</summary>
 
-Insights covers archived sessions regardless of the `z` filter. It shows sessions, agents, PRs opened and merged, tickets linked and done, tokens and cost, each with the change against the previous equal-length period. It also shows the top repos by PRs opened, a contribution heatmap and a Models table (sessions, agents including PR-fix agents, tokens and cost per model; missing models appear as "unknown"). Full-screen Insights adds a per-repo table sorted by agent count.
+Insights covers archived sessions regardless of the `z` filter. It shows sessions, agents, PRs opened and merged, tickets linked and done, tokens and cost, each with the change against the previous equal-length period. It also shows the top repos by PRs opened, a contribution heatmap and a Models table (sessions, agents including fixer agents, tokens and cost per model; missing models appear as "unknown"). Full-screen Insights adds a per-repo table sorted by agent count.
 
 - Buckets (daily, weekly or monthly) adapt to the range and terminal width, and dates use local time.
 - "PR opened" means the PR was first linked to a session. "Ticket done" is approximated by its last status refresh.
@@ -457,7 +457,7 @@ chat, use `/review <persona> [focus…]` and `/pr-fix [on|off]`.
   Zero checks counts as green, and a failed check fetch defers promotion. If a human
   later moves the PR back to draft, Tack respects that.
 - **Fixes.** New review feedback, failing CI on the PR head (`fixCi`) or a merge
-  conflict spawns a `pr_fix` agent (from the `fixer` persona, or `builder` when unset). CI fixes wait for the suite
+  conflict spawns a fixer agent (from the `fixer` persona). CI fixes wait for the suite
   to settle and include bounded failed-job logs from GitHub Actions and CircleCI (needs
   `CIRCLECI_TOKEN`, `CIRCLE_TOKEN` or `circleci setup`). Agents fix from the log and
   verify with credential-free local checks (no ECR pulls or Docker builds); without a
@@ -607,7 +607,7 @@ export default ({
 | `projectsDir` | unset | Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `~/.tack/repos/<owner>/<repo>`. |
 | `models` | `[]` | Models available to roles and personas. |
 | `roles` | **required** | `supervisor`, `summary`, optional `projection` (defaults to supervisor): model key(s). |
-| `personas` | `[]` | Named agent personas, including optional fixer and verifier. |
+| `personas` | `[]` | Named agent personas, including required builder, monitor and fixer, and optional verifier. |
 | `runtimes` | `{}` | Per-runtime `bin`, `version` and `versionPolicy`. |
 | `readAllowlist` | `[]` | Extra read-only paths the supervisor may investigate beyond the project snapshots. |
 | `agentSandbox` | unset | `{ allowedDomains, allowLocalBinding, readPaths, writePaths, unsandboxedCommands }`: extra hosts, paths and Claude installer exceptions worktree agents' shell commands may use. `allowLocalBinding` (default `false`, Claude only) opens all localhost ports on macOS; Codex and Grok ignore it (see [Agent sandbox](#agent-sandbox)). Changed by ops with confirmation or via `tack config edit`. |
@@ -990,7 +990,7 @@ personas: [
 ],
 ```
 
-The supervisor spawns agents from this pool. `builder` and `monitor` are required.
+The supervisor spawns agents from this pool. `builder`, `monitor` and `fixer` are required.
 
 | Key | Notes |
 | --- | --- |

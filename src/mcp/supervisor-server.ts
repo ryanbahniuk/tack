@@ -632,7 +632,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         prompt: z.string().describe("The task for the agent, self-contained"),
         persona: z.string().min(1).describe("Persona name from the configured pool"),
         reviews: z.string().optional().describe("Finished worker ID or open session PR ID to review"),
-        sessionPrId: z.string().optional().describe("Open session PR ID to fix using the configured fixer persona (or builder) (touches and dependsOn apply to the fix run)"),
+        sessionPrId: z.string().optional().describe("Open session PR ID to fix using the configured fixer persona (touches and dependsOn apply to the fix run)"),
         touches: z
           .array(z.string())
           .optional()
@@ -761,7 +761,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         "PRs open as drafts by default (draftPrs); the watcher promotes them once comments are addressed and CI is green. " +
         "Open upstream PRs first, then pass awaitsRelease with their agent IDs; give downstream work a temporary pin until release. " +
         "If the upstream fix comes after this PR is open, open the upstream PR and call await_release on this one instead. " +
-        "A base conflict is aborted and handed to a pr_fix agent when PR watch and its guards allow it. " +
+        "A base conflict is aborted and handed to a fixer agent when PR watch and its guards allow it. " +
         "For a scratch workspace (kind manual), call this ONLY when the human asks — never on your own, even with autoOpenPrs; PR workspaces are refused (the human pushes with git). ",
       inputSchema: {
         agentId: z.string().describe("The finished agent whose committed work becomes the PR"),
@@ -1024,7 +1024,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           .string()
           .optional()
           .describe("Extra guidance for the fix agent: what to change or why the last run failed"),
-        model: z.string().optional().describe("Model key; defaults to the fixer persona (or builder)"),
+        model: z.string().optional().describe("Model key; defaults to the fixer persona"),
         touches: z
           .array(z.string())
           .optional()
@@ -1185,7 +1185,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       title: "Check pull requests",
       description:
         "Snapshot of this session's pull requests as the PR watcher sees them: state, mergeability, " +
-        "review feedback and failing CI checks (pending, and handled with the decision + reply link), and the pr_fix agents Tack " +
+        "review feedback and failing CI checks (pending, and handled with the decision + reply link), and the fixer agents Tack " +
         "spawned to address it, each with its run history (a PR's fix agent is reused across fix runs). jiraTickets lists the " +
         "session's linked Jira tickets with their status and the latest completion-check verdict (result, reason, at; null if never checked). Tack handles PR feedback, merge conflicts and failing CI automatically — use this to report " +
         "on it. blocked lists items the fix agent could not act on because of its environment; they are never posted to GitHub. Tell the human, and retry with fix_pr once the environment is fixed. Read-only by default; refresh updates PR statuses immediately and wakes or starts the watcher " +

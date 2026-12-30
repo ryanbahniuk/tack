@@ -189,7 +189,7 @@ to adjudicate), `check_conflicts`, `read_agent_output`, `list_amendments`,
 session PR's diff, merged and closed included, 200 lines per page, from a detached snapshot
 at its head under the session's snapshots; not plan-gated), `await_release` (declare
 release dependencies on an already-open PR), and `fix_pr` (a
-`pr_fix` agent on an existing session PR's own branch — §11 PR watch). Amendment resolution is therefore orchestrated by the system,
+fixer agent on an existing session PR's own branch — §11 PR watch). Amendment resolution is therefore orchestrated by the system,
 not by the human — `tack dashboard` only surfaces pending amendments read-only.
 
 `propose_amendment` waits up to 3 minutes for the verdict and returns it with the
@@ -367,7 +367,7 @@ records operational cost (§5); `session_id` is attribution only.
 `sessions` also carries `pr_watch_pid`. An agent's role is derived from its row, never
 stored as a kind: `workspace_type` (`manual` | `screenshot` — see "Worktree editing and
 manual workspaces" below) marks human and attended rows, `fix_target_pr_id` marks a
-PR-fix agent (`isPrFixAgent`), a `reviews_agent_id` or review `session_pr_id` marks a
+fixer agent (`isPrFixAgent`), a `reviews_agent_id` or review `session_pr_id` marks a
 review (`isReviewAgent`), and everything else is a worker carrying its `persona`
 (migration 50 dropped the old `agents.kind` column after backfilling these). `agents`
 also carries `session_pr_id`, `post_fixed_at`, `fix_outcome`, `fix_pushed_sha`, and
@@ -908,7 +908,7 @@ that opened it.
   the list and retain access to full-screen Insights. `[` / `]` select
   7d / 30d / 90d / 1y / all (default 30d). Resizes update the layout.
   Insights aggregates **all** sessions, including archived ones, into local calendar
-  day/week/month buckets: sessions, agents (including PR-fix agents), PRs opened
+  day/week/month buckets: sessions, agents (including fixer agents), PRs opened
   and merged, tickets linked and done, supervisor + agent tokens and cost, per-repo totals,
   absolute deltas vs. the previous equal-length period, and daily contributions.
   PR opening uses the link's `created_at`; merge uses GitHub's `mergedAt`, persisted
@@ -1287,7 +1287,7 @@ watcher (a PR switch polls just that PR first). `check_prs` reports each PR's
 
 Each pass, per PR: `gh pr view` plus, for a PR that isn't merged or closed,
 `gh pr checks` → persist state/mergeable/base/head, `review_status` and `ci_status`;
-skip merged or closed; wait if a `pr_fix` agent is in flight; finish (post-fix) any fix agent that
+skip merged or closed; wait if a fixer agent is in flight; finish (post-fix) any fix agent that
 completed; otherwise gather **new** feedback — unresolved review-thread comments,
 non-empty review bodies, conversation comments from allowed authors (`prWatch.allowAuthors`), minus anything
 already in `pr_feedback` or carrying the `<!-- tack:pr-watch -->` marker — and,

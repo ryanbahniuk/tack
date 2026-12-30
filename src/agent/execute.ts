@@ -71,7 +71,7 @@ export function prepareAgent(input: {
   workspaceType?: "screenshot" | null;
   persona?: string | null;
   reviewsAgentId?: string | null;
-  /** The session PR a `pr_fix` agent is fixing. */
+  /** The session PR a fixer agent is fixing. */
   sessionPrId?: string | null;
   /** PR fix initiator; supervisor-requested runs are exempt from the daily cap. */
   fixOrigin?: "auto" | "supervisor" | "dependency" | null;
@@ -209,7 +209,7 @@ export async function* runAgent(
       backend = new RemoteBackend({ host, sessionId: session.id, agentId: agent.id, repoPath: project.path, branch, pushBranch: reviewed?.branch ?? (isPrFixAgent(agent) && agent.remote_worktree_path ? agent.branch ?? undefined : undefined),
         project: { name: project.name, repo: project.repo!, description: project.description }, worktree,
         run: { type: "run", prompt, model, pricing: Object.fromEntries(config.models.filter(m => m.pricing).map(m => [m.id, m.pricing!])), sessionRef: resume ? agent.resume_ref! : uuid(), resume, fork: !options.freshPromptSuffix && continuation && !agent.continuation_started_at && Boolean(agent.resume_ref), posture: resolvedPersona.permissions,
-          contextInputs: { sharedContext: shared ? readArtifact(shared.body_ref) : undefined, review: isReviewAgent(agent), prFix: isPrFixAgent(agent), bootConfigured: !!project.boot, persona: isReviewAgent(agent) ? resolvedPersona : undefined,
+          contextInputs: { sharedContext: shared ? readArtifact(shared.body_ref) : undefined, review: isReviewAgent(agent), prFix: isPrFixAgent(agent), bootConfigured: !!project.boot, persona: (isReviewAgent(agent) || isPrFixAgent(agent)) ? resolvedPersona : undefined,
             reviewedAgent: reviewed ? { id: reviewed.id, branch: reviewed.branch!, base: reviewed.diff_base! } : undefined,
             reviewedPr: isReviewAgent(agent) && !reviewed && pr?.head_branch ? { number: pr.number, url: pr.url, headBranch: pr.head_branch, base: pr.base_branch ?? "main" } : undefined },
           sandboxOverlay: { ...host.sandbox, allowedDomains: [...(host.sandbox?.allowedDomains ?? []), ...(projectSandbox?.allowedDomains ?? [])], unsandboxedCommands: [...(host.sandbox?.unsandboxedCommands ?? []), ...(projectSandbox?.unsandboxedCommands ?? [])], allowLocalBinding: !!(host.sandbox?.allowLocalBinding || projectSandbox?.allowLocalBinding) } },
@@ -309,7 +309,7 @@ export async function* runAgent(
     getDb().prepare(isPrFixAgent(agent) && worktree.path === primaryWorktreePath(agent.session_id, project.name)
       ? "UPDATE agents SET diff_base = ? WHERE id = ?" : "UPDATE agents SET diff_base = COALESCE(diff_base, ?) WHERE id = ?").run(worktree.base, agent.id);
     const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
-    const persona = isReviewAgent(agent) ? resolvedPersona : undefined;
+    const persona = (isReviewAgent(agent) || isPrFixAgent(agent)) ? resolvedPersona : undefined;
     const shared = latestSharedContext(session.id);
     const { sandbox: humanSandbox, unmatched: unmatchedSandboxPatterns, tooBroad: tooBroadSandboxPatterns } = backend
       ? { sandbox: undefined, unmatched: [], tooBroad: [] }
@@ -538,7 +538,7 @@ export async function* runAgent(
 
 /**
  * The worktree an agent runs in. A normal agent forks off the repo's HEAD; a
- * `pr_fix` agent forks off its PR's current remote head (looked up via
+ * fixer agent forks off its PR's current remote head (looked up via
  * `session_pr_id`), so its commits land on top of what reviewers see and can be
  * pushed onto the PR branch as a fast-forward. Both reuse an existing worktree on
  * resume/retry, and a continuation (a lineage fork or a requeued row) always runs in
@@ -585,7 +585,7 @@ function agentWorktree(agent: AgentRow, repoPath: string, project: string, confi
   if (isPrFixAgent(agent)) {
     const pr = agent.session_pr_id ? getSessionPr(agent.session_pr_id) : null;
     if (!pr?.head_branch)
-      throw new Error(`PR-fix agent ${agent.id} has no PR head branch to work on (session_pr_id=${agent.session_pr_id})`);
+      throw new Error(`fixer agent ${agent.id} has no PR head branch to work on (session_pr_id=${agent.session_pr_id})`);
     if (existsSync(join(sessionWorktreesRoot(agent.session_id), agent.id)))
       return ensurePrWorktree(repoPath, agent.session_id, agent.id, pr.head_branch);
     return acquirePrimaryWorktree(repoPath, agent.session_id, project, pr.head_branch, agent.id, process.pid);

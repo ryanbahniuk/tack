@@ -235,3 +235,12 @@ test("finishing up forbids discarding work for workers and PR fixes but not revi
   expect(contextFor({ prFix: true })).toContain(rule);
   expect(contextFor({ review: true, persona: { name: "reviewer", description: "Reviews." }, reviewedAgent: { id: "agt_x", branch: "b", base: "main" } })).not.toContain(rule);
 });
+
+test("fixer context includes the configured persona description", () => {
+  let written = "";
+  const writer = spyOn(store, "writeContextFile").mockImplementation((_sessionId, _name, body) => { written = body; return "/dev/null"; });
+  try {
+    buildAgentContext({ sessionId: "s", agentId: "a", projectName: "p", prFix: true, persona: { name: "fixer", description: "Resolve feedback carefully." } });
+    expect(written).toContain("## Your persona\n\nResolve feedback carefully.");
+  } finally { writer.mockRestore(); }
+});

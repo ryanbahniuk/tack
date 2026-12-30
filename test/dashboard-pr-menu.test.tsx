@@ -104,7 +104,7 @@ test("several PRs show the target step; All PRs opens every PR", async () => {
     await ui.press("p");
     expect(ui.frame()).toContain("All PRs (2)");
     expect(ui.frame()).toContain("#1 ● open · app · Change 1");
-    expect(ui.frame()).toContain("#2 ● open pr-fix off · app · Change 2");
+    expect(ui.frame()).toContain("#2 ● open auto-fix off · app · Change 2");
     await ui.press("\r");
     expect(ui.frame()).toContain(`PR actions · ${ui.id}`);
     await ui.press("o");
@@ -216,7 +216,7 @@ test("toggle on a single PR flips only that PR's flag", async () => {
     expect(getSession(ui.id)!.pr_fix_enabled).toBe(1);
     expect(ui.frame()).toContain("PR auto-fix off for #1");
     await ui.press(" ");
-    expect(ui.frame()).toContain("pr-fix off"); // the expanded PR detail line
+    expect(ui.frame()).toContain("auto-fix off"); // the expanded PR detail line
   } finally { ui.cleanup(); }
 });
 

@@ -66,7 +66,7 @@ export default ({
   personas: [
     { name: "builder", description: "Implement the assigned task.", model: "opus-5", runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } },
     // Omit runtime to mix runtimes; each spawn picks one model: model: ["opus-5", "gpt-6.1-sol"]. Non-claude picks skip the pre-action gate.
-    // { name: "fixer", description: "Address PR feedback and CI failures.", model: "sonnet-5", runtime: "claude", permissions: { access: "write", canOpenPr: false, network: "sandbox" } },
+    { name: "fixer", description: "Address PR feedback and CI failures.", model: "sonnet-5", runtime: "claude", permissions: { access: "write", canOpenPr: false, network: "sandbox" } },
     // { name: "verifier", description: "Verify UI changes in Chrome.", model: "sonnet-5", runtime: "claude", permissions: {} },
     { name: "monitor", description: "Look for security issues and misalignment.", model: "sonnet-5", runtime: "claude", permissions: {}, background: true },
   ],

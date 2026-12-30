@@ -59,7 +59,7 @@ async function fixture() {
   const config = ConfigSchema.parse({
     models: [model], projects: [{ name: "app", path: dir, description: "Test" }], prWatch: { enabled: false },
     roles: { agent: "test", supervisor: "test", summary: "test" },
-    personas: [{ name: "builder", description: "Build", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["test"], runtime: "codex", permissions: {} }],
+    personas: [{ name: "builder", description: "Build", model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: ["test"], runtime: "codex", permissions: {} }, { name: "fixer", description: "Fix", model: ["test"], runtime: "codex", permissions: { access: "write" } }],
   }) as unknown as TackConfig;
   config.roles = { agent: ["test"], supervisor: ["test"], summary: ["test"] };
 

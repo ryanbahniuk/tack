@@ -245,7 +245,7 @@ describe("__approve-prompt auto-link", () => {
   const writeConfig = (autoLinkPrs: boolean) => writeFileSync(CONFIG_PATH, `export default ${JSON.stringify({
     models: [{ key: "m", provider: "t", name: "m", version: "1", runtime: "codex", id: "m" }],
     roles: { supervisor: "m", summary: "m" },
-    personas: [{ name: "builder", description: "Build", model: "m", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "m", runtime: "codex", permissions: {} }],
+    personas: [{ name: "builder", description: "Build", model: "m", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "m", runtime: "codex", permissions: {} }, { name: "fixer", description: "Fix", model: "m", runtime: "codex", permissions: { access: "write" } }],
     projects: [{ name: "app", path: repo, description: "The app." }],
     autoLinkPrs,
   })};\n`);

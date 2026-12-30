@@ -19,7 +19,7 @@ function fixture(pin?: string, policy: "warn" | "strict" = "warn") {
   writeFileSync(path, `export default ${JSON.stringify({
     models: [{ key: "a", provider: "test", name: "a", version: "1", runtime: "claude", id: "a" }],
     roles: { supervisor: "a", summary: "a" },
-    personas: [{ name: "builder", description: "Build", model: "a", runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
+    personas: [{ name: "builder", description: "Build", model: "a", runtime: "claude", permissions: { access: "write", canOpenPr: true, network: "sandbox" } }, { name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "a", runtime: "claude", permissions: { access: "write" } }],
     projects: [], runtimes: { claude: settings },
   })};\n`);
   return path;

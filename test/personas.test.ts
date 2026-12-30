@@ -32,13 +32,13 @@ async function config(personas?: unknown) {
   const path = join(temp(), "config.ts");
   writeFileSync(path, "export default " + JSON.stringify({
     models: ["a", "b", "c"].map(key => ({ key, name: key, id: key, provider: "test", runtime: "codex", version: "1" })),
-    roles: { supervisor: "a", summary: "a" }, personas: [...((personas ?? []) as any[]).map(p => ({ runtime: "codex", permissions: {}, model: ["a", "b", "c"], ...p })), { name: "builder", description: "Build", model: "a", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "b", runtime: "codex", permissions: {} }],
+    roles: { supervisor: "a", summary: "a" }, personas: [...((personas ?? []) as any[]).map(p => ({ runtime: "codex", permissions: {}, model: ["a", "b", "c"], ...p })), { name: "builder", description: "Build", model: "a", runtime: "codex", permissions: {} }, { name: "monitor", description: "Monitor", model: "b", runtime: "codex", permissions: {} }, { name: "fixer", description: "Fix", model: "b", runtime: "codex", permissions: { access: "write" } }],
   }));
   return loadConfig(path);
 }
 
 test("personas normalize configured strings and lists", async () => {
-  expect((await config()).personas.map(p => p.name)).toEqual(["builder", "monitor"]);
+  expect((await config()).personas.map(p => p.name)).toEqual(["builder", "monitor", "fixer"]);
   const c = await config([
     { name: "strict", description: "Exact instructions", whenToUse: "Use for code; skip for docs", model: "a" },
     { name: "impl", description: "Check implementation", whenToUse: "Use for code; skip for docs", model: ["b", "a", "b"] },

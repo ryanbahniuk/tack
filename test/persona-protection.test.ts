@@ -16,7 +16,7 @@ test("only human and Ops contexts can prepare edits to monitor", async () => {
     roles: { supervisor: "a", summary: "a" },
     personas: [
       { name: "builder", description: "Build", model: "a", runtime: "claude", permissions: {} },
-      { name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} },
+      { name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "a", runtime: "claude", permissions: { access: "write" } },
     ],
   };`);
   const changes = [{ op: "set" as const, path: ["personas", "monitor", "description"], value: "Watch" }];

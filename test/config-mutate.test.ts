@@ -34,7 +34,7 @@ export default {
     { key: "gpt-5.1", provider: "openai", name: "GPT", version: "5.1", runtime: "codex", id: "gpt-5.1", effort: "low" },
   ],
   roles: { supervisor: "a", agent: "gpt-5.1", summary: "a" },
-  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }],
+  personas: [{ name: "monitor", description: "Monitor", model: "a", runtime: "claude", permissions: {} }, { name: "fixer", description: "Fix", model: "a", runtime: "claude", permissions: { access: "write" } }],
   // A comment between blocks, kept.
   projects: [
     { name: "penny", path: "~/penny", description: "Penny.", boot: { up: ["make up"], url: "http://x" } },

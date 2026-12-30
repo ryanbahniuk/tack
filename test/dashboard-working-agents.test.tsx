@@ -16,7 +16,7 @@ test("dashboard shows working for running agents, ignoring manual and screenshot
     setAgentPid(agent.id, process.pid);
     return agent;
   };
-  const running = [start(0, "pr_fix"), start(1, "manual"), start(1, "screenshot"), start(2, null), start(3, null), start(3, "review")];
+  const running = [start(0, "fixer"), start(1, "manual"), start(1, "screenshot"), start(2, null), start(3, null), start(3, "review")];
   const now = Date.now();
   const clock = spyOn(Date, "now").mockReturnValue(now);
   const rows = sessions.map((session, i) => ({

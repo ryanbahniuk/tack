@@ -25,7 +25,7 @@ afterEach(() => {
 const model = { key: "test", name: "Test", runtime: "codex", id: "test", provider: "openai", version: "1" } as Model;
 const cfg = {
   projects: [{ name: "app", path: "/unused" }], models: [model], roles: { agent: ["test"] },
-  personas: ["builder", "monitor"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } })),
+  personas: ["builder", "monitor", "fixer"].map(name => ({ name, description: name, model: ["test"], runtime: "codex", permissions: { access: "read", canOpenPr: false, network: "none" } })),
   prWatch: { enabled: true, autoPush: true, maxFixRunsPerDay: 5, allowAuthors: { bots: [], humans: [] } },
 } as unknown as TackConfig;
 const status: PrStatus = {
