@@ -80,7 +80,7 @@ describe("claudeTranscriptUsage routed messages", () => {
 
 describe("routed supervisor cost recovery", () => {
   const MILLION_IN = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 };
-  const served = { ...MODEL, key: "served", id: "anthropic/served", pricing: { inputPer1M: 3, outputPer1M: 15 } } as Model;
+  const served = { ...MODEL, key: "served", gateway: "openrouter", id: "anthropic/served", pricing: { inputPer1M: 3, outputPer1M: 15 } } as Model;
   const recover = (model: Model) => {
     const spy = spyOn(ClaudeRuntime.prototype, "recoverUsage").mockReturnValue({
       ...MILLION_IN,

@@ -1,10 +1,11 @@
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { DEFAULT_UNSANDBOXED_COMMANDS } from "../src/config/schema";
 import { loadConfig } from "../src/config/load";
+import { staleClaudePricingRepairs } from "../src/config/edit";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { createConfigReloader } from "../src/mcp/supervisor-server";
 import { confirmConfigUpdate, configUpdateForm, createConfigPreviews, previewConfigUpdate, readConfigView } from "../src/mcp/config-tools";
@@ -319,4 +320,50 @@ test("read_config reports unreadable PATH directories for each project's effecti
     const view = await readConfigView(path, { env: { PATH: dir } });
     expect(view.effective.agentSandbox).toMatchObject({ pathUnreadable: [dir], projects: { p: { pathUnreadable: [] } } });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const STALE_OPUS_SOURCE = "pricing: { inputPer1M: 15, outputPer1M: 75, cacheReadPer1M: 1.5, cacheWritePer1M: 18.75 }";
+const withStaleOpus = (tag: string) => configFile(STARTER_CONFIG.replace(
+  '{ key: "opus-5", provider: "anthropic", name: "Opus", version: "5", runtime: "claude", id: "claude-opus-5", effort: "high" }',
+  `{ key: "opus-5", provider: "anthropic", name: "Opus ${tag}", version: "5", runtime: "claude", id: "claude-opus-5", effort: "high", ${STALE_OPUS_SOURCE} }`,
+));
+
+test("loadConfig returns corrected Claude pricing, warns once on stderr naming the key, and leaves config.ts untouched", async () => {
+  const path = withStaleOpus("load");
+  const before = readFileSync(path, "utf8");
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const first = await loadConfig(path);
+    await loadConfig(path);
+    expect(first.models.find(m => m.key === "opus-5")!.pricing).toEqual({ inputPer1M: 5, outputPer1M: 25, cacheReadPer1M: 0.5, cacheWritePer1M: 6.25 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toContain("opus-5");
+    expect(String(warn.mock.calls[0]![0])).toContain("tack models sync");
+  } finally { warn.mockRestore(); }
+  expect(readFileSync(path, "utf8")).toBe(before);
+});
+
+test("loadConfig with nothing stale does not warn", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await loadConfig(configFile());
+    expect(warn).not.toHaveBeenCalled();
+  } finally { warn.mockRestore(); }
+});
+
+test("staleClaudePricingRepairs reads the authored values even though loadConfig corrects them", async () => {
+  const path = withStaleOpus("authored");
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect((await loadConfig(path)).models.find(m => m.key === "opus-5")!.pricing!.inputPer1M).toBe(5);
+  } finally { warn.mockRestore(); }
+  expect([...(await staleClaudePricingRepairs(path)).keys()]).toEqual(["opus-5"]);
+});
+
+test("read_config lists the stale Claude pricing keys and omits the field when none", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect((await readConfigView(withStaleOpus("view"))).effective).toMatchObject({ staleClaudePricing: ["opus-5"] });
+    expect((await readConfigView(configFile())).effective).not.toHaveProperty("staleClaudePricing");
+  } finally { warn.mockRestore(); }
 });

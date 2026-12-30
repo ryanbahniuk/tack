@@ -4,7 +4,7 @@ import { CONFIG_PATH, expandHome } from "../paths";
 import { DEFAULT_UNSANDBOXED_COMMANDS, ATTENDED_ROLES, FIXER_PERSONA, VERIFIER_PERSONA, ConfigSchema, runtimeServesRole, type AgentSandbox, type Model, type ResolvedRoles, type ResolvedPersona, type TackConfig, type Connection, type RuntimeKind } from "./schema";
 import { connectionOfKind, withBuiltInConnections } from "../publish/connections";
 import { validateBootDependencies } from "../boot/dependencies";
-import { modelFamily } from "../runtimes/catalog";
+import { modelFamily, repairStaleClaudePricing } from "../runtimes/catalog";
 
 export class ConfigError extends Error {
   constructor(path: string, error: unknown) {
@@ -45,7 +45,10 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   const roles = Object.fromEntries(
     Object.entries({ ...requiredRoles, projection: projectionRole ?? parsed.roles.supervisor }).map(([role, value]) => [role, [...new Set(Array.isArray(value) ? value : [value])]]),
   ) as ResolvedRoles;
-  const models: Model[] = parsed.models.map((model) => {
+  const repairs = repairStaleClaudePricing(parsed.models);
+  if (repairs.size) warnStalePricingOnce([...repairs.keys()]);
+  const models: Model[] = parsed.models.map((authored) => {
+    const model = repairs.has(authored.key) ? { ...authored, pricing: repairs.get(authored.key)! } : authored;
     if (!model.gateway) return model;
     if (model.runtime === "grok") throw new Error(`Model "${model.key}" uses the openrouter gateway, which has no launcher for the grok runtime.`);
     const settings = parsed.gateways?.[model.gateway]?.[model.runtime];
@@ -333,6 +336,15 @@ function warnUngatedWriteOnce(persona: string, models: Model[]): void {
   const message = `! ${ungatedWriteWarning(persona, models)}`;
   if (warnedUngatedWrite.has(message)) return;
   warnedUngatedWrite.add(message);
+  console.warn(message);
+}
+
+const warnedStalePricing = new Set<string>();
+/** stderr only: MCP servers own stdout. */
+function warnStalePricingOnce(keys: string[]): void {
+  const message = `! Stale Claude pricing in config.ts for ${keys.join(", ")} is corrected in memory; run \`tack models sync\` to update config.ts`;
+  if (warnedStalePricing.has(message)) return;
+  warnedStalePricing.add(message);
   console.warn(message);
 }
 

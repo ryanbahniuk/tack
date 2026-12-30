@@ -127,7 +127,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
       inputSchema: {},
     },
     async () => {
-      const rows = listAgents(sessionId).map((a) => ({
+      const rows = listAgents(sessionId).filter((a) => !isMonitorAgent(a)).map((a) => ({
         id: a.id,
         ...(a.persona ? { persona: a.persona } : {}),
         ...(a.workspace_type ? { workspace_type: a.workspace_type } : {}),

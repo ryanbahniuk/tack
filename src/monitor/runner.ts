@@ -24,7 +24,7 @@ import {
 } from "../db";
 import { LOGS_DIR } from "../paths";
 import { isAlive, selfCommand, selfInvocation } from "../process/self";
-import { resolveModelRuntime, routedPricing, selectRuntime, type AgentEvent } from "../runtimes";
+import { billingSource, resolveModelRuntime, routedPricing, selectRuntime, type AgentEvent } from "../runtimes";
 import type { RunOptions } from "../runtimes/types";
 import { prepareSessionMonitor, sessionMonitor } from "../session/monitor";
 import { uuid } from "../util/id";
@@ -118,7 +118,7 @@ export async function runMonitorPass(sessionId: string, monitorId: string, confi
     prompt: monitorPassPrompt(range.afterId, fromId, range.toId),
     cwd: monitorWorkDir(sessionId),
     model,
-    routedPricing: (id) => routedPricing(id, config.models),
+    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
     bin: deps.bin(config, monitor),
     sessionRef: monitor.resume_ref ?? uuid(),
     resume,

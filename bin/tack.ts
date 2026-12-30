@@ -42,6 +42,7 @@ import {
   removeModelsFromConfig,
   removeProjectFromConfig,
   setModelsPricingInConfig,
+  staleClaudePricingRepairs,
   setRoleInConfig,
   addHostToConfig,
   updateProjectInConfig,
@@ -148,7 +149,6 @@ import {
   DEFAULT_VERSION_POLICY,
   MODEL_CATALOG,
   pricingFillTargets,
-  repairStaleClaudePricing,
   MODELS_DEV_URL,
   replacementFor,
   selectRuntime,
@@ -942,7 +942,7 @@ async function syncModels(opts: { allPricing: boolean }): Promise<void> {
   }
 
   // 3) Repair claude pricing that older Tack versions seeded at stale rates.
-  const repairs = repairStaleClaudePricing((await requireConfig()).models);
+  const repairs = await staleClaudePricingRepairs(CONFIG_PATH);
   if (repairs.size > 0) {
     const repaired = await setModelsPricingInConfig(CONFIG_PATH, repairs);
     console.log(`\nCorrected stale claude pricing for ${pc.bold(String(repaired.length))} model(s):`);

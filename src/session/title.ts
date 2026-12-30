@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { TackConfig } from "../config/schema";
 import { modelForRole } from "../config/load";
-import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
+import { billingSource, routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import { getSession, latestSharedContext, setSessionTitle } from "../db";
 import { readArtifact } from "../artifacts/store";
 import { selfInvocation } from "../process/self";
@@ -97,7 +97,7 @@ export async function generateSessionTitle(config: TackConfig, sessionId: string
   mkdirSync(cwd, { recursive: true });
 
   const output = await runSummaryModel(runtime, {
-    routedPricing: (id) => routedPricing(id, config.models),
+    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
     prompt: `${PROMPT_HEAD}<<<TASK TEXT\n${source}\nTASK TEXT>>>`,
     cwd,
     model,

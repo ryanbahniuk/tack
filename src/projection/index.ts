@@ -8,7 +8,7 @@ import { trackOperational } from "../ops/cost";
 import { LOGS_DIR } from "../paths";
 import { connectionFor, connectionOwning, defaultConnection, findConnection, publisherFor, type PagePublisher } from "../publish";
 import { parseArtifactUrl } from "../publish/urls";
-import { routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
+import { billingSource, routedPricing, resolveModelRuntime, selectRuntime } from "../runtimes";
 import type { AgentEvent, RunOptions } from "../runtimes/types";
 import { openInEditor } from "../util/editor";
 import { nowIso, shortId } from "../util/id";
@@ -50,7 +50,7 @@ async function author(config: TackConfig, session: SessionRow, projectionId: str
   const markdown = format === "markdown";
   let text = "", summary = "";
   for await (const ev of trackOperational((runAuthor ?? ((o) => runtime.run(o)))({
-    routedPricing: (id) => routedPricing(id, config.models),
+    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
     prompt: `${markdown ? PROJECTION_DOC_SPEC : PROJECTION_PAGE_SPEC}\n\n${digest}`, cwd: dirname(digestFile), model, bin, readOnly: true, disallowShell: true, logPath: join(LOGS_DIR, session.id, "projection.log") }), { kind: "projection", sessionId: session.id, model })) {
     if (ev.type === "text") text += ev.text;
     else if (ev.type === "done") summary = ev.summary ?? "";

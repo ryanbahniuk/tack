@@ -2,35 +2,41 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Model, Pricing } from "../config/schema";
 import { TACK_HOME } from "../paths";
-import { MODEL_CATALOG } from "./catalog";
-import { fetchPricingCatalog, idKeys, MODELS_DEV_URL } from "./pricing-sync";
+import { billingSource, MODEL_CATALOG, type BillingSource } from "./catalog";
+import { fetchPricingCatalog, idKeys, MODELS_DEV_PROVIDER, MODELS_DEV_URL, type PricingCatalog } from "./pricing-sync";
 import { costFromPricing, type TokenUsage } from "./pricing";
 
 export const ROUTED_PRICING_CACHE = join(TACK_HOME, "models-dev-pricing.json");
-let cached: Record<string, Pricing> | undefined;
+type ProviderPricing = Record<string, Record<string, Pricing>>;
+let cached: ProviderPricing | undefined;
 let cachePath = ROUTED_PRICING_CACHE;
 export function setRoutedPricingCachePath(path = ROUTED_PRICING_CACHE): void { cachePath = path; resetRoutedPricingCache(); }
-export async function fetchAndCachePricing(path = ROUTED_PRICING_CACHE): Promise<Map<string, Pricing>> {
+export async function fetchAndCachePricing(path = ROUTED_PRICING_CACHE): Promise<PricingCatalog> {
   const catalog = await fetchPricingCatalog();
   writeRoutedPricingCache(catalog, path);
   return catalog;
 }
 export function resetRoutedPricingCache(): void { cached = undefined; }
-export function writeRoutedPricingCache(catalog: Map<string, Pricing>, path = ROUTED_PRICING_CACHE): void {
+export function writeRoutedPricingCache(catalog: PricingCatalog, path = ROUTED_PRICING_CACHE): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ fetchedAt: new Date().toISOString(), url: MODELS_DEV_URL, pricing: Object.fromEntries(catalog) }));
+  const pricing = Object.fromEntries([...catalog].map(([provider, byId]) => [provider, Object.fromEntries(byId)]));
+  writeFileSync(path, JSON.stringify({ fetchedAt: new Date().toISOString(), url: MODELS_DEV_URL, format: 2, pricing }));
   resetRoutedPricingCache();
 }
-function cache(): Record<string, Pricing> {
+const validPricing = (p: unknown): p is Pricing => {
+  if (!p || typeof p !== "object" || Array.isArray(p)) return false;
+  const values = Object.values(p);
+  return values.length > 0 && values.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0);
+};
+function cache(): ProviderPricing {
   if (cached) return cached;
   try {
     const data = JSON.parse(readFileSync(cachePath, "utf8"));
-    if (!data.pricing || typeof data.pricing !== "object" || Array.isArray(data.pricing)) throw new Error("invalid cache");
-    cached = Object.fromEntries(Object.entries(data.pricing).filter(([, p]) => {
-      if (!p || typeof p !== "object" || Array.isArray(p)) return false;
-      const values = Object.values(p);
-      return values.length > 0 && values.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0);
-    })) as Record<string, Pricing>;
+    // The old flat format (id → pricing) has no provider level, so it can't be scoped; it reads as empty.
+    if (data.format !== 2 || !data.pricing || typeof data.pricing !== "object" || Array.isArray(data.pricing)) throw new Error("invalid cache");
+    cached = Object.fromEntries(Object.entries(data.pricing as Record<string, unknown>)
+      .filter(([, byId]) => byId && typeof byId === "object" && !Array.isArray(byId))
+      .map(([provider, byId]) => [provider, Object.fromEntries(Object.entries(byId as Record<string, unknown>).filter(([, p]) => validPricing(p))) as Record<string, Pricing>]));
   } catch { cached = {}; }
   return cached!;
 }
@@ -41,12 +47,14 @@ function match(id: string, models: Model[]): Pricing | undefined {
   const key = idKeys(id).at(-1);
   return priced.find(m => idKeys(m.id).at(-1) === key)?.pricing;
 }
-export function routedPricing(id: string, models: Model[] = []): Pricing | undefined {
-  const configured = match(id, models);
+export function routedPricing(id: string, models: Model[], source: BillingSource): Pricing | undefined {
+  const configured = match(id, models.filter(m => billingSource(m) === source));
   if (configured) return configured;
-  const builtIn = match(id, Object.values(MODEL_CATALOG).flat());
+  const builtIn = match(id, Object.values(MODEL_CATALOG).flat().filter(m => billingSource(m) === source));
   if (builtIn) return builtIn;
-  const entries = cache();
+  const provider = MODELS_DEV_PROVIDER[source];
+  const entries = provider ? cache()[provider] : undefined;
+  if (!entries) return undefined;
   const exact = entries[id.toLowerCase()];
   if (exact) return exact;
   const key = idKeys(id).at(-1);

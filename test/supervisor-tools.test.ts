@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { TackConfig } from "../src/config/schema";
 import { createSupervisorServer } from "../src/mcp/supervisor-server";
 import { DIFF_PAGE_LINES, pageDiff, pathMatches, splitDiffByFile } from "../src/mcp/diff-pages";
-import { createAgent, createSession, deleteSession, setAgentRefs, setAgentRoutedModel, setAgentCost, setAgentPlacement, setAgentStatus } from "../src/db";
+import { createAgent, createSession, deleteSession, setAgentRefs, setAgentRoutedModel, setAgentCost, setAgentPlacement, setAgentStatus, setAgentError } from "../src/db";
 import { writeAgentArtifact } from "../src/artifacts/store";
 
 const READ_ONLY_TOOLS = [
@@ -194,6 +194,39 @@ test("agent summaries and output include the routed model only when set", async 
         if (model) expect(result.routedModel).toBe(model);
       }
     }
+  } finally {
+    await client.close();
+    deleteSession(session.id);
+  }
+});
+
+test("a failed builder's error reaches check_agents, wait_for_agents and read_agent_output; a clean agent has none", async () => {
+  const session = createSession({});
+  const failed = createAgent({ sessionId: session.id, projectName: "app", model: "gpt", runtime: "codex", persona: "builder" });
+  const clean = createAgent({ sessionId: session.id, projectName: "app", model: "gpt", runtime: "codex", persona: "builder" });
+  setAgentStatus(failed.id, "failed");
+  setAgentError(failed.id, "codex exited with code 1: Error: Failed to load cloud config bundle");
+  setAgentStatus(clean.id, "done");
+  const config = { projects: [], personas: [], autoOpenPrs: false, prWatch: { enabled: false } } as unknown as TackConfig;
+  const server = createSupervisorServer(session.id, config, join(tmpdir(), "tack-missing-config.ts"));
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await client.callTool({ name, arguments: args });
+      return JSON.parse((res.content as { text: string }[])[0]!.text);
+    };
+    const reason = "codex exited with code 1: Error: Failed to load cloud config bundle";
+    const byId = (list: { id: string }[], id: string) => list.find((a) => a.id === id)!;
+    const checked = await call("check_agents");
+    const waited = (await call("wait_for_agents", { timeoutSeconds: 5 })).agents;
+    for (const list of [checked, waited]) {
+      expect(byId(list, failed.id).error).toBe(reason);
+      expect(Object.hasOwn(byId(list, clean.id), "error")).toBe(false);
+    }
+    expect((await call("read_agent_output", { agentId: failed.id })).error).toBe(reason);
+    expect(Object.hasOwn(await call("read_agent_output", { agentId: clean.id }), "error")).toBe(false);
   } finally {
     await client.close();
     deleteSession(session.id);

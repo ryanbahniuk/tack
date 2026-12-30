@@ -23,6 +23,7 @@ import {
 import {
   costFromPricing,
   routedPricing,
+  billingSource,
   pricingFor,
   priceRoutedUsage,
   resolveModelRuntime,
@@ -172,7 +173,7 @@ async function* runSupervisor(opts: {
 
   let lastCost = 0;
   for await (const ev of runtime.run({
-    routedPricing: (id) => routedPricing(id, config.models),
+    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
     prompt: runPrompt,
     cwd,
     model,
@@ -493,7 +494,7 @@ export function recoverSupervisorCost(opts: {
   const latest = routed.at(-1);
   if (latest) setSessionRoutedModel(session.id, latest.model);
   const usd = latest
-    ? priceRoutedUsage(usage, routed, (id) => routedPricing(id, models), pricingFor(model) ?? undefined)?.usd ?? null
+    ? priceRoutedUsage(usage, routed, (id) => routedPricing(id, models ?? [], billingSource(model)), pricingFor(model) ?? undefined)?.usd ?? null
     : costFromPricing(pricingFor(model), usage);
   if (usd !== null) setSessionCost(session.id, usd);
 }
