@@ -143,3 +143,14 @@ test("archived sessions refuse restart and hold and show unarchive", async () =>
     await ui.press("S"); await ui.press("f"); expect(ui.frame()).toContain("archived · a to unarchive");
   } finally { ui.cleanup(); }
 });
+
+test("configured agent hosts do not add a remote-session view or creation picker", async () => {
+  const ui = await mount({ prs: 0 });
+  try {
+    ui.config.hosts = [{ name: "box", ssh: "box" }];
+    await ui.press("H");
+    expect(ui.launches).toEqual([]);
+    await ui.press("c");
+    expect(ui.launches).toEqual([{ kind: "create" }]);
+  } finally { ui.cleanup(); }
+});

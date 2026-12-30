@@ -37,7 +37,7 @@ export function createViewHost(view: ViewName, managed: boolean, leave: (exit: V
     const client = sessionClients(DASHBOARD_SESSION, deps)[0];
     return client && isLauncherClient(client.pid) ? client : undefined;
   };
-  const isWindow = view === "tickets" || view === "todos" || view === "remote";
+  const isWindow = view === "tickets" || view === "todos";
   let published: string | undefined;
   return {
     inDashboard: managed,

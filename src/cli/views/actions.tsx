@@ -117,7 +117,6 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   const [agentCursor, setAgentCursor] = useState(0);
   const [amendmentCursor, setAmendmentCursor] = useState(0);
   /** Persona chooser for the selected session. */
-  const [createHostPick, setCreateHostPick] = useState<number | null>(null);
   const [personaPick, setPersonaPick] = useState<{ options: string[]; cursor: number; sessionId: string; prId?: string } | null>(null);
   /** The `p` PR actions menu; null when closed. */
   const [prPick, setPrPick] = useState<PrPick | null>(null);
@@ -310,7 +309,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   };
 
   const runSessionAction = (view: View | undefined, action: SessionAction) => {
-    if (action === "c") { if (config?.hosts?.length) setCreateHostPick(0); else { host.handoff({ kind: "create" }); } return; }
+    if (action === "c") { host.handoff({ kind: "create" }); return; }
     if (!view) return;
     switch (action) {
     case "D": setProjPick({ sessionId: view.session.id, cursor: 0, step: "list" }); break;
@@ -451,14 +450,6 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   const handleModalKey = (input: string, key: Key): boolean => {
     let passed = false;
     (() => {
-    if (createHostPick !== null) {
-      const hosts = ["local", ...(config?.hosts ?? []).map((h) => h.name)];
-      if (key.escape || input === "q") { setCreateHostPick(null); return; }
-      if (key.downArrow || input === "j") { setCreateHostPick(Math.min(createHostPick + 1, hosts.length - 1)); return; }
-      if (key.upArrow || input === "k") { setCreateHostPick(Math.max(createHostPick - 1, 0)); return; }
-      if (key.return) { host.handoff({ kind: "create", ...(createHostPick ? { host: hosts[createHostPick] } : {}) }); }
-      return;
-    }
     if (sessionRefreshing) return;
     if (frontendPick) {
       if (input === "q" || key.escape) { setFrontendPick(null); setGlobal("info", "cancelled"); return; }
@@ -934,7 +925,6 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   };
 
   const renderModal = (): React.ReactElement | null => {
-  if (createHostPick !== null) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Create session · choose host</Text>{["local", ...(config?.hosts ?? []).map(h => h.name)].map((host, i) => <Text key={host} color={i === createHostPick ? "cyan" : undefined}>{i === createHostPick ? "❯ " : "  "}{host}</Text>)}</Picker>;
   if (frontendPick) return <Picker hint="j/k move · enter open · a open all · esc/q cancel"><Text bold>Open app · {frontendPick.sessionId}</Text>{frontendPick.apps.map((app, i) => <Text key={app.project} color={i === frontendPick.cursor ? "cyan" : undefined}>{i === frontendPick.cursor ? "❯ " : "  "}{app.project} · {app.url}</Text>)}</Picker>;
 
   if (bootPick) return <Picker hint="j/k move · enter choose · esc/q cancel"><Text bold>Boot {bootPick.session} · choose a worktree for {bootPick.groups[0]!.project}</Text>{bootPick.groups[0]!.agents.map((a, i) => { const prs = rows.find(r => r.session.id === bootPick.session)?.prs ?? []; const number = (prs.find(p => p.id === a.session_pr_id) ?? prs.find(p => p.agent_id === a.id))?.number; return <Text key={a.id} color={i === bootPick.cursor ? "cyan" : undefined}>{i === bootPick.cursor ? "❯ " : "  "}{a.id} · {agentRole(a) ?? "worker"} · {a.branch ?? "unknown branch"}{number != null ? ` · #${number}` : ""} · {a.worktree_path}</Text>; })}</Picker>;
@@ -1033,7 +1023,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   }
 
   if (mode === "agents" && pickerView) {
-    return <AgentsPanel view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.shownAgents.length - 1))} status={panelStatus(pickerView.session.id)} frame={frame} confirmText={confirmText} />;
+    return <AgentsPanel agentHost={config?.agentHost} view={pickerView} cursor={Math.min(agentCursor, Math.max(0, pickerView.shownAgents.length - 1))} status={panelStatus(pickerView.session.id)} frame={frame} confirmText={confirmText} />;
   }
 
   if (mode === "amendments" && pickerView) {

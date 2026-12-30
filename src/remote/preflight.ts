@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { HostConfig } from "../config/schema";
-import { HostClient, remoteShellWord, SSH_OPTIONS, type HostClientOptions } from "./client";
+import { remoteShellWord, SSH_OPTIONS } from "./client";
+import { helloHost, type AgentTransportFactory } from "./health";
 
 export interface SshResult {
   code: number | null;
@@ -80,7 +81,7 @@ export interface PreflightReport {
   checks: PreflightCheck[];
 }
 
-const RUNTIME_LABELS = new Set(["claude", "codex"]);
+const RUNTIME_LABELS = new Set(["claude", "codex", "grok"]);
 
 /** The host readiness rule, shared by `tack host check` and `tack host serve`. One runtime is enough to run sessions. */
 export function preflightOk(checks: PreflightCheck[]): boolean {
@@ -89,7 +90,7 @@ export function preflightOk(checks: PreflightCheck[]): boolean {
 
 export async function preflightHost(
   host: HostConfig,
-  deps: { ssh?: SshRunner; client?: HostClientOptions } = {},
+  deps: { ssh?: SshRunner; transport?: AgentTransportFactory } = {},
 ): Promise<PreflightReport> {
   const result = await (deps.ssh ?? runSsh)([...SSH_OPTIONS, "--", host.ssh, "sh -s"], preflightScript(host));
   const values = new Map<string, string>();
@@ -115,11 +116,17 @@ export async function preflightHost(
     { label: "TACK_HOME", ok: homeState !== "readonly", detail: `${values.get("home")} (${homeState === "creatable" ? "does not exist yet, can be created" : homeState === "writable" ? "writable" : "not writable"})` },
   ];
   if (has("tack_found")) {
-    const client = new HostClient(host, deps.client);
-    const connected = await client.connect();
-    checks.push({ label: "remote MCP", ok: connected, detail: connected ? `protocol ${client.info!.protocolVersion}` : `${client.status}: ${client.error}` });
-    if (connected) checks.push({ label: "projects", ok: true, detail: client.info!.projects.join(", ") || "none configured" });
-    await client.close();
+    try {
+      const hello = await helloHost(host, deps.transport);
+      checks.push({ label: "agent exec", ok: true, detail: `protocol ${hello.protocolVersion}` });
+      for (const runtime of ["claude", "codex", "grok"] as const) {
+        const check = checks.find(item => item.label === runtime);
+        if (check) { check.ok = Boolean(hello.runtimes[runtime]); check.detail = hello.runtimes[runtime] ?? "not found"; }
+        else checks.push({ label: runtime, ok: Boolean(hello.runtimes[runtime]), detail: hello.runtimes[runtime] ?? "not found" });
+      }
+    } catch (error) {
+      checks.push({ label: "agent exec", ok: false, detail: error instanceof Error ? error.message : String(error) });
+    }
   }
   return { ok: preflightOk(checks), checks };
 }

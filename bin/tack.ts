@@ -20,6 +20,9 @@ import { setPrFix } from "../src/session/pr-fix";
 import { parseSupervisorCommand } from "../src/supervisor/command-prompt";
 import { writeGuardDecision } from "../src/supervisor/write-guard";
 import { gateCheck } from "../src/gate/check";
+import { gateRelay } from "../src/remote/relay";
+import { runAgentRelay } from "../src/remote/agent-relay";
+import { runAgentExec } from "../src/remote/agent-exec-runtime";
 import { defineCommand, runMain } from "citty";
 import pc from "picocolors";
 import { createInterface } from "node:readline/promises";
@@ -124,11 +127,6 @@ import { startSpinner } from "../src/cli/spinner";
 import { renderStreamEvent, type Pending } from "../src/cli/render";
 import { captureViaEditor, openInEditor, openWorktreeInEditor } from "../src/util/editor";
 import { runCoordinationServer } from "../src/mcp/coordination-server";
-import { RemoteMirror } from "../src/remote/mirror";
-import { attachRemote } from "../src/remote/attach";
-import { randomUUID } from "node:crypto";
-import { runRemoteServer } from "../src/remote/mcp-server";
-import { projectSources } from "../src/remote/project-sources";
 import { preflightHost } from "../src/remote/preflight";
 import { serveCommand } from "../src/serve";
 import { reloadServe, serveStatus, stopServe } from "../src/serve/daemon";
@@ -1177,7 +1175,6 @@ async function recoverAttachedSourceCost(): Promise<void> {
 const sessionCreate = defineCommand({
   meta: { name: "create", description: "Create a session: plan and coordinate agents for a problem" },
   args: {
-    host: { type: "string", description: "Create on a configured remote host" },
     problem: { type: "positional", required: false, description: "Problem to solve" },
     "tack-bug-from": { type: "string", description: "Report a Tack bug from this session in a new interactive session (interactive even with -b)" },
     "tack-bug-from-ops": { type: "boolean", description: "Report a Tack bug from the ops conversation (interactive even with -b)" },
@@ -1188,30 +1185,6 @@ const sessionCreate = defineCommand({
   },
   async run({ args, rawArgs }) {
     adoptDashboardClient();
-    if (args.host) {
-      if (args.doc || args.background || args["tack-bug-from"] || args["tack-bug-from-ops"] || args["tack-bug-from-env"]) throw new Error("Remote creation does not support document, background, or bug-report options");
-      const config = await loadConfig();
-      const host = config.hosts?.find((h) => h.name === args.host);
-      if (!host) throw new Error(`Unknown remote host ${args.host}`);
-      let problem = String(args.problem ?? args.message ?? "").trim();
-      if (!problem && process.stdin.isTTY) {
-        const terminal = createInterface({ input: process.stdin, output: process.stdout });
-        try { problem = (await terminal.question(`Problem for ${host.name}: `)).trim(); } finally { terminal.close(); }
-      }
-      if (!problem) throw new Error("A problem is required for a remote session");
-      const mirror = new RemoteMirror([host]);
-      let session: unknown;
-      try {
-        session = await mirror.write(host.name, "create_session", { problem, client_request_id: randomUUID(), project_sources: projectSources(config) });
-        console.log(JSON.stringify(session));
-      } finally { await mirror.close(); }
-      if (process.stdin.isTTY && process.stdout.isTTY) {
-        const id = (session as { id?: unknown })?.id;
-        if (typeof id !== "string") throw new Error("Remote creation returned no session id");
-        attachRemote(host, id);
-      }
-      return;
-    }
     await recoverAttachedSourceCost();
     const docs = repeatedStringArg(rawArgs, "doc");
     const source = resolveTackBugSource(args, process.env);
@@ -1330,7 +1303,6 @@ const sessionResume = defineCommand({
   },
   args: {
     session: { type: "positional", required: false, description: "Session id" },
-    host: { type: "string", description: "Resume on a configured remote host" },
     "from-env": { type: "boolean", description: "Resume the session in TACK_ATTACHED_SESSION (used by the tmux prefix R shortcut)" },
     message: { type: "string", alias: "m", description: "Seed a message on resume (foreground) or the follow-up (--background)" },
     background: { type: "boolean", alias: "b", description: "Resume headless & detached instead of interactively" },
@@ -1341,14 +1313,6 @@ const sessionResume = defineCommand({
     if (args["from-env"] && !sessionId) throw new Error("TACK_ATTACHED_SESSION is not set");
     if (!sessionId) throw new Error("Pass a session id or --from-env");
     const id = String(sessionId);
-    if (args.host) {
-      if (args.background || args.message || args["from-env"]) throw new Error("Remote resume does not support background, message, or from-env options");
-      const config = await loadConfig();
-      const host = config.hosts?.find((h) => h.name === args.host);
-      if (!host) throw new Error(`Unknown remote host ${args.host}`);
-      attachRemote(host, id);
-      return;
-    }
     await recoverAttachedSourceCost();
     requireSession(id);
     const message = args.message !== undefined ? String(args.message).trim() : undefined;
@@ -2525,11 +2489,22 @@ const main = defineCommand({
 // stdout, so they must run with no banners or stray prints.
 const hidden = process.argv[2];
 try {
-if (hidden === "__mcp") {
+if (hidden === "__agent-exec") {
+  await runAgentExec();
+} else if (hidden === "__gate-relay") {
+  try {
+    const result = await gateRelay(process.argv[3] ?? "", await Bun.stdin.text());
+    if (result.message) console.error(result.message);
+    process.exitCode = result.code;
+  } catch {
+    console.error("gate relay error: action needs human approval");
+    process.exitCode = 2;
+  }
+} else if (hidden === "__agent-relay") {
+  await runAgentRelay(process.argv[3] ?? "");
+} else if (hidden === "__mcp") {
   const [, , , sessionId, agentId] = process.argv;
   await runCoordinationServer(sessionId!, agentId!);
-} else if (hidden === "__remote-mcp") {
-  await runRemoteServer();
 } else if (hidden === "__pre-gateway-env") {
   process.stdout.write(preGatewayEnv());
 } else if (hidden === "__ops-mcp") {

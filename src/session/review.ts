@@ -7,6 +7,7 @@ import { readArtifact } from "../artifacts/store";
 import { checkModelOffered } from "../runtimes/availability";
 import { prepareAgent } from "../agent/execute";
 import { spawnAgentRunner } from "../agent/detached";
+import { decidePlacement } from "../agent/placement";
 
 export function startPersonaReview(config: TackConfig, sessionId: string, { agentId, persona: name, prompt, model }: { agentId: string; persona: string; prompt?: string; model?: string }) {
     const session = getSession(sessionId);
@@ -25,7 +26,7 @@ export function startPersonaReview(config: TackConfig, sessionId: string, { agen
     const project = config.projects.find((p) => p.name === target.project_name);
     if (!project) throw new Error(`Unknown project "${target.project_name}"`);
     const m = model ? resolveModel(config, model) : modelForPersona(config, persona, { avoidKey: target.model });
-    const offered = checkModelOffered(config, m);
+    const offered = decidePlacement(config, { persona: name, workspace_type: null }, persona, project).want === "remote" ? { ok: true as const } : checkModelOffered(config, m);
     if (!offered.ok) throw new Error(`Refusing to review: ${offered.message}`);
     const agent = prepareAgent({ session, project, model: m, persona: name,
       reviewsAgentId: target.id,
@@ -54,7 +55,7 @@ export function startRemoteReview(config: TackConfig, sessionId: string, { perso
       if (!project) throw new Error(`Unknown project "${pr.project_name}"`);
       const author = pr.agent_id ? getAgent(pr.agent_id) : null;
       const m = model ? resolveModel(config, model) : modelForPersona(config, persona, { avoidKey: author?.model });
-      const offered = checkModelOffered(config, m);
+      const offered = decidePlacement(config, { persona: name, workspace_type: null }, persona, project).want === "remote" ? { ok: true as const } : checkModelOffered(config, m);
       if (!offered.ok) throw new Error(`Refusing to review: ${offered.message}`);
       const agent = prepareAgent({ session, project, model: m, persona: name, sessionPrId: pr.id,
         prompt: `Review PR #${pr.number} (${pr.url}) using your persona and the shared contract. Report findings with report_review.` +

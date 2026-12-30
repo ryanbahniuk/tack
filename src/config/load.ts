@@ -124,6 +124,9 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     hostNames.add(name);
   }
 
+  if (parsed.agentHost && !hostNames.has(parsed.agentHost)) throw new Error(`agentHost = "${parsed.agentHost}" is not a defined host.`);
+  if (!parsed.agentHost && parsed.personas.some(p => p.placement === "remote")) throw new Error(`A persona with placement "remote" requires agentHost.`);
+
   const claudeAvailable = () => Boolean(parsed.runtimes.claude || models.some(m => m.runtime === "claude" && !m.gateway) || Bun.which("claude"));
   const resolved = resolveProjectionConfig(parsed, claudeAvailable);
   const connectionNames = new Set<string>(), mounted = new Set<string>();
@@ -174,6 +177,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
   return {
     bootRecipes: parsed.bootRecipes,
     hosts: parsed.hosts,
+    agentHost: parsed.agentHost,
     projects: parsed.projects.map((p) => ({
       ...p,
       path: expandHome(p.path),

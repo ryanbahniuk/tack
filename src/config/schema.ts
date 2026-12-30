@@ -81,12 +81,13 @@ export const HostSchema = z.strictObject({
   ssh: z.string().regex(/^[^-\s]\S*$/, "ssh must be a host alias: no spaces, not starting with '-'"),
   remoteTackHome: z.string().min(1).optional(),
   remoteTackBin: z.string().min(1).optional(),
-  /** Reserved for remote drive; read-only mirroring runs under the host's own config. */
+  /** Sandbox paths on the agent host. */
   sandbox: AgentSandboxSchema.optional(),
 });
 export type HostConfig = z.infer<typeof HostSchema>;
 
 export const ProjectSchema = z.object({
+  placement: z.enum(["auto", "local"]).optional(),
   name: z.string().min(1),
   path: z.string().min(1),
   /** Canonical GitHub URL, set when the project was added from one. */
@@ -145,6 +146,7 @@ export const GatewaysSchema = z.object({
 
 /** A reviewer lens: description gives reviewer instructions. */
 export const PersonaSchema = z.object({
+  placement: z.enum(["auto", "local", "remote"]).optional(),
   name: z.string().min(1),
   description: z.string().min(1),
   model: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
@@ -368,8 +370,9 @@ export type SupervisorConnector = Connection & { tools: { name: string; readOnly
 
 export const ConfigSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
-  /** Remote Tack instances mirrored into this one. */
+  /** Hosts available for agent execution. */
   hosts: z.array(HostSchema).default([]),
+  agentHost: z.string().min(1).optional(),
   /** Where `projects add <github-url>` clones (`<projectsDir>/<repo>`); defaults to `REPOS_DIR/<owner>/<repo>`. */
   projectsDir: z.string().min(1).optional(),
   bootRecipes: z.record(z.string(), BootRecipeSchema).default({}),
@@ -433,6 +436,7 @@ export type TackConfigInput = z.input<typeof ConfigSchema>;
 export interface TackConfig {
   projects: Project[];
   hosts?: HostConfig[];
+  agentHost?: string;
   projectsDir?: string;
   bootRecipes: Record<string, BootRecipe>;
   models: Model[];

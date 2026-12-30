@@ -6,7 +6,7 @@ import type { TackConfig } from "../src/config/schema";
 import { startExclusiveDuties } from "../src/duties/lock";
 import { preflightHost } from "../src/remote/preflight";
 import { formatReadiness, homeState, runServe, serveReadiness, type HomeState, type ReadinessProbes, type ServeSignal, type SignalSource } from "../src/serve";
-import { box, fakeTransport, host } from "./remote-fake";
+import { fakeHello, host } from "./remote-fake";
 
 interface Box { claude?: boolean; codex?: boolean; git?: boolean; gh?: boolean; ghAuth?: boolean; home?: HomeState }
 
@@ -30,7 +30,7 @@ async function preflightSays(b: Box): Promise<boolean> {
   if (b.gh ?? true) values.gh = "yes";
   if ((b.gh ?? true) && (b.ghAuth ?? true)) values.gh_auth = "yes";
   const stdout = Object.entries(values).map(([k, v]) => `tack-preflight:${k}=${v}`).join("\n");
-  const report = await preflightHost(host("devbox"), { ssh: async () => ({ code: 0, stdout, stderr: "" }), client: { transport: fakeTransport({ devbox: box() }) } });
+  const report = await preflightHost(host("devbox"), { ssh: async () => ({ code: 0, stdout, stderr: "" }), transport: fakeHello({ claude: b.claude, codex: b.codex }) });
   return report.ok;
 }
 
