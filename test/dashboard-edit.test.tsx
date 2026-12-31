@@ -97,10 +97,11 @@ test("session actions open agents and worktrees, while agents ignore e and n", a
     await press("S");
     await press("T");
     expect(state.frame).toContain(`Worktrees · ${session.id}`);
-    expect(state.frame).toMatch(/❯ New scratch · beta[\s\S]*New scratch · alpha/);
-    expect(state.frame).toContain("enter shell · e editor · D discard workspace");
+    expect(state.frame).not.toContain("New scratch");
+    expect(state.frame).toContain("enter shell · e editor · n new worktree · D discard workspace");
     await press("D");
     expect(launches).toEqual([]);
+    await press("n");
     await press("j");
     await press("\r");
     expect(launches).toEqual([{ kind: "manual", sessionId: session.id, project: "alpha", open: "shell" }]);
@@ -150,7 +151,8 @@ test("top-level T shells straight into an existing workspace, e opens its editor
   try {
     await app.waitUntilRenderFlush();
     await press("T");
-    expect(state.frame).toMatch(/❯ scratch agt_scratchy · beta[\s\S]*New scratch · beta[\s\S]*New scratch · alpha/);
+    expect(state.frame).toMatch(/❯ scratch agt_scratchy · beta/);
+    expect(state.frame).not.toContain("New scratch");
     await press("D");
     expect(state.frame).toContain("Discard scratch agt_scratchy? Nothing uncommitted or unpushed.");
     await press("n");
@@ -216,4 +218,73 @@ test("plain agent labels fall back to Agent when persona is missing", () => {
   const agent = createAgent({ sessionId: createSession({}).id, projectName: "app" });
   expect(agentLabel({ ...agent, persona: null }, [])).toBe("Agent");
   expect(agentLabel({ ...agent, persona: "" }, [])).toBe("Agent");
+});
+
+async function mountEmptyWorktrees() {
+  const session = createSession({});
+  const spies = [spyOn(repositories, "listSessions").mockReturnValue([session]), ...await quietRefreshes()];
+  const mounted = await mountDashboard(twoProjects);
+  await mounted.app.waitUntilRenderFlush();
+  await mounted.press("T");
+  const cleanup = () => { mounted.app.unmount(); for (const s of spies) s.mockRestore(); deleteSession(session.id); };
+  return { ...mounted, session, cleanup };
+}
+
+test("worktrees with nothing active shows an empty state and ignores list keys", async () => {
+  const { press, launches, state, session, cleanup } = await mountEmptyWorktrees();
+  try {
+    expect(state.frame).toContain(`Worktrees · ${session.id}`);
+    expect(state.frame).toContain("No worktrees yet · n to create one");
+    for (const key of ["j", "k", "\r", "e", "D"]) await press(key);
+    expect(launches).toEqual([]);
+  } finally { cleanup(); }
+});
+
+test("worktrees n lists every project with the session's own first, and enter creates a scratch shell there", async () => {
+  const session = createSession({});
+  const worker = { ...createAgent({ sessionId: session.id, projectName: "beta" }), status: "done" as const, worktree_path: null };
+  const spies = [
+    spyOn(repositories, "listSessions").mockReturnValue([session]),
+    spyOn(repositories, "listAgentsBySession").mockReturnValue(new Map([[session.id, [worker]]])),
+    spyOn(repositories, "listAgents").mockReturnValue([worker]),
+    ...await quietRefreshes(),
+  ];
+  const { app, press, launches, state } = await mountDashboard(twoProjects);
+  try {
+    await app.waitUntilRenderFlush();
+    await press("T");
+    await press("n");
+    expect(state.frame).toContain(`Worktrees · ${session.id} · new · project`);
+    expect(state.frame).toMatch(/❯ beta[\s\S]*alpha/);
+    expect(state.frame).toContain("j/k move · enter shell · e editor · esc/q back");
+    await press("\r");
+    expect(launches).toEqual([{ kind: "manual", sessionId: session.id, project: "beta", open: "shell" }]);
+  } finally {
+    app.unmount();
+    for (const s of spies) s.mockRestore();
+    deleteSession(session.id);
+  }
+});
+
+test("worktrees project step: j moves to the next project and e opens its editor", async () => {
+  const { press, launches, state, session, cleanup } = await mountEmptyWorktrees();
+  try {
+    await press("n");
+    await press("j");
+    expect(state.frame).toMatch(/❯ beta/);
+    await press("e");
+    expect(launches).toEqual([{ kind: "manual", sessionId: session.id, project: "beta", open: "edit" }]);
+  } finally { cleanup(); }
+});
+
+test("worktrees project step: esc goes back to the list instead of closing the view", async () => {
+  const { press, launches, state, session, cleanup } = await mountEmptyWorktrees();
+  try {
+    await press("n");
+    await press("\u001b");
+    expect(state.frame).toContain(`Worktrees · ${session.id}`);
+    expect(state.frame).not.toContain("new · project");
+    expect(state.frame).toContain("No worktrees yet");
+    expect(launches).toEqual([]);
+  } finally { cleanup(); }
 });
