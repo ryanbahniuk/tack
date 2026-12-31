@@ -4,7 +4,7 @@ import { withoutQuietWarnings } from "../util/quiet-warnings";
 import type { AgentRow, SessionPrRow } from "../db";
 import { collapseHome } from "../paths";
 import { resolveEditTarget, workspaceBase, worktreeEditSummary } from "./edit";
-import { linkedPr, manualProjectCandidates, manualWorkspaceRisk, resolveManualProject, workspaceAtRisk, type WorkspaceRisk } from "./manual";
+import { linkedPr, manualWorkspaceRisk, resolveManualProject, workspaceAtRisk, type WorkspaceRisk } from "./manual";
 
 /**
  * Workspace shells: the dashboard `T` picker and `tack session shell` drop the human
@@ -28,14 +28,13 @@ export function workspaceMarker(risk: WorkspaceRisk): string {
 export type ShellOption =
   | { kind: "pr"; label: string; detail?: string; project: string; pr: SessionPrRow; workspace?: AgentRow }
   | { kind: "workspace"; label: string; detail?: string; project: string; workspace: AgentRow }
-  | { kind: "agent"; label: string; detail: string; project: string; agent: AgentRow }
-  | { kind: "new"; label: string; project: string };
+  | { kind: "agent"; label: string; detail: string; project: string; agent: AgentRow };
 
 /**
  * The `T` picker's rows, in order: one per open/draft session PR that a workspace
  * could track (reusing its live PR workspace when one exists), then the other
- * workspaces still on disk, then a "New scratch" row per project, session projects
- * first. `markers` maps workspace ids to `workspaceMarker` output.
+ * workspaces still on disk, then other agents' worktrees. `markers` maps workspace
+ * ids to `workspaceMarker` output.
  */
 export function shellPickerOptions(input: {
   projects: string[]; agents: AgentRow[]; prs: SessionPrRow[]; exists: (p: string) => boolean;
@@ -62,14 +61,11 @@ export function shellPickerOptions(input: {
     kind: "agent", label: `${a.id} · ${agentRole(a) ?? "worker"} · ${a.project_name}`,
     detail: [a.branch, collapse(a.worktree_path!)].filter(Boolean).join(" · "), project: a.project_name, agent: a,
   }));
-  const newRows: ShellOption[] = manualProjectCandidates(projects, agents)
-    .map(project => ({ kind: "new", label: `New scratch · ${project}`, project }));
-  return [...prRows, ...workspaceRows, ...agentRows, ...newRows];
+  return [...prRows, ...workspaceRows, ...agentRows];
 }
 
-/** The workspace a picker row already points at, if any ("New scratch" rows and
- * PRs without a workspace yet have none). */
-export const optionWorkspace = (o: ShellOption): AgentRow | undefined => o.kind === "new" || o.kind === "agent" ? undefined : o.workspace;
+/** The workspace a picker row already points at, if any (PRs without a workspace yet have none). */
+export const optionWorkspace = (o: ShellOption): AgentRow | undefined => o.kind === "agent" ? undefined : o.workspace;
 
 export function shellEnv(agent: AgentRow, prs: SessionPrRow[], path = agent.worktree_path): Record<string, string> {
   const pr = linkedPr(agent, prs);

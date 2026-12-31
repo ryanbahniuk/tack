@@ -22,27 +22,37 @@ export function StatusLine({ status, frame }: { status: RowStatus; frame: number
   return <Text color={renderStatus(status, frame).color} wrap="truncate">{statusLabel(status, frame)}</Text>;
 }
 
+export type WorktreesPick = {
+  sessionId: string; step: "list" | "new"; options: ShellOption[]; cursor: number; projects: string[]; projectCursor: number;
+};
+
 export function WorktreesPanel({ pick, status, frame, confirmText }: {
-  pick: { sessionId: string; options: ShellOption[]; cursor: number }; status: RowStatus | null; frame: number; confirmText: string | null;
+  pick: WorktreesPick; status: RowStatus | null; frame: number; confirmText: string | null;
 }) {
+  const adding = pick.step === "new";
   return (
     <Box flexDirection="column">
       <Pane focused>
         <Text bold>
-          Worktrees · {pick.sessionId}
+          Worktrees · {pick.sessionId}{adding ? " · new · project" : ""}
         </Text>
-        {pick.options.map((o, i) => (
-          <Text key={o.kind === "new" ? `new:${o.project}` : o.kind === "pr" ? `pr:${o.pr.id}` : o.kind === "agent" ? o.agent.id : o.workspace.id}>
+        {adding ? pick.projects.map((project, i) => (
+          <Text key={project}>
+            <Text color={i === pick.projectCursor ? "cyan" : undefined}>{i === pick.projectCursor ? "❯ " : "  "}</Text>
+            <Text>{project}</Text>
+          </Text>
+        )) : pick.options.length === 0 ? <Text dimColor>No worktrees yet · n to create one</Text> : pick.options.map((o, i) => (
+          <Text key={o.kind === "pr" ? `pr:${o.pr.id}` : o.kind === "agent" ? o.agent.id : o.workspace.id}>
             <Text color={i === pick.cursor ? "cyan" : undefined}>{i === pick.cursor ? "❯ " : "  "}</Text>
-            <Text bold={o.kind !== "new"}>{o.label}</Text>
-            {o.kind !== "new" && o.detail ? <Text dimColor> · {o.detail}</Text> : null}
+            <Text bold>{o.label}</Text>
+            {o.detail ? <Text dimColor> · {o.detail}</Text> : null}
           </Text>
         ))}
       </Pane>
       <Box marginTop={1} flexDirection="column">
         {status ? <StatusLine status={status} frame={frame} /> : null}
         {confirmText ? <Text color="yellow">{confirmText}</Text> : null}
-        <Text dimColor>j/k move · enter shell · e editor · D discard workspace · esc/q back</Text>
+        <Text dimColor>{adding ? "j/k move · enter shell · e editor · esc/q back" : "j/k move · enter shell · e editor · n new worktree · D discard workspace · esc/q back"}</Text>
       </Box>
     </Box>
   );

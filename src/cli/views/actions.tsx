@@ -29,7 +29,7 @@ import { startRemoteReview } from "../../session/review";
 import { setPrFix } from "../../session/pr-fix";
 import { documentLabel, documentLocation, linkSessionDocument, unlinkSessionDocument } from "../../session/documents";
 import { editWorkspaceCandidates, resolveEditTarget } from "../../session/edit";
-import { describeWorkspaceRisk, discardManualWorkspace, manualWorkspaceRisk, workspaceAtRisk } from "../../session/manual";
+import { describeWorkspaceRisk, discardManualWorkspace, manualProjectCandidates, manualWorkspaceRisk, workspaceAtRisk } from "../../session/manual";
 import { optionWorkspace, shellPickerOptions, workspaceLabel, workspaceMarker, type ShellOption } from "../../session/shell";
 import { describeRestart, parkRestartedSupervisor, restartSession, selectAgentsToRevive } from "../../session/restart";
 import { stopScreenshot } from "../../session/screenshot";
@@ -48,7 +48,7 @@ import { PR_ACTIONS } from "../dashboard-focus";
 import { SPINNER_FRAMES, clearExpired, clearStatus, hasBusyStatus, setStatus, statusExpired, type RowStatus, type StatusKind } from "../dashboard-status";
 import type { View } from "./data";
 import { PrBadges, agentViewTarget, oneLine, serverColor, serverGlyph, ticketStatusDisplay, turnElapsed } from "./format";
-import { AgentsPanel, AmendmentsPanel, Picker, WorktreesPanel, StatusLine } from "./components";
+import { AgentsPanel, AmendmentsPanel, Picker, WorktreesPanel, StatusLine, type WorktreesPick } from "./components";
 import { describeJiraPoll } from "./tickets-model";
 
 const SESSION_ACTIONS = [
@@ -128,7 +128,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
   const healthBusy = useRef(false);
   const [docPick, setDocPick] = useState<{ sessionId: string; cursor: number; adding: string | null } | null>(null);
   const [projPick, setProjPick] = useState<{ sessionId: string; cursor: number; step: "list" | "connection" } | null>(null);
-  const [worktreesPick, setWorktreesPick] = useState<{ sessionId: string; options: ShellOption[]; cursor: number } | null>(null);
+  const [worktreesPick, setWorktreesPick] = useState<WorktreesPick | null>(null);
   const [frontendPick, setFrontendPick] = useState<{ sessionId: string; apps: { project: string; url: string }[]; cursor: number } | null>(null);
   const [bootPick, setBootPick] = useState<{ session: string; groups: { project: string; agents: AgentRow[] }[]; choices: Record<string, string>; cursor: number; projects?: string[]; action: "boot" | "restart" } | null>(null);
   const [bootBusy, setBootBusy] = useState(false);
@@ -300,13 +300,13 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
       return { kind: "workspace", label: `primary · ${a.project_name}${pr ? ` · PR #${pr.number}` : ""} · ${lock ? `${lock.kind}: ${lock.holder_agent_id}` : "unlocked"}`, project: a.project_name, workspace: a, detail: [a.branch, a.worktree_path && collapseHome(a.worktree_path)].filter(Boolean).join(" · ") };
     });
     options.unshift(...primaries);
-    return { sessionId, options, cursor: Math.max(0, Math.min(cursor, options.length - 1)) };
+    const projects = manualProjectCandidates(config?.projects.map(p => p.name) ?? [], agents);
+    return { sessionId, step: "list" as const, options, cursor: Math.max(0, Math.min(cursor, options.length - 1)), projects, projectCursor: 0 };
   };
   const openWorktreesPick = (sessionId: string) => {
     if (!config) return setGlobal("error", "config is unavailable");
-    const pick = buildWorktreesPick(sessionId);
-    if (!pick.options.length) return setGlobal("info", "no projects configured");
-    setWorktreesPick(pick);
+    if (!config.projects.length) return setGlobal("info", "no projects configured");
+    setWorktreesPick(buildWorktreesPick(sessionId));
   };
 
   const runSessionAction = (view: View | undefined, action: SessionAction) => {
@@ -530,7 +530,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
           if (!config) return setGlobal("error", "config is unavailable");
           const result = discardManualWorkspace(config, sessionId, agentId, { force: risk.length > 0 });
           setRowStatus(sessionId, result.ok ? "ok" : "error", result.ok ? `discarded ${label} · removed its worktree and local branch` : result.message);
-          if (worktreesPick) setWorktreesPick(buildWorktreesPick(sessionId, worktreesPick.cursor));
+          if (worktreesPick) setWorktreesPick({ ...buildWorktreesPick(sessionId, worktreesPick.cursor), step: worktreesPick.step, projectCursor: worktreesPick.projectCursor });
           refresh();
           return;
         } else if (confirm.action === "stopScreenshot") {
@@ -780,8 +780,21 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
     if (worktreesPick && !worktreesPickLive) setWorktreesPick(null);
     if (worktreesPickLive) {
       const worktreesPick = worktreesPickLive;
+      if (worktreesPick.step === "new") {
+        const lastProject = worktreesPick.projects.length - 1;
+        if (input === "q" || key.escape) return setWorktreesPick({ ...worktreesPick, step: "list" });
+        if (key.downArrow || input === "j") return setWorktreesPick({ ...worktreesPick, projectCursor: Math.min(worktreesPick.projectCursor + 1, lastProject) });
+        if (key.upArrow || input === "k") return setWorktreesPick({ ...worktreesPick, projectCursor: Math.max(worktreesPick.projectCursor - 1, 0) });
+        const project = worktreesPick.projects[worktreesPick.projectCursor];
+        if (project && (key.return || input === "e")) {
+          setWorktreesPick(null);
+          host.handoff({ kind: "manual", sessionId: worktreesPick.sessionId, project, open: key.return ? "shell" : "edit" });
+        }
+        return;
+      }
       const last = worktreesPick.options.length - 1;
       if (input === "q" || key.escape) { setWorktreesPick(null); return; }
+      if (input === "n") return setWorktreesPick({ ...worktreesPick, step: "new", projectCursor: 0 });
       if (key.downArrow || input === "j") return setWorktreesPick({ ...worktreesPick, cursor: Math.min(worktreesPick.cursor + 1, last) });
       if (key.upArrow || input === "k") return setWorktreesPick({ ...worktreesPick, cursor: Math.max(worktreesPick.cursor - 1, 0) });
       const option = worktreesPick.options[Math.min(worktreesPick.cursor, last)];
@@ -803,8 +816,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
         setWorktreesPick(null);
         if (option.kind === "pr") host.handoff({ kind: "manual", sessionId: worktreesPick.sessionId, project: option.project, prId: option.pr.id, primary: true, open });
         else if (workspace && workspace.worktree_path === primaryWorktreePath(worktreesPick.sessionId, option.project)) host.handoff({ kind: "manual", sessionId: worktreesPick.sessionId, project: option.project, primary: true, open });
-        else if (workspace) host.handoff({ kind: open, path: workspace.worktree_path!, agentId: workspace.id });
-        else host.handoff({ kind: "manual", sessionId: worktreesPick.sessionId, project: option.project, open });
+        else host.handoff({ kind: open, path: workspace!.worktree_path!, agentId: workspace!.id });
         return;
       }
       if (input === "D") {

@@ -1214,7 +1214,11 @@ or one project among the session's agents). `edit --project <name>` opens the pr
 the selected session, built by `shellPickerOptions`: one row per open/draft session
 PR with a head branch and configured project (merged with its live PR workspace),
 then the other workspaces still on disk (with a cheap uncommitted/ahead marker),
-then `New scratch · <project>` rows ordered by `manualProjectCandidates`. `enter`
+then other agents' worktrees; the dashboard prepends the primaries. The list holds
+only active worktrees and shows `No worktrees yet · n to create one` when empty. `n`
+switches to a project step listing every configured project ordered by
+`manualProjectCandidates` (`enter` shell, `e` editor, `esc`/`q` back to the list)
+and hands off a `manual` launch for the choice. `enter`
 hands off a `shell` `Launch` (creation, if needed, runs first on the normal screen
 via the `manual` launch). `runWorkspaceShell` prints a `tack workspace` banner and
 the `worktreeEditSummary`, then runs `$SHELL` (fallback `/bin/sh`) in the worktree

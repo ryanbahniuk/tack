@@ -372,7 +372,7 @@ describe("shell picker options", () => {
     ({ id: "pr_1", session_id: base.session_id, project_name: "app", number: 12, title: "Fix", state: "open", head_branch: "feature", agent_id: null, ...o }) as SessionPrRow;
   const exists = (p: string) => p.startsWith("/live");
   const collapse = (p: string) => p;
-  test("orders live PRs (merged with their workspace), other workspaces, then New scratch rows", () => {
+  test("orders live PRs (merged with their workspace), other workspaces, then other agent worktrees", () => {
     const linked = row({ id: "agt_pr", worktree_path: "/live/pr", session_pr_id: "pr_1" });
     const scratchRow = row({ id: "agt_s", worktree_path: "/live/s" });
     const gone = row({ id: "agt_gone", worktree_path: "/dead" });
@@ -388,8 +388,6 @@ describe("shell picker options", () => {
       ["pr", "PR #13 New · app", "feature"],
       ["workspace", "scratch agt_s · app", "b · uncommitted · /live/s"],
       ["agent", "agt_w · worker · web", "b · /live/w"],
-      ["new", "New scratch · app", undefined],
-      ["new", "New scratch · web", undefined],
     ]);
     expect(options[0]).toMatchObject({ workspace: { id: "agt_pr" } });
     expect(options[1]).not.toHaveProperty("workspace");
@@ -400,20 +398,19 @@ describe("shell picker options", () => {
     const missing = row({ id: "missing", workspace_type: null, worktree_path: "/missing" });
     const manual = row({ id: "manual", worktree_path: "/live/manual" });
     const options = shellPickerOptions({ projects: ["app"], agents: [primary, worker, missing, manual], prs: [], exists, collapse, primaryPath: () => "/live/primary" });
-    expect(options.map(o => o.kind)).toEqual(["workspace", "agent", "new"]);
+    expect(options.map(o => o.kind)).toEqual(["workspace", "agent"]);
     expect(options[1]).toMatchObject({ label: "worker · worker · app", detail: "b · /live/worker" });
   });
   test("a PR workspace whose PR closed still shows so it can be discarded", () => {
     const linked = row({ id: "agt_pr", worktree_path: "/live/pr", session_pr_id: "pr_1" });
     const options = shellPickerOptions({ projects: ["app"], agents: [linked], prs: [pr({ state: "merged" })], exists, collapse });
-    expect(options.map(o => o.label)).toEqual(["workspace agt_pr · feature · app", "New scratch · app"]);
+    expect(options.map(o => o.label)).toEqual(["workspace agt_pr · feature · app"]);
     expect(options[0]!.label).not.toContain("PR #");
     expect(shellPickerOptions({ projects: ["app"], agents: [linked], prs: [pr({ state: "merged", head_branch: null })], exists, collapse })[0]!.label)
       .toBe("workspace agt_pr · b · app");
   });
-  test("an empty session still offers New scratch rows", () => {
-    expect(shellPickerOptions({ projects: ["a", "b"], agents: [], prs: [], exists, collapse }).map(o => o.label))
-      .toEqual(["New scratch · a", "New scratch · b"]);
+  test("an empty session has no rows, not one New scratch row per project", () => {
+    expect(shellPickerOptions({ projects: ["a", "b"], agents: [], prs: [], exists, collapse })).toEqual([]);
   });
 });
 
