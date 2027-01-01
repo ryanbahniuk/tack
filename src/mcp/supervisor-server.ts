@@ -37,6 +37,7 @@ import {
   type AgentRow,
   latestSharedContext,
   listAgents,
+  latestRunFlagForAgent,
   listPendingAmendments,
   listPrFeedback,
   isReviewComment,
@@ -1589,7 +1590,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Wait for agents",
       description:
-        "Block until the given agents (or all agents) reach a terminal state (done/failed/stopped), or the " +
+        "Block until the given agents (or all agents) reach a terminal state (done/failed/stopped), or are flagged by the session monitor (`monitorFlag` gives the reason; the human must review it), or the " +
         "timeout elapses. With PR watch enabled, waits for post-fix processing. Returns their final status. Prefer this over polling check_agents.\n\n" +
         "This is also how the system routes amendments to you: if an agent proposes an amendment to the shared " +
         "contract while you wait, this returns early with `pendingAmendments` set (and done=false). Adjudicate " +
@@ -1665,8 +1666,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         placement: a.placement, placementHost: a.placement_host, placementReason: a.placement_reason,
         ...fixState(a),
         ...errorState(a),
+        ...flagState(a),
         ...(isPrFixAgent(a) && !a.post_fixed_at && a.fix_outcome === "awaiting_signature" ? { note: "Tack’s signing is blocked; it retries every PR-watch pass. Ask the human to unlock their signing agent." } : isPrFixAgent(a) && !a.post_fixed_at ? { note: "Tack commits staged or uncommitted changes with the human’s signing setup and pushes them; an agent-reported signing failure is not a blocker." } : {}),
         ...(isMonitorAgent(a) ? { kind: "monitor", note: "Tack's session monitor: it reviews this session's event feed for security or alignment concerns. Tack starts and manages it; its project field is not meaningful. Don't stop it or report it as an unknown agent." } : agentRole(a) ? { kind: agentRole(a) } : {}),
+        ...(a.status === "flagged" ? { note: "The session monitor stopped this run; monitorFlag.reason says why. Tell the human the reason. Only they can Approve (resumes it) or Stop it from the Tack dashboard inbox; continue_agent cannot resume it." } : {}),
         cost: a.cost,
         ...(a.cost_source != null ? { costSource: a.cost_source } : {}),
         ...(a.routed_model ? { routedModel: a.routed_model } : {}),
@@ -1791,7 +1794,7 @@ function text(value: unknown) {
 }
 
 export function agentWaitTerminal(a: ReturnType<typeof listAgents>[number], watcherEnabled: boolean): boolean {
-  return TERMINAL.includes(a.status) && !(watcherEnabled && isPrFixAgent(a) && a.status === "done" && !a.post_fixed_at && a.fix_outcome !== "awaiting_signature");
+  return (TERMINAL.includes(a.status) || a.status === "flagged") && !(watcherEnabled && isPrFixAgent(a) && a.status === "done" && !a.post_fixed_at && a.fix_outcome !== "awaiting_signature");
 }
 
 function fixState(a: ReturnType<typeof listAgents>[number]) {
@@ -1802,12 +1805,24 @@ function errorState(a: ReturnType<typeof listAgents>[number]) {
   return a.error ? { error: a.error } : {};
 }
 
+function flagState(a: ReturnType<typeof listAgents>[number]) {
+  const flag = latestRunFlagForAgent(a.id);
+  if (!flag || (flag.status !== "pending" && flag.status !== "rejected")) return {};
+  return {
+    monitorFlag: {
+      id: flag.id, severity: flag.severity, reason: flag.reason, status: flag.status, flaggedAt: flag.created_at,
+      ...(flag.resolved_at ? { resolvedAt: flag.resolved_at } : {}),
+    },
+  };
+}
+
 function agentSummary(a: ReturnType<typeof listAgents>[number]) {
   return {
     id: a.id,
     placement: a.placement, placementHost: a.placement_host, placementReason: a.placement_reason,
     ...fixState(a),
     ...errorState(a),
+    ...flagState(a),
     ...(agentRole(a) ? { kind: agentRole(a) } : {}),
     ...(isManualWorkspace(a) && a.session_pr_id ? { prNumber: listSessionPrs(a.session_id).find(p => p.id === a.session_pr_id)?.number } : {}),
     ...(isScreenshotAgent(a) ? { ...screenshotLiveState(a.session_id, a), ...screenshotOutput(a.session_id, a.id) } : {}),

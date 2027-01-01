@@ -2225,6 +2225,10 @@ export function getRunFlag(id: string): RunFlagRow | null {
   return (getDb().prepare(`SELECT * FROM run_flags WHERE id = ?`).get(id) as RunFlagRow | null) ?? null;
 }
 
+export function latestRunFlagForAgent(agentId: string): RunFlagRow | null {
+  return (getDb().prepare(`SELECT * FROM run_flags WHERE agent_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(agentId) as RunFlagRow | null) ?? null;
+}
+
 export function listPendingRunFlagsBySession(sessionIds: readonly string[]): Map<string, RunFlagRow[]> {
   const out = new Map<string, RunFlagRow[]>();
   if (!sessionIds.length) return out;
