@@ -101,6 +101,38 @@ gh release download -R ryanbahniuk/tack -p install.sh
 sh install.sh
 ```
 
+**Ubuntu 24.04+ sandbox (automatic).** Ubuntu confines `/usr/bin/bwrap` with AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns=1`), which makes Claude Code's sandbox
+fail with `apply-seccomp: write /proc/self/setgroups ... Permission denied`. Tack detects
+this (the restriction is on and a nested user namespace probe fails in the system
+`bwrap`) and fixes it without any setup from you. It runs `sudo -n` (passwordless sudo
+only; it never prompts) and installs:
+
+- `/usr/local/libexec/tack/bwrap`, a root-owned copy of the system `bwrap`, re-copied
+  whenever the system `bwrap` changes so security updates still apply.
+- `/etc/apparmor.d/tack-bwrap`, a narrow profile that only allows user namespaces for
+  that copy, loaded with `apparmor_parser -r`. Ubuntu's own profile is never touched.
+
+Claude agents then get `/usr/local/libexec/tack` at the front of `PATH`, so Claude Code
+finds that `bwrap`. This runs in `tack host check`/`tack host add`, at `tack host serve`
+startup, and before a local Claude agent starts; it does nothing on other systems. If
+passwordless sudo is not available, the `claude sandbox` check fails with the exact
+commands; run them once yourself:
+
+```bash
+sudo mkdir -p /usr/local/libexec/tack
+sudo install -o root -g root -m 0755 /usr/bin/bwrap /usr/local/libexec/tack/bwrap
+sudo tee /etc/apparmor.d/tack-bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+profile tack-bwrap /usr/local/libexec/tack/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/tack-bwrap>
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/tack-bwrap
+```
+
 Desktop tools are optional and only matter on a machine with a display: `wl-copy`
 (`wl-clipboard`), `xclip` or `xsel` for copying links, and `xdg-open` (`xdg-utils`) for
 opening URLs. [`agentSandbox.allowLocalBinding`](#agent-sandbox) has no effect on Linux.
