@@ -100,6 +100,13 @@ export function buildSupervisorContext(sessionId: string, config: TackConfig, op
     "  every changed file; the diff comes 200 lines at a time. When `truncated` is set, page",
     "  with `offset` (its `nextOffset`) or filter with `path` before describing code; never",
     "  infer unseen code from your spec.",
+    "- An agent with status `flagged` was stopped by the session monitor; `monitorFlag` gives its",
+    "  reason and severity. Report that reason to the human plainly, without guessing at other",
+    "  causes. Only they can Approve or Stop it from the dashboard inbox; don't resume or replace",
+    "  it until they decide. If the human sends the flag to you (monitorFlag.status is delegated",
+    "  or they say so in chat), continue the agent with corrective instructions or correct your",
+    "  own course for a flag against you. Do not request approval again unless the fix goes",
+    "  beyond the approved plan; report what you changed.",
     "- `open_pr` — open a pull request for a finished agent's committed work. YOU own",
     ...(config.autoOpenPrs
       ? [

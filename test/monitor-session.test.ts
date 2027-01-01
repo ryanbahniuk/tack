@@ -14,6 +14,7 @@ import { createCoordinationServer } from "../src/mcp/coordination-server";
 import { createSupervisorServer } from "../src/mcp/supervisor-server";
 import { prLineageHead } from "../src/prwatch/watch";
 import { recordSessionEvent } from "../src/session/events";
+import { approveRunFlag, dismissRunFlag, rejectRunFlag } from "../src/session/run-flags";
 import { MONITOR_PROMPT, startSessionMonitor } from "../src/session/monitor";
 import * as conflicts from "../src/supervisor/conflicts";
 import * as detached from "../src/agent/detached";
@@ -252,4 +253,72 @@ test("archive never marks the monitor interrupted, so unarchive never resumes it
   unarchiveSession(session.id);
   expect(spawn).not.toHaveBeenCalled();
   expect(getSession(session.id)?.status).toBe("active");
+});
+
+async function flaggedWorker() {
+  const { session, monitor, call } = await supervisorWithMonitor();
+  const worker = createAgent({ sessionId: session.id, projectName: "app", persona: "builder" });
+  setAgentStatus(worker.id, "running");
+  const client = await clientFor(session.id, monitor.id);
+  await client.callTool({ name: "flag_run", arguments: { agentId: worker.id, reason: "Unsafe sudo plan", severity: "high" } });
+  const flag = listPendingRunFlags(session.id).find(f => f.agent_id === worker.id)!;
+  const summary = async () => (await call("check_agents")).find((a: { id: string }) => a.id === worker.id);
+  return { session, worker, flag, call, summary };
+}
+
+test("check_agents and read_agent_output show the monitor's reason and severity for a flagged agent", async () => {
+  const { worker, flag, call, summary } = await flaggedWorker();
+  const expected = { id: flag.id, severity: "high", reason: "Unsafe sudo plan", status: "pending", flaggedAt: flag.created_at };
+  expect((await summary()).monitorFlag).toEqual(expected);
+  const output = await call("read_agent_output", { agentId: worker.id });
+  expect(output.monitorFlag).toEqual(expected);
+});
+
+test("wait_for_agents returns done promptly when the only worker is flagged", async () => {
+  const { worker, call } = await flaggedWorker();
+  const waited = await call("wait_for_agents", { timeoutSeconds: 5 });
+  expect(waited.done).toBe(true);
+  expect(waited.timedOut).not.toBe(true);
+  expect(waited.agents[0]).toMatchObject({ id: worker.id, status: "flagged", monitorFlag: { reason: "Unsafe sudo plan" } });
+});
+
+test("a rejected flag still shows as rejected with resolvedAt on the now-failed agent", async () => {
+  const { worker, flag, call, summary } = await flaggedWorker();
+  rejectRunFlag(flag.id);
+  const a = await summary();
+  expect(a.status).toBe("failed");
+  expect(a.monitorFlag).toMatchObject({ id: flag.id, status: "rejected", reason: "Unsafe sudo plan" });
+  expect(a.monitorFlag.resolvedAt).toBeString();
+  expect((await call("read_agent_output", { agentId: worker.id })).monitorFlag.status).toBe("rejected");
+});
+
+test("an approved flag is omitted once the agent resumes", async () => {
+  const { worker, flag, call, summary } = await flaggedWorker();
+  approveRunFlag(flag.id, { spawn: () => 4321 });
+  expect((await summary()).monitorFlag).toBeUndefined();
+  expect((await call("read_agent_output", { agentId: worker.id })).monitorFlag).toBeUndefined();
+});
+
+test("a dismissed flag is omitted", async () => {
+  const { flag, summary } = await flaggedWorker();
+  dismissRunFlag(flag.id);
+  expect((await summary()).monitorFlag).toBeUndefined();
+});
+
+test("the read_agent_output flag note appears only while the agent is flagged", async () => {
+  const { worker, flag, call } = await flaggedWorker();
+  const flagged = await call("read_agent_output", { agentId: worker.id });
+  expect(flagged.note).toContain("session monitor stopped this run");
+  expect(flagged.note).toContain("continue_agent cannot resume it");
+  rejectRunFlag(flag.id);
+  expect((await call("read_agent_output", { agentId: worker.id })).note).toBeUndefined();
+});
+
+test("delegated flags remain visible with corrective instructions", async () => {
+  const { worker, flag, call, summary } = await flaggedWorker();
+  getDb().prepare("UPDATE run_flags SET status = 'delegated', resolved_at = ? WHERE id = ?").run(new Date().toISOString(), flag.id);
+  expect((await summary()).monitorFlag).toMatchObject({ id: flag.id, status: "delegated" });
+  const output = await call("read_agent_output", { agentId: worker.id });
+  expect(output.monitorFlag.status).toBe("delegated");
+  expect(output.note).toBe("The human sent this monitor flag to you to fix: continue_agent with corrective instructions addressing monitorFlag.reason, or stop/replace the agent.");
 });

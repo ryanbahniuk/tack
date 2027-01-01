@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { TackConfig } from "../config/schema";
 import { resolveModel } from "../config/load";
-import { getAgent, isMonitorAgent, isPrFixAgent, getDb, getSession, listSessionPrs, type AgentStatus } from "../db";
+import { getAgent, latestRunFlagForAgent, isMonitorAgent, isPrFixAgent, getDb, getSession, listSessionPrs, type AgentStatus } from "../db";
 import { writeContinuationPrompt } from "../artifacts/store";
 import { checkModelOffered } from "../runtimes/availability";
 import { uuid } from "../util/id";
@@ -22,8 +22,9 @@ export function prepareContinuation(sessionId: string, agentId: string, prompt: 
   // Review agents may answer follow-up questions in the same conversation.
   if (isPrFixAgent(agent)) throw new Error("fixer agents cannot be continued directly; use fix_pr.");
   if (agent.workspace_type === "screenshot") throw new Error("Screenshot agents cannot be continued; run screenshot_pr again.");
-  if (agent.status !== "done" && agent.status !== "failed")
-    throw new Error(`Agent is ${agent.status}; use wait_for_agents before continue_agent (only done/failed agents qualify).`);
+  const delegated = agent.status === "flagged" && latestRunFlagForAgent(agent.id)?.status === "delegated";
+  if (agent.status !== "done" && agent.status !== "failed" && !delegated)
+    throw new Error(`Agent is ${agent.status}; use wait_for_agents before continue_agent (done/failed agents qualify, as do flagged agents once the human sends the flag to the supervisor).`);
   if (listSessionPrs(sessionId).some(p => p.agent_id === agentId && ["open", "draft"].includes(p.state ?? "")))
     throw new Error("Agent already has an open PR; use fix_pr.");
   if (!agent.resume_ref) throw new Error("Agent has no resume_ref; use spawn_agent.");
@@ -34,7 +35,7 @@ export function prepareContinuation(sessionId: string, agentId: string, prompt: 
     throw new Error("Conversations cannot cross runtimes; use spawn_agent.");
   const offered = agent.placement === "remote" ? { ok: true as const } : checkModelOffered(config, model);
   if (!offered.ok) throw new Error(`Refusing to continue: ${offered.message}`);
-  if (!queueContinuation(sessionId, agentId, prompt, model.key, ["done", "failed"]))
+  if (!queueContinuation(sessionId, agentId, prompt, model.key, delegated ? ["flagged"] : ["done", "failed"]))
     throw new Error("Agent is already queued; use wait_for_agents before continue_agent.");
   return getAgent(agentId)!;
 }

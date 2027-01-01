@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readArtifact, writeRunFlagExcerpt } from "../artifacts/store";
 import { queueContinuation } from "../agent/continue";
@@ -6,6 +7,7 @@ import {
   createRunFlag,
   getAgent,
   getRunFlag,
+  getSession,
   isMonitorAgent,
   isPrFixAgent,
   resolveRunFlag,
@@ -16,6 +18,7 @@ import {
   type RunFlagRow,
 } from "../db";
 import { recentEventExcerpt } from "./events";
+import { tmuxHasSession, tmuxSendKeys, tmuxSessionName } from "./tmux";
 import { stopAgent } from "./lifecycle";
 
 export const FLAG_APPROVED_INSTRUCTION = "A human reviewed the monitor's flag and approved; continue your task.";
@@ -84,4 +87,23 @@ export function rejectRunFlag(flagId: string): void {
 export function dismissRunFlag(flagId: string): void {
   pendingFlag(flagId);
   if (!resolveRunFlag(flagId, "dismissed")) throw new Error("Pending run flag not found.");
+}
+
+export function supervisorFlagMessage(flag: RunFlagRow, note?: string): string {
+  const message = flag.agent_id === SUPERVISOR_FLAG_TARGET
+    ? `The monitor flagged your own actions (${flag.severity}): ${flag.reason}. The human reviewed the monitor's flag and sent it to you to fix and correct. Please correct course.`
+    : `The human reviewed the monitor's flag for agent ${flag.agent_id} (${flag.severity}): ${flag.reason}, and sent it to you to fix and correct. The agent is stopped; continue_agent with corrective instructions that address the reason, or stop or replace it if the work is unsalvageable.`;
+  return `${message}${note ? ` Human note: ${note}` : ""}`.replace(/[\r\n]+/g, " ");
+}
+
+export function delegateRunFlag(flagId: string, note?: string, deps: { spawn?: typeof spawnSync } = {}): { agentId: string } {
+  const flag = pendingFlag(flagId);
+  const session = getSession(flag.session_id);
+  const spawn = deps.spawn ?? spawnSync;
+  if (!session || !tmuxHasSession(tmuxSessionName(flag.session_id), spawn)) throw new Error("supervisor is not live · o to open");
+  if (session.awaiting_input_at) throw new Error("supervisor is waiting on you; answer it first");
+  if (!tmuxSendKeys(session.id, [supervisorFlagMessage(flag, note)], { literal: true, spawn }) || !tmuxSendKeys(session.id, ["Enter"], { spawn }))
+    throw new Error("could not send to supervisor");
+  if (!resolveRunFlag(flagId, "delegated")) throw new Error("Pending run flag not found.");
+  return { agentId: flag.agent_id };
 }

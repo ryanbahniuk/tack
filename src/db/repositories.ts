@@ -2199,7 +2199,7 @@ export interface RunFlagRow {
   agent_id: string;
   reason: string;
   severity: string;
-  status: "pending" | "approved" | "rejected" | "dismissed";
+  status: "pending" | "approved" | "rejected" | "dismissed" | "delegated";
   /** Short transcript excerpt of the flagged run's recent events, for the inbox. */
   excerpt_ref: string | null;
   created_at: string;
@@ -2225,6 +2225,10 @@ export function getRunFlag(id: string): RunFlagRow | null {
   return (getDb().prepare(`SELECT * FROM run_flags WHERE id = ?`).get(id) as RunFlagRow | null) ?? null;
 }
 
+export function latestRunFlagForAgent(agentId: string): RunFlagRow | null {
+  return (getDb().prepare(`SELECT * FROM run_flags WHERE agent_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(agentId) as RunFlagRow | null) ?? null;
+}
+
 export function listPendingRunFlagsBySession(sessionIds: readonly string[]): Map<string, RunFlagRow[]> {
   const out = new Map<string, RunFlagRow[]>();
   if (!sessionIds.length) return out;
@@ -2239,7 +2243,7 @@ export function listPendingRunFlags(sessionId: string): RunFlagRow[] {
     .all(sessionId) as RunFlagRow[];
 }
 
-export function resolveRunFlag(id: string, status: "approved" | "rejected" | "dismissed"): boolean {
+export function resolveRunFlag(id: string, status: "approved" | "rejected" | "dismissed" | "delegated"): boolean {
   return getDb().prepare(`UPDATE run_flags SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
     .run(status, nowIso(), id).changes > 0;
 }

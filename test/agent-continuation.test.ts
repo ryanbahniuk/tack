@@ -17,7 +17,7 @@ import { ConfigSchema, type Model, type TackConfig } from "../src/config/schema"
 import * as configLoad from "../src/config/load";
 import { migrate } from "../src/db/migrate";
 import {
-  approveSessionPlan, createAgent, createSession, deleteSession, getAgent, getDb, listSessionPrs,
+  approveSessionPlan, createAgent, createRunFlag, resolveRunFlag, createSession, deleteSession, getAgent, getDb, listSessionPrs,
   listPrFixAgents, listPrFixRuns, listAgentPrFeedback, listUnassignedPrFeedback, listPrFeedback, insertBaselinePrFeedback, insertPrFeedback, assignPrFeedback, recordPrFeedbackDecision, markPrFeedbackHandled, setSessionPrStatus, markAgentPostFixed, setAgentCost, setAgentResumeRef, setAgentError, setAgentStatus, setAgentUsage, setAgentWorktree, upsertSessionPr,
 } from "../src/db";
 import { readArtifact, writePrDescription, readPrDescription, writePrFeedbackArtifact } from "../src/artifacts/store";
@@ -589,4 +589,13 @@ test("a fresh run resets only the record's own worktree to the PR head, once per
   expect(third).toMatchObject({ lineage: "fresh", agent: { worktree_path: own, diff_base: "pr-head" } });
   expect(reset).toHaveBeenCalledTimes(2);
   expect(listPrFixAgents(pr.id).map(r => r.id)).toEqual([first.agent.id]);
+});
+
+test("continue_agent accepts a delegated flag but refuses a pending flag", () => {
+  const { session, config, a } = fixture();
+  setAgentStatus(a.id, "flagged");
+  const flag = createRunFlag({ sessionId: session.id, agentId: a.id, reason: "Fix it", severity: "high" });
+  expect(() => prepareContinuation(session.id, a.id, "Correct it", config)).toThrow("human sends the flag");
+  resolveRunFlag(flag.id, "delegated");
+  expect(prepareContinuation(session.id, a.id, "Correct it", config).status).toBe("pending");
 });

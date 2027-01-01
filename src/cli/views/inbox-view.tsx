@@ -3,7 +3,7 @@ import { Box, Text, useInput } from "ink";
 import { answerSession, type SessionAnswer } from "../../session/answer";
 import { tmuxCapturePane } from "../../session/tmux";
 import { Inbox, inboxAnsweredAt, inboxAnsweredIds, inboxDetail, inboxItems, inboxKey, pruneInboxAnswered, waitingScreenshot, type InboxAnswered } from "../inbox";
-import { approveRunFlag, dismissRunFlag, rejectRunFlag } from "../../session/run-flags";
+import { approveRunFlag, delegateRunFlag, dismissRunFlag, rejectRunFlag } from "../../session/run-flags";
 import { SUPERVISOR_FLAG_TARGET } from "../../db";
 import { INBOX_HINT, focusHint } from "../dashboard-focus";
 import { useSessionActions } from "./actions";
@@ -20,7 +20,7 @@ export function InboxView({ config, host, initialNotice }: ViewProps) {
   const pending = inboxItems(rows);
   const selected = pending.find(v => inboxKey(v) === state.inboxId) ?? pending[0];
   const selectedKey = selected ? inboxKey(selected) : null;
-  const [typing, setTyping] = useState<"feedback" | "reply" | null>(null);
+  const [typing, setTyping] = useState<"feedback" | "reply" | "delegate" | null>(null);
   const [text, setText] = useState("");
   const [status, setStatus] = useState<{ id: string; text: string; at: number } | null>(null);
   const [answered, setAnswered] = useState<InboxAnswered>(() => new Map());
@@ -65,7 +65,11 @@ export function InboxView({ config, host, initialNotice }: ViewProps) {
     if (typing) {
       if (key.escape) { setTyping(null); setText(""); return; }
       if (key.return) {
-        if (selected?.session.awaiting_input_at) {
+        if (typing === "delegate" && selected?.flag) {
+          try { delegateRunFlag(selected.flag.id, text.trim() || undefined); setStatus({ id: selectedKey!, text: "sent to supervisor", at: Date.now() }); }
+          catch (error) { setStatus({ id: selectedKey!, text: (error as Error).message, at: Date.now() }); }
+          refresh();
+        } else if (selected?.session.awaiting_input_at) {
           const session = selected.session;
           const answer: SessionAnswer = typing === "feedback" ? { kind: "plan", accept: false, feedback: text } : { kind: "text", text };
           record(session.id, session.awaiting_input_at!, answerSession(session.id, { reason: session.awaiting_reason!, awaitingAt: session.awaiting_input_at! }, answer));
@@ -94,6 +98,7 @@ export function InboxView({ config, host, initialNotice }: ViewProps) {
       if (input === "o" || key.return) return host.handoff({ kind: "resume", id: session.id });
       if (input === " ") { setExpandedId(v => v === selectedKey ? null : selectedKey); setScroll(0); return; }
       if (key.ctrl && (input === "d" || input === "u")) { if (expandedId === selectedKey) setScroll(v => Math.max(0, v + (input === "d" ? 5 : -5))); return; }
+      if (input === "f") return setTyping("delegate");
       if (input === "y" && !supervisorFlag) return act(() => `approved · ${approveRunFlag(flag.id).outcome}`);
       if (input === "x" && !supervisorFlag) return act(() => { rejectRunFlag(flag.id); return `stopped ${flag.agent_id}`; });
       if (input === "d" && supervisorFlag) return act(() => { dismissRunFlag(flag.id); return "dismissed"; });
@@ -139,7 +144,7 @@ export function InboxView({ config, host, initialNotice }: ViewProps) {
         capture={capture}
         scroll={scroll}
         status={selectedAnsweredAt !== null && Date.now() - selectedAnsweredAt >= 3000 ? "still waiting · o to open" : status && status.id === selectedKey ? status.text : ""}
-        typing={typing ? text : null}
+        typing={typing ? `${typing === "delegate" ? "note for supervisor (optional): " : ""}${text}` : null}
         answeredIds={inboxAnsweredIds(answered, pending.map(v => v.session))}
       />
       <Footer lines={footer} columns={size.columns} confirming={false} />
