@@ -313,3 +313,12 @@ test("the read_agent_output flag note appears only while the agent is flagged", 
   rejectRunFlag(flag.id);
   expect((await call("read_agent_output", { agentId: worker.id })).note).toBeUndefined();
 });
+
+test("delegated flags remain visible with corrective instructions", async () => {
+  const { worker, flag, call, summary } = await flaggedWorker();
+  getDb().prepare("UPDATE run_flags SET status = 'delegated', resolved_at = ? WHERE id = ?").run(new Date().toISOString(), flag.id);
+  expect((await summary()).monitorFlag).toMatchObject({ id: flag.id, status: "delegated" });
+  const output = await call("read_agent_output", { agentId: worker.id });
+  expect(output.monitorFlag.status).toBe("delegated");
+  expect(output.note).toBe("The human sent this monitor flag to you to fix: continue_agent with corrective instructions addressing monitorFlag.reason, or stop/replace the agent.");
+});

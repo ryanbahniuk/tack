@@ -74,7 +74,7 @@ export function inboxReasonLabel(reason: string | null): string {
 export function inboxHint(reason: string | null, detail: AwaitingDetail | null, expanded = false, screenshot?: { prNumber: number | null }): string {
   const toggle = `space ${expanded ? "collapse" : "expand"}`;
   if (reason === "screenshot" || detail?.kind === "screenshot") return `enter/a attach · ${toggle}`;
-  if (detail?.kind === "flag") return detail.agentId === SUPERVISOR_FLAG_TARGET ? `d dismiss · ${toggle} · o open` : `y approve · x stop · ${toggle} · o open`;
+  if (detail?.kind === "flag") return detail.agentId === SUPERVISOR_FLAG_TARGET ? `d dismiss · f send to supervisor · ${toggle} · o open` : `y approve · x stop · f send to supervisor · ${toggle} · o open`;
   const suffix = screenshot ? ` · a screenshot #${screenshot.prNumber ?? "?"}` : "";
   return inboxPromptHint(reason, detail, expanded, toggle) + suffix;
 }
