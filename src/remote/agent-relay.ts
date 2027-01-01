@@ -7,6 +7,7 @@ export async function runAgentRelay(path: string): Promise<void> {
   if (!info || typeof info !== "object" || !("fixer" in info) || typeof info.fixer !== "boolean") throw new Error("Invalid relay metadata");
   const coordination = createCoordinationServer("", "", {
     fixer: info.fixer,
+    monitor: "monitor" in info && info.monitor === true,
     relay: async (tool, args) => await relayRequest(path, { method: "coord", tool, args }) as { content: Array<{ type: "text"; text: string }> },
   });
   await coordination.server.connect(new StdioServerTransport());

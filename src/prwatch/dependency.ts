@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { runGhAt } from "../projects/github-exec";
 
 export type Ecosystem = "ruby" | "node" | "python" | "go";
 export type Manifests = Record<string, string>;
@@ -42,11 +42,11 @@ export function tagVersion(tag: string, pkg: string): string | null {
   return /^\d+(?:\.\d+)*(?:\+[\w.-]+)?$/.test(value) ? value : null;
 }
 export type GhRunner = (args: string[], cwd: string) => Promise<string>;
-export const runGh: GhRunner = (args, cwd) => new Promise((resolve, reject) => {
-  const child = spawn("gh", args, { cwd }); let out = "", err = "";
-  child.stdout.on("data", c => out += c); child.stderr.on("data", c => err += c);
-  child.on("error", reject); child.on("close", code => code === 0 ? resolve(out) : reject(new Error(err)));
-});
+export const runGh: GhRunner = async (args, cwd) => {
+  const { code, stdout, stderr } = await runGhAt(cwd, args);
+  if (code !== 0) throw new Error(stderr);
+  return stdout;
+};
 export type Release = { tag: string; version: string };
 /** `tagged` says whether the repository publishes version tags for the package at
  * all; a listing failure counts as tagged so a transient error can't make a tagging

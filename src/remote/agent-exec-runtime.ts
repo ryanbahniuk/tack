@@ -9,6 +9,7 @@ import { resolveSandboxPaths, pruneDescendants } from "../config/sandbox-paths";
 import { claudeReadDenies } from "../config/claude-policy";
 import { blockedTlsTrust } from "../config/tls-trust";
 import { unreadablePathDirs } from "../config/path-access";
+import { writeContextFile } from "../artifacts/store";
 import { buildAgentContext, type AgentContextParts } from "../context/build";
 import { prependPath, resolveNvmNodeBin } from "../agent/node-toolchain";
 import { runAgentTask, stopTask, TASK_TIMEOUT_MS } from "../agent/task";
@@ -19,13 +20,14 @@ import { idKeys } from "../runtimes/pricing-sync";
 import { freshAgentEnv } from "../runtimes/gateway";
 import { worktreeGitPaths } from "../worktree/git-paths";
 import { parkPrimary } from "../worktree/worktree";
-import { cleanupAgentSession, prepareAgentWorktree, runGit } from "./agent-worktree";
+import { cleanupAgentSession, isScratch, prepareAgentWorktree, prepareScratchDir, runGit } from "./agent-worktree";
 import { localHello, serveAgentExec, type AgentExecDeps } from "./agent-exec";
 import { ensureProjectByRepo } from "./materialize";
 import { startAgentRelaySocket } from "./relay";
 
 const ContextInputsSchema = z.object({
   sharedContext: z.string().optional(), review: z.boolean().optional(), prFix: z.boolean().optional(), bootConfigured: z.boolean().optional(),
+  monitor: z.object({ context: z.string() }).optional(),
   persona: z.object({ name: z.string(), description: z.string() }).optional(),
   reviewedAgent: z.object({ id: z.string(), branch: z.string(), base: z.string() }).optional(),
   reviewedPr: z.object({ number: z.number().nullable(), url: z.string(), headBranch: z.string(), base: z.string() }).optional(),
@@ -56,7 +58,11 @@ export function createAgentExecDeps(options: AgentExecRuntimeOptions = {}): Agen
       return localHello(hostname(), runtimes);
     },
     ensureProject: async project => { projectName = project.name; return (options.ensureProject ?? ensureProjectByRepo)(project); },
-    prepare: async (repo, frame) => { sessionId = frame.sessionId; agentId = frame.agentId; return prepareAgentWorktree(repo, frame, { root: options.worktreesDir }); },
+    prepare: async (repo, frame) => {
+      sessionId = frame.sessionId; agentId = frame.agentId;
+      if (frame.worktree.kind === "scratch") return prepareScratchDir(frame, options.worktreesDir);
+      return prepareAgentWorktree(repo!, frame, { root: options.worktreesDir });
+    },
     cleanup: async id => {
       const config = await load();
       try { cleanupAgentSession(config.projects.map(project => project.path), id, options.worktreesDir); }
@@ -92,7 +98,10 @@ export function createAgentExecDeps(options: AgentExecRuntimeOptions = {}): Agen
       const node = resolveNvmNodeBin(worktree.worktreePath);
       const env = node ? { PATH: prependPath(process.env, node.bin).PATH } : undefined;
       const denies = frame.model.runtime === "claude" ? claudeReadDenies() : [];
-      const contextFile = buildAgentContext({ ...contextInputs, sessionId, agentId, projectName, runtime: frame.model.runtime, sandbox: human, gitPaths,
+      const scratch = isScratch(worktree);
+      if (scratch && !contextInputs.monitor) throw new Error("A scratch run needs monitor context");
+      if (scratch && (frame.posture.access !== "read" || frame.posture.network !== "none")) throw new Error("A scratch run must be read-only with no network");
+      const contextFile = scratch ? writeContextFile(sessionId, `${agentId}.md`, contextInputs.monitor!.context) : buildAgentContext({ ...contextInputs, sessionId, agentId, projectName, runtime: frame.model.runtime, sandbox: human, gitPaths,
         unmatchedSandboxPatterns: resolvedSandbox.unmatched, tooBroadSandboxPatterns: resolvedSandbox.tooBroad, claudeReadDenies: denies,
         tlsTrustBlocked: frame.model.runtime === "claude" ? blockedTlsTrust(denies) : [],
         pathUnreadable: frame.model.runtime === "claude" ? unreadablePathDirs([...sandbox.readPaths, ...sandbox.writePaths], env ?? process.env) : undefined,
@@ -106,6 +115,7 @@ export function createAgentExecDeps(options: AgentExecRuntimeOptions = {}): Agen
       writeFileSync(logPath, "");
       const relay = await startAgentRelaySocket(socketPath, {
         fixer: contextInputs.prFix,
+        monitor: scratch,
         forward: async request => {
           const id = crypto.randomUUID();
           return new Promise((resolve, reject) => {
@@ -164,8 +174,9 @@ export function createAgentExecDeps(options: AgentExecRuntimeOptions = {}): Agen
         flushLog();
         const lastLog = logDecoder.decode(); if (lastLog) emit({ type: "log", chunk: lastLog });
         for (const [id, waiter] of pending) { pending.delete(id); waiter.reject(new Error("Run ended")); }
-        try { await relay.close(); } finally { parkPrimary(worktree.worktreePath, worktree.branch, agentId); }
+        try { await relay.close(); } finally { if (!scratch) parkPrimary(worktree.worktreePath, worktree.branch, agentId); }
       }
+      if (scratch) return { ok, headSha: "" };
       const headSha = runGit(worktree.worktreePath, ["rev-parse", "HEAD"]);
       runGit(worktree.worktreePath, ["checkout", "--detach", headSha]);
       return { ok, headSha };

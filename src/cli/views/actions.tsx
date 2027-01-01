@@ -929,7 +929,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
       ? `Unarchive ${confirm.id}${confirm.count ? ` and resume ${confirm.count} interrupted agent(s)` : ""}? (y/N)`
       : `Stop ${confirm.id} and its agents? (y/N)`) : null;
 
-  const warnings = [state.ghMissing ? "gh not found — PR status not updating" : "", state.jiraUnavailable ? "jira unavailable — ticket status not updating" : ""].filter(Boolean);
+  const warnings = [state.ghMissing ? "gh not found — PR status not updating" : "", state.jiraUnavailable ? "jira unavailable — ticket status not updating" : "", state.githubHostWarning ?? ""].filter(Boolean);
   const shownGlobal: RowStatus | null = globalStatus ?? (warnings.length ? { kind: "error", text: warnings.join(" · "), at: 0 } : null);
   const panelStatus = (sessionId: string): RowStatus | null => {
     const own = sessionStatus.get(sessionId);

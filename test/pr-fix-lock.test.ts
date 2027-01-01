@@ -3,7 +3,7 @@ import { acquirePrimaryLock, createAgent, createSession, deleteSession, getAgent
 import type { Project, TackConfig } from "../src/config/schema";
 import { primaryWorktreePath } from "../src/worktree/worktree";
 import * as worktree from "../src/worktree/worktree";
-import * as prs from "../src/projects/prs";
+import * as gitPush from "../src/projects/git-push";
 import { postFix } from "../src/prwatch/watch";
 
 function setup(placement: "local" | "remote", status: "done" | "failed") {
@@ -32,7 +32,7 @@ test("a completed remote PR fix holding the primary lock reaches push", async ()
   const head = spyOn(worktree, "worktreeHead").mockResolvedValue("new");
   const base = spyOn(worktree, "worktreeBase").mockResolvedValue("old");
   const sign = spyOn(worktree, "ensureSignedCommits").mockResolvedValue({ status: "skipped" });
-  const push = spyOn(prs, "pushBranch").mockResolvedValue({ ok: true });
+  const push = spyOn(gitPush, "pushBranch").mockResolvedValue({ ok: true });
   try {
     await postFix(f.agent, f.pr, { path: "/tmp" } as Project, { prWatch: { autoPush: true, reply: false } } as TackConfig, () => {});
     expect(push).toHaveBeenCalledWith(f.agent.worktree_path!, "HEAD", "pr");

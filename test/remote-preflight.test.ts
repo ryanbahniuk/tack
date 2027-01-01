@@ -6,6 +6,7 @@ import { addHostToConfig } from "../src/config/edit";
 import { loadConfig } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
 import { remoteShellWord, sshArgs } from "../src/remote/client";
+import { REMOTE_PROTOCOL_VERSION } from "../src/remote/protocol";
 import { preflightHost, preflightScript, type SshRunner } from "../src/remote/preflight";
 import { fakeHello, host } from "./remote-fake";
 
@@ -37,7 +38,7 @@ test("preflight reports ssh failures and incompatible versions", async () => {
     transport: fakeHello({ protocolVersion: 1, claude: true }),
   });
   expect(old.ok).toBe(false);
-  expect(old.checks.at(-1)).toMatchObject({ label: "agent exec", ok: false, detail: "remote protocol 1, local 3" });
+  expect(old.checks.at(-1)).toMatchObject({ label: "agent exec", ok: false, detail: `remote protocol 1, local ${REMOTE_PROTOCOL_VERSION}` });
 });
 
 test("missing remote tack suggests the release installer and explicit binary path", async () => {

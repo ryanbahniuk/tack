@@ -85,12 +85,12 @@ import {
   anyAllowedAuthor,
   postIssueComment,
   postReviewThreadReply,
-  pushBranch,
   toMergeable,
   type PrFeedbackItem,
   type PrStatus,
 } from "../projects/prs";
-import { ensureSignedCommits, commitWorktreeAsync, fastForwardPrWorktree, primaryWorktreePath, resetPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
+import { pushToPr } from "../projects/github-exec";
+import { commitWorktreeAsync, fastForwardPrWorktree, primaryWorktreePath, resetPrWorktree, worktreeBase, worktreeHead } from "../worktree/worktree";
 import { buildPrFixPrompt } from "./prompt";
 import { recordSessionEvent } from "../session/events";
 import { probeCommitCi, scanReleases } from "./dependency";
@@ -1042,14 +1042,14 @@ async function postFixImpl(
     catch (err) { log(`${tag}: clearing description proposal failed: ${(err as Error).message}`); }
   };
 
-  const signingFailure = (reason: string, detail: string) => {
+  const signingFailure = (reason: string, detail: string, remedy = "Unlock your signing agent (e.g. 1Password)") => {
     if (!agent.finished_at || Date.now() - Date.parse(agent.finished_at) < SIGNATURE_RETRY_WINDOW_MS) {
-      const waiting = `Waiting for commit signing: ${reason}. Unlock your signing agent (e.g. 1Password); Tack retries automatically.`;
+      const waiting = `Waiting for commit signing: ${reason}. ${remedy}; Tack retries automatically.`;
       setAgentFixOutcome(agent.id, "awaiting_signature");
       setAgentError(agent.id, waiting);
       return log(`${tag}: ${waiting}`);
     }
-    const message = `Cannot push ${agent.branch}: ${detail}. Unlock your signing agent and retry with fix_pr.`;
+    const message = `Cannot push ${agent.branch}: ${detail}. ${remedy === "Unlock your signing agent (e.g. 1Password)" ? "Unlock your signing agent" : remedy} and retry with fix_pr.`;
     clearProposal();
     for (const f of items) {
       markPrFeedbackHandled(f.id, { decision: "failed" });
@@ -1095,11 +1095,15 @@ async function postFixImpl(
     const base = agent.diff_base ?? await worktreeBase(project.path, agent.branch);
     if (head && head !== base) {
       if (config.prWatch.autoPush) {
-        const signing = await ensureSignedCommits(agent.worktree_path, agent.branch);
-        if (signing.status === "error") {
-          return signingFailure(signing.error, `re-signing ${signing.unsigned} unsigned commit(s) failed: ${signing.error}`);
+        const push = await pushToPr({
+          config, project, repoPath: agent.worktree_path, localRef: agent.branch, localPushRef: "HEAD", remoteBranch: pr.head_branch,
+          sessionId: pr.session_id, id: agent.id,
+          remoteAgent: agent.placement === "remote" ? { sessionId: pr.session_id, agentId: agent.id } : undefined,
+        });
+        if (!push.ok && push.signingError) {
+          if (push.where === "box") return signingFailure(`the devbox's commit signing failed: ${push.signingError}`, `re-signing on the devbox failed: ${push.signingError}`, "Check git signing on the devbox");
+          return signingFailure(push.signingError, push.signingError);
         }
-        const push = await pushBranch(agent.worktree_path, "HEAD", pr.head_branch);
         if (!push.ok) {
           // Someone moved the PR branch since we forked (or the remote refused).
           // Never force: release the items so the next tick re-forks off the new head.

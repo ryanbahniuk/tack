@@ -83,6 +83,8 @@ export const HostSchema = z.strictObject({
   remoteTackBin: z.string().min(1).optional(),
   /** Sandbox paths on the agent host. */
   sandbox: AgentSandboxSchema.optional(),
+  /** Background duties that run their outside work on this box. Only `hosts[0]` is honored. */
+  duties: z.strictObject({ github: z.boolean().default(false), monitor: z.boolean().default(false) }).optional(),
 });
 export type HostConfig = z.infer<typeof HostSchema>;
 
@@ -232,7 +234,7 @@ export type Runtimes = z.infer<typeof RuntimesSchema>;
  */
 /** `toolTimeoutSec` is Tack-internal (never user config): a per-call budget for slow
  * Tack tools such as a screenshot agent's `boot_app`, for runtimes that cap MCP calls. */
-export type McpStdioServer = { name: string; command: string; args: string[]; env?: Record<string, string>; toolTimeoutSec?: number };
+export type McpStdioServer = { name: string; command: string; args: string[]; env?: Record<string, string>; host?: string; toolTimeoutSec?: number };
 export type McpHttpServer = { name: string; url: string; headers?: Record<string, string> };
 export type McpServer = McpStdioServer | McpHttpServer;
 
@@ -255,6 +257,7 @@ export const McpServerSchema = z
     command: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
     env: z.record(z.string(), z.string()).optional(),
+    host: z.string().min(1).optional(),
     url: httpUrl.optional(),
     headers: z.record(z.string(), z.string()).optional(),
   })
@@ -263,15 +266,15 @@ export const McpServerSchema = z
       ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" sets both command and url; use command for a stdio server or url for an HTTP server, not both` });
     else if (s.command === undefined && s.url === undefined)
       ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" needs either command (stdio) or url (HTTP)` });
-    else if (s.url !== undefined && (s.args !== undefined || s.env !== undefined))
-      ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" is an HTTP server; args and env apply only to command-based servers` });
+    else if (s.url !== undefined && (s.args !== undefined || s.env !== undefined || s.host !== undefined))
+      ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" is an HTTP server; args, env and host apply only to command-based servers` });
     else if (s.command !== undefined && s.headers !== undefined)
       ctx.addIssue({ code: "custom", message: `MCP server "${s.name}" is a command-based server; headers apply only to url-based servers` });
   })
   .transform((s): McpServer =>
     s.url !== undefined
       ? { name: s.name, url: s.url, ...(s.headers ? { headers: s.headers } : {}) }
-      : { name: s.name, command: s.command!, args: s.args ?? [], ...(s.env ? { env: s.env } : {}) },
+      : { name: s.name, command: s.command!, args: s.args ?? [], ...(s.env ? { env: s.env } : {}), ...(s.host ? { host: s.host } : {}) },
   );
 
 const panePercent = z.number().int().min(1).max(99).optional();

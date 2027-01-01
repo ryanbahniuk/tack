@@ -10,15 +10,18 @@ import {
   getSession,
   getSessionFeedCursor,
   listRecentSessionEvents,
+  listRemoteHosts,
   listSessionEvents,
   releaseAgentPid,
   setAgentActivity,
   setAgentCost,
   setAgentError,
   setAgentPid,
+  setAgentPlacement,
   setAgentResumeRef,
   setAgentStatus,
   setAgentUsage,
+  saveRemoteHost,
   setSessionFeedCursor,
   type AgentRow,
 } from "../db";
@@ -26,6 +29,8 @@ import { LOGS_DIR } from "../paths";
 import { isAlive, selfCommand, selfInvocation } from "../process/self";
 import { billingSource, resolveModelRuntime, routedPricing, selectRuntime, type AgentEvent } from "../runtimes";
 import type { RunOptions } from "../runtimes/types";
+import { decidePlacement } from "../agent/placement";
+import { RemoteBackend, RemoteStageError, type RemoteBackendOptions } from "../agent/remote-backend";
 import { prepareSessionMonitor, sessionMonitor } from "../session/monitor";
 import { uuid } from "../util/id";
 import { ingestSupervisorTranscript } from "./supervisor-feed";
@@ -103,46 +108,82 @@ function defaultDeps(config: TackConfig, signal: AbortSignal): MonitorDeps {
 
 /** One review pass over events after `afterId` up to `toId`. The read position
  * moves only when the pass succeeds. */
-export async function runMonitorPass(sessionId: string, monitorId: string, config: TackConfig, range: { afterId: number; toId: number }, deps: Pick<MonitorDeps, "run" | "bin" | "signal">): Promise<boolean> {
+export async function runMonitorPass(sessionId: string, monitorId: string, config: TackConfig, range: { afterId: number; toId: number }, deps: Pick<MonitorDeps, "run" | "bin" | "signal"> & { remote?: Pick<RemoteBackendOptions, "transport" | "git" | "url"> }): Promise<boolean> {
   const monitor = getAgent(monitorId);
   if (!monitor?.model) throw new Error(`Monitor ${monitorId} has no model`);
   const model = resolveModel(config, monitor.model);
   const persona = resolvePersona(config, monitor.persona ?? "monitor");
-  const contextFile = writeContextFile(sessionId, `${monitorId}.md`, `${MONITOR_INSTRUCTIONS}\n## Persona\n\n${persona.description}\n`);
+  const context = `${MONITOR_INSTRUCTIONS}\n## Persona\n\n${persona.description}\n`;
+  const contextFile = writeContextFile(sessionId, `${monitorId}.md`, context);
   const coordination = selfCommand(["__mcp", sessionId, monitorId]);
-  const resume = Boolean(monitor.resume_ref);
   const fromId = listSessionEvents(sessionId, { afterId: range.afterId, limit: 1 })[0]?.id ?? range.toId;
   setAgentActivity(monitorId, `reviewing events #${fromId}–#${range.toId}`);
-  let ok = false, lastError: string | null = null;
-  for await (const ev of deps.run({
-    prompt: monitorPassPrompt(range.afterId, fromId, range.toId),
-    cwd: monitorWorkDir(sessionId),
-    model,
-    routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
-    bin: deps.bin(config, monitor),
-    sessionRef: monitor.resume_ref ?? uuid(),
-    resume,
-    contextFile,
-    readOnly: true,
-    disallowShell: true,
-    agentSandbox: true,
-    mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args }],
-    logPath: join(LOGS_DIR, sessionId, `${monitorId}.log`),
-    signal: deps.signal,
-  })) {
-    switch (ev.type) {
-      case "session": setAgentResumeRef(monitorId, ev.ref); break;
-      case "usage":
-        setAgentUsage(monitorId, {
-          input: monitor.tokens_input + ev.input, output: monitor.tokens_output + ev.output,
-          cacheRead: monitor.cache_read + ev.cacheRead, cacheWrite: monitor.cache_write + ev.cacheWrite,
-        });
-        break;
-      case "cost": setAgentCost(monitorId, monitor.cost + ev.usd, ev.source); break;
-      case "error": lastError = ev.message; break;
-      case "done": ok = ev.ok; break;
+  const prompt = monitorPassPrompt(range.afterId, fromId, range.toId);
+  const logPath = join(LOGS_DIR, sessionId, `${monitorId}.log`);
+  const decision = decidePlacement(config, monitor, persona, {});
+  let backend: RemoteBackend | undefined;
+  if (decision.want === "remote") {
+    const host = decision.host;
+    let stage = "connect";
+    try {
+      const down = listRemoteHosts().find(h => h.name === host.name && h.status === "unreachable" && Date.now() - Date.parse(h.updated_at) < 60_000);
+      if (down) throw new RemoteStageError("connect", down.sync_error ?? "host recently unreachable");
+      const resumeHere = Boolean(monitor.resume_ref) && monitor.placement === "remote" && monitor.placement_host === host.name;
+      backend = new RemoteBackend({
+        host, sessionId, agentId: monitorId, repoPath: monitorWorkDir(sessionId), branch: "", worktree: { kind: "scratch" },
+        run: {
+          type: "run", prompt, model,
+          pricing: Object.fromEntries(config.models.filter(m => m.pricing && billingSource(m) === billingSource(model)).map(m => [m.id, m.pricing!])),
+          sessionRef: resumeHere ? monitor.resume_ref! : uuid(), resume: resumeHere, fork: false,
+          posture: { access: "read", network: "none" }, contextInputs: { monitor: { context } }, sandboxOverlay: {},
+        },
+        logPath, signal: deps.signal, ...deps.remote,
+      });
+      await backend.prepare();
+      saveRemoteHost({ name: host.name, status: "ok", error: null, info: null, seenAt: new Date().toISOString() });
+      if (monitor.placement !== "remote" || monitor.placement_host !== host.name || monitor.placement_reason) setAgentPlacement(monitorId, "remote", host.name, null);
+    } catch (error) {
+      backend?.close(); backend = undefined;
+      if (error instanceof RemoteStageError) stage = error.stage;
+      const message = error instanceof Error ? error.message : String(error);
+      if (stage === "connect" || stage === "hello" && /closed|ECONN|ssh/i.test(message)) saveRemoteHost({ name: host.name, status: "unreachable", error: message, info: null, seenAt: null });
+      setAgentPlacement(monitorId, "local", null, `fallback: ${stage}: ${message}`);
     }
-  }
+  } else if (monitor.placement === "remote") setAgentPlacement(monitorId, "local", null, decision.reason);
+  const current = getAgent(monitorId)!;
+  const resume = !backend && Boolean(current.resume_ref) && current.placement !== "remote";
+  let ok = false, lastError: string | null = null;
+  try {
+    for await (const ev of backend ? backend.run() : deps.run({
+      prompt,
+      cwd: monitorWorkDir(sessionId),
+      model,
+      routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
+      bin: deps.bin(config, monitor),
+      sessionRef: resume ? current.resume_ref! : uuid(),
+      resume,
+      contextFile,
+      readOnly: true,
+      disallowShell: true,
+      agentSandbox: true,
+      mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args }],
+      logPath,
+      signal: deps.signal,
+    })) {
+      switch (ev.type) {
+        case "session": setAgentResumeRef(monitorId, ev.ref); break;
+        case "usage":
+          setAgentUsage(monitorId, {
+            input: monitor.tokens_input + ev.input, output: monitor.tokens_output + ev.output,
+            cacheRead: monitor.cache_read + ev.cacheRead, cacheWrite: monitor.cache_write + ev.cacheWrite,
+          });
+          break;
+        case "cost": setAgentCost(monitorId, monitor.cost + ev.usd, ev.source); break;
+        case "error": lastError = ev.message; break;
+        case "done": ok = ev.ok; break;
+      }
+    }
+  } finally { backend?.close(); }
   if (ok) {
     setSessionFeedCursor(sessionId, MONITOR_CURSOR, String(range.toId));
     setAgentError(monitorId, null);

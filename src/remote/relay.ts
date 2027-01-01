@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 export const COORDINATION_RELAY_TOOLS = new Set([
   "read_shared_context", "list_agents", "propose_amendment", "report_review", "report_pr_description", "report_pr_feedback",
 ]);
+export const MONITOR_RELAY_TOOLS = new Set(["list_session_events", "read_event", "list_sandbox_denials", "flag_run"]);
 type RelayRequest = { method: "info" } | { method: "coord"; tool: string; args: unknown } | { method: "gate"; raw: string };
 type RelayResponse = { ok: true; result: unknown } | { ok: false; error: string };
 
@@ -12,6 +13,7 @@ export async function startAgentRelaySocket(path: string, handlers: {
   forward: (request: RelayRequest) => Promise<unknown>;
   runTask: (args: unknown) => Promise<unknown>;
   fixer?: boolean;
+  monitor?: boolean;
 }): Promise<{ close: () => Promise<void> }> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   rmSync(path, { force: true });
@@ -34,10 +36,10 @@ export async function startAgentRelaySocket(path: string, handlers: {
         try {
           const request: RelayRequest = JSON.parse(input.slice(0, newline));
           let result: unknown;
-          if (request.method === "info") result = { fixer: !!handlers.fixer };
+          if (request.method === "info") result = { fixer: !!handlers.fixer, monitor: !!handlers.monitor };
           else if (request.method === "gate" && typeof request.raw === "string") result = await handlers.forward(request);
-          else if (request.method === "coord" && request.tool === "run_task") result = await handlers.runTask(request.args);
-          else if (request.method === "coord" && COORDINATION_RELAY_TOOLS.has(request.tool)) result = await handlers.forward(request);
+          else if (request.method === "coord" && request.tool === "run_task" && !handlers.monitor) result = await handlers.runTask(request.args);
+          else if (request.method === "coord" && (handlers.monitor ? MONITOR_RELAY_TOOLS : COORDINATION_RELAY_TOOLS).has(request.tool)) result = await handlers.forward(request);
           else throw new Error("Relay method or tool is not allowed");
           response = { ok: true, result };
         } catch (error) { response = { ok: false, error: error instanceof Error ? error.message : String(error) }; }

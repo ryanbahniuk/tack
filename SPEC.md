@@ -1743,9 +1743,9 @@ projects support `auto` and `local`. Agent rows record `placement`, `placement_h
 `placement_reason` and `remote_worktree_path`; placement and fallback also record a
 session status event.
 
-The laptop launches `tack __agent-exec` over SSH stdio. Protocol v3 is NDJSON, with
+The laptop launches `tack __agent-exec` over SSH stdio. The protocol (v4) is NDJSON, with
 stdout reserved for frames. Laptop frames are `hello`, `ensure_project`, `prepare`,
-`run`, `rpc_result`, `cancel` and `cleanup`. Box frames are `hello` (including runtime
+`run`, `rpc_result`, `cancel` and `cleanup` (prepare also supports `scratch`, for the monitor). Box frames are `hello` (including runtime
 versions), `project`, `prepared`, `phase`, `event`, `log`, `rpc`, `finished` and
 `error`. Prepare supports fresh, PR, review PR, pushed branch and continuation. Each
 agent gets a box worktree and branch. Run sends the model and pricing, DB-derived
@@ -1774,7 +1774,55 @@ failure. Continuations stick to their placement when possible. Session archive a
 send best-effort box cleanup. An approximately 60-second hello health ping updates
 `remote_hosts`; dashboard badges, per-host counts and health read local state.
 
-`tack host add` and `tack host check` use the v3 hello. `tack host list` (alias `ls`) sends it to every configured host in parallel, records the result in `remote_hosts` (`ok`, `version-mismatch` or `unreachable`) and exits 1 unless all are `ok`; `--cached` reads the recorded state and `--json` prints it as JSON. `tack host serve` is optional
+### Duties on the box (protocol v4)
+
+`REMOTE_PROTOCOL_VERSION` is 4: the laptop and box must upgrade together, and `hello` uses
+`incompatibility()` on both channels. `tack host check` and `list` report v4. Everything below is
+opt-in; with the settings unset behavior is unchanged.
+
+Config: `hosts[0].duties: { github?, monitor? }` (both default false; rejected at load on any other
+entry) and `connections[].mcpServers[].host` (must name an entry in `hosts`; stdio servers only).
+
+`tack __duty-exec` is a second hidden NDJSON-over-SSH command with the agent transport's options. Laptop
+frames are `hello`, `ensure_project {id}`, `gh {id, project, args, stdin?}`, `push {id, project, ref,
+expectSha, remoteBranch, sign}` and `close`; box frames are `hello` (with `gh` presence), `project`,
+`gh_result`, `push_result` (`ok`, `pushedSha`, `error`, `signingError`, `refusal`) and `error`.
+Requests multiplex by `id` over one lazily opened, reconnecting connection per laptop process. `gh`
+runs as argv in the box checkout. `push` refuses unless `ref` resolves to `expectSha`, optionally runs
+`ensureSignedCommits` with the box's signing config, then a non-force `git push origin
+<ref>:refs/heads/<remoteBranch>`. A remote fixer's branch is pushed directly from the box; commits that
+exist only on the laptop are first pushed to `refs/tack-push/<session>/<id>` on the box. After a
+re-signed push the laptop ref is updated by compare-and-swap from the pushed tip. Signing failure keeps
+the `awaiting_signature` retry semantics and names the box. All `gh` and push call sites go through
+`src/projects/github-exec.ts`. `ghAvailable` is checked where the command runs.
+
+Fallback: an unreachable box or a box not on v4 runs the command locally, with a dashboard warning and
+a session status event; the 60-second known-down cache is shared with agent placement. A `gh` or push
+that ran on the box and failed does not fall back.
+
+Stdio servers: a server with `host` is mounted as `tack __stdio-forward <spec>`. The spec file (0600, in a
+0700 `TACK_HOME/run/stdio`, named by content hash, swept after 7 days) carries the ssh command and the
+`{command,args,env}` preamble; only its path is on a command line. The forwarder starts `ssh … tack
+__stdio-exec`, writes the preamble as the first stdin line and pipes stdio; the box spawns the command as
+argv (no shell) with env merged over its own and exits with the child's code. Env values never appear in
+any argv. `resolveStdioServer`/`mountStdioServer` are used by the Jira client, supervisor and connector
+mounting and `use_connection`. There is no fallback.
+
+Monitor: with `hosts[0].duties.monitor`, `decidePlacement` places the monitor remotely (workspace rows and
+a persona pinned local stay local). The pass uses prepare kind `scratch`: an empty per-agent directory,
+no `ensure_project`, read-only, no shell, `network: none`, with the monitor instructions sent as context.
+Its relay allowlist is `list_session_events`, `read_event`, `list_sandbox_denials` and `flag_run` only
+(no `run_task`, gate or coordination tools), forwarded to the laptop and enforced on both sides.
+Cost, usage and resume are recorded on the laptop; the cursor advances only on success. A pre-run failure
+falls back to a local pass and records `placement_reason`; a pass that changes place starts a fresh
+conversation. Nothing is pushed, fetched or CAS'd for `scratch`.
+
+Cleanup: session archive and delete send the box `cleanup`, which also deletes
+`refs/tack-push/<session>/*` in each box project repo. It also reaches `hosts[0]` when `duties.github` is
+set. `tack host serve` on the box runs the base cache for its projects, and `prepare` fetches the
+origin ref each time.
+
+`tack host add` and `tack host check` use the v4 hello. `tack host list` (alias `ls`) sends it to every configured host in parallel, records the result in `remote_hosts` (`ok`, `version-mismatch` or `unreachable`) and exits 1 unless all are `ok`; `--cached` reads the recorded state and `--json` prints it as JSON. `tack host serve` is optional
 and runs background duties; it is not needed for agent execution. The former box-owned
 session commands, remote MCP server, attach flow, pending projects, dashboard host view
 and replica tables have been removed. Access old box-owned sessions using SSH on the box.

@@ -209,6 +209,16 @@ remote-only placement fails. The box streams normalized events and relays coordi
 and gate checks to the laptop. `run_task` runs in the box worktree under its merged
 sandbox; the gate relay fails closed. Push before running and fetch plus CAS afterward;
 keep the local primary lock and compute diffs locally. Tests inject SSH, git and runtimes.
+Opt-in duties on the box (`hosts[0].duties`, `mcpServers[].host`), protocol v4, laptop and box upgrade together:
+- `gh` and pushes go through `src/projects/github-exec.ts` (`runGh`, `pushToPr`) to `tack __duty-exec`
+  (`src/remote/duty-exec*.ts`); never call `gh` or push directly in new code. Fall back locally only when
+  the box is unusable, never after a box-side failure; never force-push; re-signed pushes CAS the local ref.
+- Every place that spawns or mounts a connection's stdio server uses `resolveStdioServer`/`mountStdioServer`
+  (`src/remote/stdio-server.ts`; hidden `__stdio-forward`/`__stdio-exec` in `stdio-exec.ts`). No fallback. Env
+  values must never reach an argv.
+- The monitor runs remotely only with `duties.monitor` (prepare kind `scratch`, relay allowlist
+  `MONITOR_RELAY_TOOLS`, enforced on box and laptop). The monitor loop, ingest and DB writes stay local.
+- Tests inject SSH, git, gh and runtimes (`test/remote-fake.ts`, `test/duty-fake.ts`).
 `tack host add` and `tack host check` preflight the host; `tack host list` probes every configured host in parallel and records its health; `tack host serve` is optional
 and runs background duties under `duties.lock` without opening a port.
 

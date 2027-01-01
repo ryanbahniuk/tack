@@ -846,8 +846,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           prFixAgentId?: string;
           prFixSkipped?: string;
         } = await syncBranchWithBase(proj.path, branch, worktreePath, base);
-        const signing = await ensureSignedCommits(worktreePath, branch);
-        if (signing.status === "error") throw new Error(`Can't open the PR: ${signing.unsigned} commit(s) on ${branch} are unsigned and re-signing failed: ${signing.error}. Unlock your signing agent (e.g. 1Password) and call open_pr again.`);
+        if (!config.hosts?.[0]?.duties?.github) {
+          const signing = await ensureSignedCommits(worktreePath, branch);
+          if (signing.status === "error") throw new Error(`Can't open the PR: ${signing.unsigned} commit(s) on ${branch} are unsigned and re-signing failed: ${signing.error}. Unlock your signing agent (e.g. 1Password) and call open_pr again.`);
+        }
         const asDraft = config.draftPrs || !!draft;
         const tickets = listSessionJiraTickets(sessionId).filter((ticket) => JIRA_KEY_RE.test(ticket.key));
         const ticket = tickets.find((row) => row.agent_id === agentId) ?? tickets[0];
@@ -862,6 +864,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
           body,
           base,
           draft: asDraft,
+          config,
+          project: proj,
+          sessionId,
+          remoteAgent: a.placement === "remote" ? { sessionId, agentId } : undefined,
         });
         return { dependencies, baseSync, asDraft, pr };
       });

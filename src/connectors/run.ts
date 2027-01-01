@@ -2,6 +2,7 @@ import { realpathSync, mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import type { TackConfig, SupervisorConnector } from "../config/schema";
 import { inlineConnectionServers, resolveModel } from "../config/load";
+import { mountStdioServers } from "../remote/stdio-server";
 import { ARTIFACTS_DIR, SNAPSHOTS_DIR, TACK_HOME } from "../paths";
 import { connectorRunArtifactPath, writeConnectorRunArtifact } from "../artifacts/store";
 import { insertConnectorRun, finishConnectorRun } from "../db";
@@ -65,7 +66,7 @@ export async function runConnector(config: TackConfig, input: { sessionId: strin
     const iter = runner({
       baseEnv: freshAgentEnv(),
       routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
-      prompt: connectorPrompt(input.task, input.mode, tools, files), cwd: dir, model, bin: deps.runner ? "claude" : resolveRuntime(config, "claude").bin, readOnly: true, disallowShell: true, mcpServers: inlineConnectionServers(input.connector), inheritUserMcp: (input.connector.mcpServers ?? []).some(s => !("command" in s) && !("url" in s)), allowTools: tools, addDirs: [dir, ...new Set(files.map(dirname))], logPath: transcriptRef, signal: controller.signal })[Symbol.asyncIterator]();
+      prompt: connectorPrompt(input.task, input.mode, tools, files), cwd: dir, model, bin: deps.runner ? "claude" : resolveRuntime(config, "claude").bin, readOnly: true, disallowShell: true, mcpServers: mountStdioServers(config, inlineConnectionServers(input.connector)), inheritUserMcp: (input.connector.mcpServers ?? []).some(s => !("command" in s) && !("url" in s)), allowTools: tools, addDirs: [dir, ...new Set(files.map(dirname))], logPath: transcriptRef, signal: controller.signal })[Symbol.asyncIterator]();
     const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error(`timed out after ${timeout}s`)), { once: true }));
     while (true) {
       const next = await Promise.race([iter.next(), aborted]);

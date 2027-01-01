@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { type McpStdioServer, type TackConfig } from "../config/schema";
+import { mountStdioServer } from "../remote/stdio-server";
 import { listSessionJiraTickets, upsertSessionJiraTicket, type SessionJiraTicketRow } from "../db";
 
 /**
@@ -99,12 +100,13 @@ async function getConn(config: TackConfig): Promise<JiraConn> {
 
   const gen = generation;
   connecting = (async () => {
+    const mounted = mountStdioServer(config, server);
     const transport = new StdioClientTransport({
-      command: server.command,
-      args: server.args,
+      command: mounted.command,
+      args: mounted.args,
       // Full parent env, not the SDK's minimal default — the server must see the
       // same $HOME/$PATH as the human's shell to find uvx and its token cache.
-      env: { ...(process.env as Record<string, string>), ...(server.env ?? {}) },
+      env: { ...(process.env as Record<string, string>), ...(mounted.env ?? {}) },
       // The server's logs would scribble over the Ink dashboard; drop them.
       stderr: "ignore",
     });

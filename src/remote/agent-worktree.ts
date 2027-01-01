@@ -23,6 +23,15 @@ function checkedId(id: string): string {
   return id;
 }
 
+export const isScratch = (prepared: Pick<PreparedWorktree, "branch">): boolean => prepared.branch === "";
+
+/** An empty per-agent dir with no repo: what a box-side monitor pass runs in. */
+export function prepareScratchDir(frame: PrepareFrame, root = WORKTREES_DIR): PreparedWorktree {
+  const worktreePath = join(root, checkedId(frame.sessionId), checkedId(frame.agentId));
+  mkdirSync(worktreePath, { recursive: true });
+  return { worktreePath, branch: "", base: "" };
+}
+
 export function prepareAgentWorktree(repo: string, frame: PrepareFrame, options: { root?: string; git?: GitRunner; defaultBranch?: (repo: string) => string | null } = {}): PreparedWorktree {
   const git = options.git ?? runGit;
   const root = options.root ?? WORKTREES_DIR;
@@ -82,6 +91,8 @@ export function cleanupAgentSession(repos: string[], sessionId: string, root = W
         git(repo, ["update-ref", "-d", ref]);
       }
       git(repo, ["worktree", "prune"]);
+      const staged = git(repo, ["for-each-ref", "--format=%(refname)", `refs/tack-push/${session}/`]);
+      for (const ref of staged.split("\n").filter(Boolean)) git(repo, ["update-ref", "-d", ref]);
     } catch (error) { errors.push(`${repo}: ${error instanceof Error ? error.message : String(error)}`); }
   }
   rmSync(dir, { recursive: true, force: true });

@@ -594,6 +594,55 @@ on the last synced branch. A persona pinned to `remote` never falls back. Contin
 stay on their original placement when possible. The dashboard shows `@devbox`, `@local`,
 or `@local↩` for a fallback, the reason, host health, and running counts by host.
 
+### Moving external work to the box
+
+Opt in to send background duties' outside work to the box, using the box's own
+credentials. The laptop still decides what to do and records it.
+
+```ts
+hosts: [{ name: "devbox", ssh: "devbox", duties: { github: true, monitor: true } }],
+connections: [{ name: "jira", kind: "mcp", mcpServers: [{ name: "atlassian", command: "uvx", args: ["mcp-atlassian"], host: "devbox" }] }],
+```
+
+- `hosts[0].duties.github`: every `gh` call and every push Tack does (PR refresh and watcher
+  polling, replies, draft promotion, description updates, CI and dependency probes, `open_pr`,
+  fix pushes) runs on the box through `tack __duty-exec`. `duties` is honored only on the first
+  host; it is rejected on any other entry.
+- `hosts[0].duties.monitor`: the monitor's model passes run on the box in an empty scratch
+  directory, read-only, no shell, no network. Only reading the session feed and `flag_run` are
+  relayed back. Cost, usage, resume and the review cursor are recorded on the laptop.
+- `connections[].mcpServers[].host`: a stdio MCP server (for example Atlassian) runs on the box
+  and Tack speaks MCP to it over SSH. The host must be an entry in `hosts`.
+
+Stays on the laptop: the database, duty timers and lock, the PR and Jira watchers, the monitor
+loop and transcript ingest, host health pings, diffs and the branch sync, supervisors,
+dashboard and verification sessions. Because the duty loops run on the laptop, all of this
+pauses while it sleeps. The box needs `gh auth login`, its own git signing setup and any
+Atlassian login.
+
+Laptop and box must run the same Tack (remote protocol v4); upgrade both together.
+`tack host check` and `tack host list` report the version.
+
+**Fallbacks.** If the box is unreachable or not on v4, `gh` and pushes run locally as before,
+with a dashboard warning and a session status event. A `gh` or push that ran on the box and
+failed is not a placement failure and does not fall back. A stdio server with `host` never
+falls back, because its login lives on the box; it fails with a message naming the host. The
+monitor falls back to a local pass when the box fails before the run starts, and starts a fresh
+conversation whenever it changes between laptop and box.
+
+**Signing.** A push of commits that exist only on the laptop is sent to the box first, then
+pushed from there after the box re-signs them with its own key. The laptop branch is then
+updated to the signed tip with a compare-and-swap, so it matches GitHub; older commits may still
+carry the laptop key. If the box's signing fails, the fix waits as `awaiting_signature` and retries.
+Tack never force-pushes. Staging refs `refs/tack-push/<session>/*` on the box are removed when the
+session is archived or deleted.
+
+**Base cache.** `tack host serve` on the box keeps its project clones fresh (the base cache
+runs for every project `ensure_project` has added), and every box `prepare` fetches the origin
+ref it starts from, so agents there start from current code either way.
+
+See GUARDRAILS.md "Credentials on the box" before enabling these.
+
 `tack host serve` is optional: it runs background duties and opens no port. Use
 `tack host serve --check` for readiness, or `status`, `stop`, `reload` and `logs` to
 manage it. Existing box-owned sessions are no longer reachable from the laptop CLI;

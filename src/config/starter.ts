@@ -126,7 +126,13 @@ export default ({
   // hosts: [
   //   { name: "devbox", ssh: "devbox", remoteTackHome: "~/.tack", remoteTackBin: "~/.local/bin/tack" },
   // ],
-  // The first host runs agents.
+  // The first host runs agents. Optional, also on the first host only: move background duties' outside work
+  // there (uses the box's own gh, signing key and logins; see GUARDRAILS "Credentials on the box"):
+  //   { name: "devbox", ssh: "devbox", duties: { github: true, monitor: true } },
+  // github = every gh call and push; monitor = the monitor's model passes. The laptop keeps the database,
+  // watchers and duty timers, and both machines must run the same Tack version.
+  // A stdio MCP server in connections[].mcpServers[] can run on a host too (no local fallback):
+  //   { name: "atlassian", command: "uvx", args: ["mcp-atlassian"], host: "devbox" }
 
   prWatch: {
     // enabled: true,          // false = never start a watcher

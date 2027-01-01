@@ -1,4 +1,4 @@
-import { describe, expect, test, spyOn } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import {
   buildConversationReplyBody, enrichCiLogs, fetchPrChecks, normalizeCiFailures, markPrReady, parseCircleCiUrl,
   type PrCheck,
 } from "../src/projects/prs";
+import { configureGithubExec } from "../src/projects/github-exec";
 import { buildPrFixPrompt } from "../src/prwatch/prompt";
 
 const link = "https://github.com/acme/app/actions/runs/12/job/34";
@@ -108,12 +109,17 @@ async function withChecksGh(script: string, check: (root: string) => Promise<voi
   const root = mkdtempSync(join(tmpdir(), "tack-ci-"));
   const executable = join(root, "gh");
   writeFileSync(executable, `#!/usr/bin/env bun\n${script}`, { mode: 0o755 });
-  const spawn = Bun.spawn;
-  const mock = spyOn(Bun, "spawn").mockImplementation(((cmd: string[], options: Bun.SpawnOptions) =>
-    spawn(cmd[0] === "gh" ? [executable, ...cmd.slice(1)] : cmd, options)
-  ) as typeof Bun.spawn);
+  configureGithubExec({
+    localGh: async (cwd, args, stdin) => {
+      const proc = Bun.spawn([executable, ...args], { cwd, stdin: stdin === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
+      if (stdin !== undefined) { proc.stdin!.write(stdin); await proc.stdin!.end(); }
+      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      return { code, stdout, stderr };
+    },
+    localGhVersion: () => true,
+  });
   try { await check(root); }
-  finally { mock.mockRestore(); rmSync(root, { recursive: true, force: true }); }
+  finally { configureGithubExec(); rmSync(root, { recursive: true, force: true }); }
 }
 
 describe("markPrReady", () => {

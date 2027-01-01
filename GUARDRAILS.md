@@ -406,7 +406,35 @@ coordination tools relay to the laptop, using the laptop runner's session and ag
 the host overlay and path-free project settings. Laptop sandbox paths are not sent. The
 Claude gate relay forwards checks to the laptop and fails closed on every relay error.
 The socket is private (0600); stdout carries protocol frames only. EOF aborts the runtime.
-Supervisors, monitors, verification sessions and manual workspaces remain local.
+Supervisors, verification sessions and manual workspaces remain local; the monitor runs locally unless `hosts[0].duties.monitor` is set.
+
+- **Box monitor:** with `hosts[0].duties.monitor`, a pass runs in an empty scratch directory (no repo), read-only,
+  no shell, `network: none`. Its relay allows only `list_session_events`, `read_event`, `list_sandbox_denials`
+  and `flag_run`, and only for the session monitor; the laptop enforces the same list. `run_task`, the gate and
+  all other coordination tools are refused through a monitor relay, and a non-monitor run cannot reach these four.
+- **GitHub duties on the box:** with `hosts[0].duties.github`, `gh` and pushes run through `__duty-exec`, as argv
+  (never a shell). A push is refused unless the box ref resolves to the laptop's expected SHA, is never forced, and
+  is signed with the box's key when commits came from the laptop. Laptop-only commits are staged at
+  `refs/tack-push/<session>/*` on the box, removed at session cleanup.
+- **Stdio MCP servers on a host:** env values travel only on the SSH stdin preamble, never on a command line on
+  either machine. The laptop keeps them in a 0600 spec file (0700 dir, swept after 7 days) read by
+  `__stdio-forward`; the file holds the same values as `config.ts`. Host servers have no local fallback.
+
+### Credentials on the box
+
+Turning these on puts working credentials on the box, and Tack does not wall them off from agents there:
+
+- **What the box holds:** the `gh` login used for every PR call and push, the git signing key used to re-sign
+  commits, the Atlassian (or other stdio MCP server) login, and the runtime logins (claude, codex, grok).
+- **Who can reach them:** agents on the box run as the same user that owns those credentials. codex reads the whole
+  disk and grok reads broadly (see Runtime differences), so either can read the `gh` token or signing key.
+  `unsandboxedCommands` and `run_task` run agent-written code outside the sandbox, with network, as that user. A
+  prompt-injected agent on the box can therefore use or exfiltrate what the box holds. The monitor-only relay and
+  the read-only scratch posture limit what the monitor can do, not what other box agents can read.
+- **Recommendations:** use box-only credentials scoped as narrowly as possible: a separate signing key (registered
+  with GitHub for the box) and a fine-grained PAT limited to the specific repos, so they can be revoked or
+  rotated without touching the laptop. Keep `unsandboxedCommands` on the box short. Check with your security team
+  before putting credentials on a shared box.
 
 ## Runtime differences
 

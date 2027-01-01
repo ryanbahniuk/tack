@@ -183,3 +183,51 @@ test("a reused PR-fix worktree resets to the freshly fetched PR head", () => {
   expect(reused.base).toBe(next);
   expect(git(reused.worktreePath, "rev-parse", "HEAD")).toBe(next);
 }, 30_000);
+
+test("cleanup deletes a session's staged push refs and leaves other sessions' alone", () => {
+  const { repo, root, head } = fixture();
+  git(repo, "update-ref", "refs/tack-push/ses_a/p1", head);
+  git(repo, "update-ref", "refs/tack-push/ses_other/p1", head);
+  cleanupAgentSession([repo], "ses_a", root);
+  expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/tack-push/")).toBe("refs/tack-push/ses_other/p1");
+});
+
+test("box monitor run uses an empty scratch dir, read-only with no shell, and a monitor-only relay, with no git", async () => {
+  const { createAgentExecDeps } = await import("../src/remote/agent-exec-runtime");
+  const { ConfigSchema } = await import("../src/config/schema");
+  const { relayRequest } = await import("../src/remote/relay");
+  const { root } = fixture();
+  const config = ConfigSchema.parse({ roles: { supervisor: "m", agent: "m", summary: "m" }, projects: [], models: [] }) as unknown as import("../src/config/schema").TackConfig;
+  const seen: import("../src/runtimes").RunOptions[] = [];
+  const captured: import("../src/remote/frames").AgentExecOutput[] = [];
+  const deps = createAgentExecDeps({
+    loadConfig: async () => config, worktreesDir: root, socketDir: join(root, "sockets"), logDir: join(root, "logs"), runtimeVersions: {},
+    resolveModelRuntime: () => ({ kind: "claude", bin: "fake", version: "1", policy: "off", satisfied: true }),
+    selectRuntime: () => ({ kind: "claude", run: async function* (options: import("../src/runtimes").RunOptions) {
+      seen.push(options);
+      expect(readFileSync(options.contextFile!, "utf8")).toContain("monitor instructions");
+      const socket = join(root, "sockets", "agt_mon.sock");
+      expect(await relayRequest(socket, { method: "info" })).toEqual({ fixer: false, monitor: true });
+      await expect(relayRequest(socket, { method: "coord", tool: "run_task", args: { command: "ls" } })).rejects.toThrow("not allowed");
+      await expect(relayRequest(socket, { method: "coord", tool: "read_shared_context", args: {} })).rejects.toThrow("not allowed");
+      expect(await relayRequest(socket, { method: "coord", tool: "flag_run", args: {} })).toEqual({ content: [{ type: "text", text: "forwarded" }] });
+      yield { type: "done", ok: true } as const;
+    } } as import("../src/runtimes").Runtime),
+  });
+  const wt = await deps.prepare(null, { type: "prepare", sessionId: "ses_mon", agentId: "agt_mon", worktree: { kind: "scratch" } });
+  expect(wt).toEqual({ worktreePath: join(root, "ses_mon", "agt_mon"), branch: "", base: "" });
+  expect(existsSync(wt.worktreePath)).toBe(true);
+  const frame = { type: "run" as const, prompt: "review", model: { key: "m", provider: "p", name: "m", version: "1", runtime: "claude" as const, id: "m" }, pricing: {}, resume: false, fork: false,
+    posture: { access: "read" as const, network: "none" as const }, contextInputs: { monitor: { context: "monitor instructions" } }, sandboxOverlay: {} };
+  const emit = (out: import("../src/remote/frames").AgentExecOutput) => {
+    captured.push(out);
+    if (out.type === "rpc") deps.rpcResult!({ type: "rpc_result", id: out.id, ok: true, result: { content: [{ type: "text", text: "forwarded" }] } });
+  };
+  const result = await deps.run(frame, wt, new AbortController().signal, emit);
+  expect(result).toEqual({ ok: true, headSha: "" });
+  expect(seen[0]).toMatchObject({ cwd: wt.worktreePath, readOnly: true, disallowShell: true, agentSandbox: true });
+  await expect(deps.run({ ...frame, posture: { access: "write", network: "none" } }, wt, new AbortController().signal, emit)).rejects.toThrow("read-only");
+  await expect(deps.run({ ...frame, contextInputs: {} }, wt, new AbortController().signal, emit)).rejects.toThrow("monitor context");
+  cleanupAgentSession([], "ses_mon", root);
+  expect(existsSync(join(root, "ses_mon"))).toBe(false);
+});

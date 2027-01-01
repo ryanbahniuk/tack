@@ -152,3 +152,12 @@ test("hidden agent exec exits on SIGTERM while stdin remains open", async () => 
     await reader.cancel();
   } finally { child.kill(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("agent exec prepares a scratch dir without ensure_project but still requires it for repo worktrees", async () => {
+  const f = fixture();
+  const scratch: AgentExecInput = { type: "prepare", sessionId: "ses_a", agentId: "agt_a", worktree: { kind: "scratch" } };
+  async function* input() { for (const frame of [hello, scratch, prepare]) yield chunk(frame); }
+  await serveAgentExec(input(), f.write, f.deps);
+  expect(f.output.map(x => x.type)).toEqual(["hello", "prepared", "error"]);
+  expect(f.output[2]).toMatchObject({ type: "error", stage: "prepare", message: "ensure_project required" });
+});

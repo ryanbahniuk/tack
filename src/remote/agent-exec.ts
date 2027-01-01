@@ -6,7 +6,7 @@ export type RunFrame = Extract<AgentExecInput, { type: "run" }>;
 export interface AgentExecDeps {
   hello(): Promise<Extract<AgentExecOutput, { type: "hello" }>>;
   ensureProject(project: Extract<AgentExecInput, { type: "ensure_project" }>["project"]): Promise<string>;
-  prepare(repo: string, frame: Extract<AgentExecInput, { type: "prepare" }>): Promise<PreparedWorktree>;
+  prepare(repo: string | null, frame: Extract<AgentExecInput, { type: "prepare" }>): Promise<PreparedWorktree>;
   run(frame: RunFrame, worktree: PreparedWorktree, signal: AbortSignal, emit: (frame: AgentExecOutput) => void): Promise<{ ok: boolean; headSha: string }>;
   cleanup(sessionId: string): Promise<void>;
   rpcResult?(frame: Extract<AgentExecInput, { type: "rpc_result" }>): void;
@@ -34,7 +34,7 @@ export async function serveAgentExec(input: AsyncIterable<Uint8Array>, write: (d
     if (frame.type === "cleanup") { await deps.cleanup(frame.sessionId); return; }
     if (frame.type === "ensure_project") { repo = null; worktree = null; repo = await deps.ensureProject(frame.project); emit({ type: "project", repoPath: repo }); return; }
     if (frame.type === "prepare") {
-      if (!repo) throw new Error("ensure_project required");
+      if (!repo && frame.worktree.kind !== "scratch") throw new Error("ensure_project required");
       worktree = null;
       worktree = await deps.prepare(repo, frame);
       emit({ type: "prepared", ...worktree }); return;

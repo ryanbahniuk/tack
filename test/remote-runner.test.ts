@@ -331,14 +331,14 @@ test("remote PR fix hands the fast-forwarded PR branch to post-fix under its pri
     expect(getPrimaryLock(session.id, project.name)?.holder_agent_id).toBe(agent.id);
     const { spyOn } = await import("bun:test");
     const worktrees = await import("../src/worktree/worktree");
-    const prs = await import("../src/projects/prs");
+    const gitPush = await import("../src/projects/git-push");
     const { postFix } = await import("../src/prwatch/watch");
     const mocks = [
       spyOn(worktrees, "commitWorktreeAsync").mockResolvedValue(false),
       spyOn(worktrees, "worktreeHead").mockResolvedValue("new"),
       spyOn(worktrees, "ensureSignedCommits").mockResolvedValue({ status: "skipped" }),
     ];
-    const push = spyOn(prs, "pushBranch").mockResolvedValue({ ok: true });
+    const push = spyOn(gitPush, "pushBranch").mockResolvedValue({ ok: true });
     try {
       await postFix(getAgent(agent.id)!, pr, project, { ...config, prWatch: { autoPush: true, reply: false } } as TackConfig, () => {});
       expect(push).toHaveBeenCalledWith(primaryWorktreePath(session.id, project.name), "HEAD", "pr-head");

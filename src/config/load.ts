@@ -128,6 +128,9 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     if (hostNames.has(name)) throw new Error(`Duplicate host name "${name}".`);
     hostNames.add(name);
   }
+  parsed.hosts.forEach((host, index) => {
+    if (host.duties && index > 0) throw new Error(`hosts.${host.name}.duties is only supported on the first entry in hosts (background duties run on hosts[0], like agents).`);
+  });
 
   if (!parsed.hosts.length && parsed.personas.some(p => p.placement === "remote")) throw new Error(`A persona with placement "remote" requires at least one entry in hosts.`);
 
@@ -140,6 +143,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     const servers = connection.mcpServers ?? (connection.kind === "confluence" ? [{ name: "Atlassian" }] : connection.kind === "google-doc" ? [{ name: "claude_ai_Google_Drive" }] : []);
     const serverNames = new Set<string>();
     for (const server of servers) {
+      if ("host" in server && server.host && !hostNames.has(server.host)) throw new Error(`Connection "${connection.name}" server "${server.name}" runs on host "${server.host}", which is not an entry in hosts.`);
       if (serverNames.has(server.name)) throw new Error(`Connection "${connection.name}" has duplicate server "${server.name}".`);
       serverNames.add(server.name);
     }
@@ -169,7 +173,7 @@ export async function loadConfig(path = CONFIG_PATH): Promise<TackConfig> {
     if ((connection.model || connection.runtime) && !model) throw new Error(`Connection "${connection.name}" has no matching configured model.`);
     if (connection.runtime && model && model.runtime !== connection.runtime) throw new Error(`Connection "${connection.name}" runtime and model disagree.`);
     if (model && (connection.kind === "local" ? !runtimeServesRole(model, "projection") : model.runtime !== "claude" || !!model.gateway)) throw new Error(`Connection "${connection.name}" requires ${connection.kind === "local" ? "a projection-capable model" : "a claude model without a gateway"}.`);
-    return { ...connection, ...(connection.mcpServers || servers.length ? { mcpServers: servers.map(s => "command" in s ? { ...s, command: expandHome(s.command) } : s) } : {}), ...(tools ? { tools } : {}), ...(model ? { runtime: model.runtime, model: model.key } : {}) };
+    return { ...connection, ...(connection.mcpServers || servers.length ? { mcpServers: servers.map(s => "command" in s && !s.host ? { ...s, command: expandHome(s.command) } : s) } : {}), ...(tools ? { tools } : {}), ...(model ? { runtime: model.runtime, model: model.key } : {}) };
   });
   if (parsed.jira) {
     const connection = connections.find(c => c.name === parsed.jira!.connection);

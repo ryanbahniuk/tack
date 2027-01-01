@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { runStdioExec, runStdioForwardCli } from "../src/remote/stdio-exec";
 import "../src/runtimes/restore-gateway-env";
 import { isManualWorkspace } from "../src/db";
 import { gatewayAuth, preGatewayEnv } from "../src/runtimes/gateway";
@@ -23,6 +24,7 @@ import { gateCheck } from "../src/gate/check";
 import { gateRelay } from "../src/remote/relay";
 import { runAgentRelay } from "../src/remote/agent-relay";
 import { runAgentExec } from "../src/remote/agent-exec-runtime";
+import { runDutyExec } from "../src/remote/duty-exec-runtime";
 import { defineCommand, runMain } from "citty";
 import pc from "picocolors";
 import { createInterface } from "node:readline/promises";
@@ -2511,6 +2513,12 @@ const hidden = process.argv[2];
 try {
 if (hidden === "__agent-exec") {
   await runAgentExec();
+} else if (hidden === "__duty-exec") {
+  await runDutyExec();
+} else if (hidden === "__stdio-exec") {
+  await runStdioExec();
+} else if (hidden === "__stdio-forward") {
+  await runStdioForwardCli(process.argv[3] ?? "");
 } else if (hidden === "__gate-relay") {
   try {
     const result = await gateRelay(process.argv[3] ?? "", await Bun.stdin.text());

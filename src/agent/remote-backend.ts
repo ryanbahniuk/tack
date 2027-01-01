@@ -5,20 +5,20 @@ import type { HostConfig } from "../config/schema";
 import { remoteShellWord, SSH_OPTIONS } from "../remote/client";
 import { decodeOutputFrame, encodeFrame, FrameDecoder, type AgentExecInput, type AgentExecOutput } from "../remote/frames";
 import { incompatibility, REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "../remote/protocol";
-import { COORDINATION_RELAY_TOOLS } from "../remote/relay";
-import { callCoordinationTool } from "../mcp/coordination-server";
+import { COORDINATION_RELAY_TOOLS, MONITOR_RELAY_TOOLS } from "../remote/relay";
+import { callCoordinationTool, callMonitorTool } from "../mcp/coordination-server";
 import { gateCheck } from "../gate/check";
 import type { AgentEvent } from "../runtimes";
 
-export interface RemoteTransport {
-  send(frame: AgentExecInput): void;
-  next(): Promise<AgentExecOutput | null>;
+export interface RemoteTransport<I = AgentExecInput, O = AgentExecOutput> {
+  send(frame: I): void;
+  next(): Promise<O | null>;
   close(): void;
 }
 
-export function agentExecSshArgs(host: HostConfig): string[] {
+export function agentExecSshArgs(host: HostConfig, subcommand = "__agent-exec"): string[] {
   const env = host.remoteTackHome ? `env TACK_HOME=${remoteShellWord(host.remoteTackHome)} ` : "";
-  return [...SSH_OPTIONS, "--", host.ssh, `${env}${remoteShellWord(host.remoteTackBin ?? "tack")} __agent-exec`];
+  return [...SSH_OPTIONS, "--", host.ssh, `${env}${remoteShellWord(host.remoteTackBin ?? "tack")} ${subcommand}`];
 }
 
 export interface SshAgentTransportOptions {
@@ -27,10 +27,14 @@ export interface SshAgentTransportOptions {
 }
 
 export function sshAgentTransport(host: HostConfig, options: SshAgentTransportOptions = {}): RemoteTransport {
+  return sshFrameTransport<AgentExecInput, AgentExecOutput>(host, "__agent-exec", decodeOutputFrame, options);
+}
+
+export function sshFrameTransport<I extends Parameters<typeof encodeFrame>[0], O>(host: HostConfig, subcommand: string, decode: (line: string) => O, options: SshAgentTransportOptions = {}): RemoteTransport<I, O> {
   const onStderr = options.onStderr ?? ((line: string) => console.warn(`ssh ${host.name}: ${line}`));
-  const child = (options.spawn ?? spawn)("ssh", agentExecSshArgs(host), { stdio: ["pipe", "pipe", "pipe"], env: process.env });
-  const decoder = new FrameDecoder(decodeOutputFrame);
-  const queue: AgentExecOutput[] = [];
+  const child = (options.spawn ?? spawn)("ssh", agentExecSshArgs(host, subcommand), { stdio: ["pipe", "pipe", "pipe"], env: process.env });
+  const decoder = new FrameDecoder(decode);
+  const queue: O[] = [];
   let waiter: (() => void) | undefined, ended = false, failure: Error | undefined;
   const wake = () => { const resolve = waiter; waiter = undefined; resolve?.(); };
   child.stdout.on("data", (data: Buffer) => {
@@ -77,7 +81,7 @@ export interface RemoteBackendOptions {
   repoPath: string;
   branch: string;
   pushBranch?: string;
-  project: Extract<AgentExecInput, { type: "ensure_project" }>["project"];
+  project?: Extract<AgentExecInput, { type: "ensure_project" }>["project"];
   worktree: Extract<AgentExecInput, { type: "prepare" }>["worktree"];
   run: Extract<AgentExecInput, { type: "run" }>;
   logPath: string;
@@ -114,17 +118,19 @@ export class RemoteBackend {
       const mismatch = incompatibility(hello);
       if (mismatch) throw new Error(mismatch);
       if (!hello.runtimes[o.run.model.runtime]) throw new Error(`runtime ${o.run.model.runtime} is unavailable`);
-      this.stage = "ensure_project";
-      this.channel.send({ type: "ensure_project", project: o.project });
-      this.boxRepo = (await this.expect("project") as Extract<AgentExecOutput, { type: "project" }>).repoPath;
-      this.stage = "push";
-      try { this.pushed = this.git(o.repoPath, ["rev-parse", "--verify", `refs/heads/${o.branch}`]); } catch { this.pushed = ""; }
-      const pushBranch = o.pushBranch ?? o.branch;
-      let pushHead = this.pushed;
-      if (pushBranch !== o.branch) {
-        try { pushHead = this.git(o.repoPath, ["rev-parse", "--verify", `refs/heads/${pushBranch}`]); } catch { pushHead = ""; }
+      if (o.worktree.kind !== "scratch") {
+        this.stage = "ensure_project";
+        this.channel.send({ type: "ensure_project", project: o.project! });
+        this.boxRepo = (await this.expect("project") as Extract<AgentExecOutput, { type: "project" }>).repoPath;
+        this.stage = "push";
+        try { this.pushed = this.git(o.repoPath, ["rev-parse", "--verify", `refs/heads/${o.branch}`]); } catch { this.pushed = ""; }
+        const pushBranch = o.pushBranch ?? o.branch;
+        let pushHead = this.pushed;
+        if (pushBranch !== o.branch) {
+          try { pushHead = this.git(o.repoPath, ["rev-parse", "--verify", `refs/heads/${pushBranch}`]); } catch { pushHead = ""; }
+        }
+        if (pushHead) this.git(o.repoPath, ["push", this.url(o.host, this.boxRepo), `+refs/heads/${pushBranch}:refs/heads/tack/${o.sessionId}/${o.agentId}`]);
       }
-      if (pushHead) this.git(o.repoPath, ["push", this.url(o.host, this.boxRepo), `+refs/heads/${pushBranch}:refs/heads/tack/${o.sessionId}/${o.agentId}`]);
       this.stage = "prepare";
       this.channel.send({ type: "prepare", sessionId: o.sessionId, agentId: o.agentId, worktree: o.worktree });
       const prepared = await this.expect("prepared") as Extract<AgentExecOutput, { type: "prepared" }>;
@@ -170,8 +176,9 @@ export class RemoteBackend {
             const params = frame.params as { tool?: unknown; args?: unknown; raw?: unknown };
             let result: unknown;
             if (frame.method === "coord") {
-              if (typeof params?.tool !== "string" || !COORDINATION_RELAY_TOOLS.has(params.tool)) throw new Error("Coordination tool is not allowed");
-              result = await callCoordinationTool(o.sessionId, o.agentId, params.tool, params.args);
+              const allowed = o.worktree.kind === "scratch" ? MONITOR_RELAY_TOOLS : COORDINATION_RELAY_TOOLS;
+              if (typeof params?.tool !== "string" || !allowed.has(params.tool)) throw new Error("Coordination tool is not allowed");
+              result = await (o.worktree.kind === "scratch" ? callMonitorTool : callCoordinationTool)(o.sessionId, o.agentId, params.tool, params.args);
             } else {
               if (typeof params?.raw !== "string") throw new Error("Invalid gate request");
               result = gateCheck(params.raw, o.sessionId, o.agentId);

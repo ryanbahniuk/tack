@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listRemoteHosts } from "../src/db";
 import { pingAgentHosts } from "../src/remote/health";
+import { REMOTE_PROTOCOL_VERSION } from "../src/remote/protocol";
 import { fakeHello, host } from "./remote-fake";
 
 test("health hello records success and unreachable hosts", async () => {
@@ -16,7 +17,7 @@ test("health hello records success and unreachable hosts", async () => {
 
 test("an incompatible hello marks the host unreachable", async () => {
   await pingAgentHosts([host("health-old")], fakeHello({ protocolVersion: 1 }));
-  expect(listRemoteHosts().find(row => row.name === "health-old")).toMatchObject({ status: "unreachable", sync_error: "remote protocol 1, local 3" });
+  expect(listRemoteHosts().find(row => row.name === "health-old")).toMatchObject({ status: "unreachable", sync_error: `remote protocol 1, local ${REMOTE_PROTOCOL_VERSION}` });
 });
 
 test("the default background ping stays quiet when ssh writes to stderr", async () => {

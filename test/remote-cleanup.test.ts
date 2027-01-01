@@ -16,3 +16,10 @@ test("cleanup sends one request per remote host and ignores a transport failure"
   expect(frames.map(frame => frame.type)).toEqual(["hello", "cleanup"]);
   expect(frames[1]).toEqual({ type: "cleanup", sessionId: "ses_a" });
 });
+
+test("cleanup also reaches hosts[0] when it runs GitHub duties, even with no remote agents", async () => {
+  const config = { hosts: [{ name: "box", ssh: "box", duties: { github: true } }, { name: "other", ssh: "other" }] } as TackConfig;
+  const frames: AgentExecInput[] = [];
+  await cleanupRemoteAgents("ses_a", [], config, () => ({ send: frame => frames.push(frame), next: async () => ({ type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION, hostName: "box", runtimes: {} }), close: () => {} }));
+  expect(frames.map(frame => frame.type)).toEqual(["hello", "cleanup"]);
+});

@@ -1,4 +1,5 @@
 import { mountedConnectionServers } from "../config/load";
+import { mountStdioServers } from "../remote/stdio-server";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { LOGS_DIR, sessionDocumentsDir, supervisorCwd, supervisorArtifactsDir } from "../paths";
@@ -187,7 +188,7 @@ async function* runSupervisor(opts: {
     mcpServers: [
       { name: "tack-supervisor", command: supervisorMcp.command, args: supervisorMcp.args, toolTimeoutSec: SUPERVISOR_TOOL_TIMEOUT_SEC },
       // Extra user-configured servers (e.g. JIRA) the supervisor reads to plan.
-      ...mountedConnectionServers(config),
+      ...mountStdioServers(config, mountedConnectionServers(config)),
     ],
     logPath,
   })) {
@@ -346,7 +347,7 @@ export async function superviseInteractive(opts: {
       { name: SUPERVISOR_MCP_NAME, command: supervisorMcp.command, args: supervisorMcp.args, toolTimeoutSec: SUPERVISOR_TOOL_TIMEOUT_SEC },
       // Extra user-configured servers (e.g. JIRA); auto-allowed like the Tack server
       // so their read calls don't each raise a prompt (see interactiveCommand).
-      ...mountedConnectionServers(config),
+      ...mountStdioServers(config, mountedConnectionServers(config)),
     ],
     planApprovalTool: awaitHook ? SUPERVISOR_PLAN_APPROVAL_TOOL : undefined,
     onPlanPresented: awaitHook ? { command: awaitHook.command, args: awaitHook.args } : undefined,

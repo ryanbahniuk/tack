@@ -20,6 +20,7 @@ import {
   type PrStatus,
   type ReviewThread,
 } from "../src/projects/prs";
+import { configureGithubExec } from "../src/projects/github-exec";
 import { buildPrFixPrompt, buildConversationContext } from "../src/prwatch/prompt";
 import {
   assignPrFeedback,
@@ -940,7 +941,6 @@ async function withGh(
   check: (root: string, calls: () => string[][]) => Promise<void>,
 ): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "tack-gh-"));
-  const spawn = Bun.spawn;
   writeFileSync(join(root, "gh"), `#!${process.execPath}
 const { appendFileSync } = require("node:fs");
 const args = process.argv.slice(2);
@@ -967,14 +967,19 @@ else if (args.includes("graphql")) {
 } else process.exit(2);
 console.log(JSON.stringify(result));
 `, { mode: 0o755 });
-  // Bun caches executable lookups, so route gh to the fixture explicitly.
-  const mock = spyOn(Bun, "spawn").mockImplementation(((cmd: string[], options: Bun.SpawnOptions) =>
-    spawn(cmd[0] === "gh" ? [join(root, "gh"), ...cmd.slice(1)] : cmd, options)
-  ) as typeof Bun.spawn);
+  configureGithubExec({
+    localGh: async (cwd, args, stdin) => {
+      const proc = Bun.spawn([join(root, "gh"), ...args], { cwd, stdin: stdin === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
+      if (stdin !== undefined) { proc.stdin!.write(stdin); await proc.stdin!.end(); }
+      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      return { code, stdout, stderr };
+    },
+    localGhVersion: () => true,
+  });
   try {
     await check(root, () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line)));
   } finally {
-    mock.mockRestore();
+    configureGithubExec();
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -1591,6 +1596,52 @@ describe("postFix outcomes", () => {
           expect(run("git", "--git-dir", "remote.git", "rev-parse", "refs/heads/pr")).toBe(result.fix_pushed_sha!);
         }
       } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+  }
+
+  for (const expired of [false, true]) {
+    test(`a devbox signing failure ${expired ? "expires after 24 hours with devbox wording" : "waits as awaiting_signature with devbox wording"}`, async () => {
+      const root = mkdtempSync(join(tmpdir(), "tack-box-sign-"));
+      const run = (cmd: string, ...args: string[]) => {
+        const result = Bun.spawnSync([cmd, ...args], { cwd: root });
+        if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+        return result.stdout.toString().trim();
+      };
+      try {
+        run("git", "init", "--bare", "remote.git");
+        run("git", "init", "-b", "fix", "repo");
+        const repo = join(root, "repo");
+        const git = (...args: string[]) => run("git", "-C", repo, ...args);
+        git("config", "user.name", "Test"); git("config", "user.email", "test@example.com"); git("config", "commit.gpgsign", "false");
+        git("commit", "--allow-empty", "-m", "base");
+        const base = git("rev-parse", "HEAD");
+        git("remote", "add", "origin", join(root, "remote.git")); git("push", "origin", "HEAD:refs/heads/pr");
+        git("commit", "--allow-empty", "-m", "fix");
+        run("git", "clone", "remote.git", "box");
+        const { createDutyExecDeps } = await import("../src/remote/duty-exec-runtime");
+        const { configureGithubExec } = await import("../src/projects/github-exec");
+        const { dutyServerTransport } = await import("./duty-fake");
+        configureGithubExec({
+          url: (_host, path) => path,
+          transport: () => dutyServerTransport(createDutyExecDeps({ ensureProject: async () => join(root, "box"), ghAvailable: () => true, signCommits: async () => ({ status: "error", error: "no key on box", unsigned: 1 }) })),
+        });
+        const { a, pr } = setup();
+        setAgentWorktree(a.id, repo, "fix");
+        getDb().prepare("UPDATE agents SET diff_base = ?, finished_at = ? WHERE id = ?").run(base, expired ? new Date(Date.now() - 25 * 3600_000).toISOString() : new Date().toISOString(), a.id);
+        const cfg = { prWatch: { autoPush: true, reply: false }, hosts: [{ name: `pw-box-${expired}`, ssh: "pw-box", duties: { github: true, monitor: false } }] } as unknown as TackConfig;
+        await postFix(getAgent(a.id)!, pr, { path: repo, name: "app", repo: "acme/app", description: "d" } as Project, cfg, log);
+        expect(run("git", "--git-dir", "remote.git", "rev-parse", "refs/heads/pr")).toBe(base);
+        const after = getAgent(a.id)!;
+        if (expired) {
+          expect(after.fix_outcome).toBe("failed");
+          expect(after.error).toContain("re-signing on the devbox failed");
+          expect(after.error).toContain("Check git signing on the devbox");
+        } else {
+          expect(after).toMatchObject({ fix_outcome: "awaiting_signature", post_fixed_at: null });
+          expect(after.error).toContain("the devbox's commit signing failed");
+          expect(after.error).toContain("Check git signing on the devbox");
+        }
+      } finally { (await import("../src/projects/github-exec")).configureGithubExec(); rmSync(root, { recursive: true, force: true }); }
     });
   }
 

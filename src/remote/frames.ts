@@ -8,6 +8,7 @@ const worktree = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("review_pr"), head: z.string().min(1), base: z.string().min(1) }),
   z.object({ kind: z.literal("branch"), base: z.string().min(1) }),
   z.object({ kind: z.literal("continue"), remoteWorktreePath: z.string().min(1) }),
+  z.object({ kind: z.literal("scratch") }),
 ]);
 
 export const AgentExecInputSchema = z.discriminatedUnion("type", [
@@ -32,10 +33,40 @@ export const AgentExecOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("error"), message: z.string(), stage: z.enum(["hello", "ensure_project", "prepare", "run"]) }),
 ]);
 
+const dutyProject = z.object({ name: z.string().min(1), repo: z.string().min(1), description: z.string().min(1) });
+
+/** Frames for `tack __duty-exec`: background duties' GitHub I/O on the box. Requests carry an `id` so many can be in flight on one connection. */
+export const DutyInputSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("hello"), protocolVersion: z.number().int(), tackVersion: z.string() }),
+  z.object({ type: z.literal("ensure_project"), id: z.string(), project: dutyProject }),
+  z.object({ type: z.literal("gh"), id: z.string(), project: z.string().min(1), args: z.array(z.string()), stdin: z.string().optional() }),
+  z.object({ type: z.literal("push"), id: z.string(), project: z.string().min(1), ref: z.string().min(1), expectSha: z.string().min(1), remoteBranch: z.string().min(1), sign: z.boolean() }),
+  z.object({ type: z.literal("close") }),
+]);
+
+export const DutyOutputSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("hello"), protocolVersion: z.number().int(), tackVersion: z.string(), hostName: z.string(), gh: z.boolean() }),
+  z.object({ type: z.literal("project"), id: z.string(), repoPath: z.string() }),
+  z.object({ type: z.literal("gh_result"), id: z.string(), code: z.number().int(), stdout: z.string(), stderr: z.string() }),
+  z.object({ type: z.literal("push_result"), id: z.string(), ok: z.boolean(), pushedSha: z.string().optional(), error: z.string().optional(), signingError: z.string().optional(), refusal: z.enum(["missing_ref", "sha_mismatch"]).optional() }),
+  z.object({ type: z.literal("error"), id: z.string().optional(), message: z.string() }),
+]);
+
+export type DutyInput = z.infer<typeof DutyInputSchema>;
+export type DutyOutput = z.infer<typeof DutyOutputSchema>;
+
+export function decodeDutyInput(line: string): DutyInput {
+  return DutyInputSchema.parse(JSON.parse(line));
+}
+
+export function decodeDutyOutput(line: string): DutyOutput {
+  return DutyOutputSchema.parse(JSON.parse(line));
+}
+
 export type AgentExecInput = z.infer<typeof AgentExecInputSchema>;
 export type AgentExecOutput = z.infer<typeof AgentExecOutputSchema>;
 
-export function encodeFrame(frame: AgentExecInput | AgentExecOutput): string {
+export function encodeFrame(frame: AgentExecInput | AgentExecOutput | DutyInput | DutyOutput): string {
   return `${JSON.stringify(frame)}\n`;
 }
 

@@ -17,6 +17,7 @@ export interface DashboardState {
   notice?: { view: ViewName; text: string; at: number };
   ghMissing?: boolean;
   jiraUnavailable?: boolean;
+  githubHostWarning?: string;
   prefix?: string;
   nested?: boolean;
   opened?: Partial<Record<ViewName, number>>;

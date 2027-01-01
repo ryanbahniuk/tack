@@ -22,3 +22,21 @@ describe("agent placement", () => {
     expect(decidePlacement({}, agent, {}, project)).toEqual({ want: "local", reason: "no hosts configured" });
   });
 });
+
+describe("monitor placement", () => {
+  const monitor = { persona: "monitor", workspace_type: null } as const;
+  const dutyHost = { ...host, duties: { monitor: true } };
+  test("stays local unless hosts[0].duties.monitor is set", () => {
+    expect(decidePlacement(config, monitor, {}, {})).toEqual({ want: "local", reason: "agent runs locally" });
+    expect(decidePlacement({ hosts: [{ ...host, duties: { github: true } }] }, monitor, {}, {}).want).toBe("local");
+    expect(decidePlacement({ hosts: [{ ...host, duties: { monitor: false } }] }, monitor, {}, {}).want).toBe("local");
+    expect(decidePlacement({ hosts: [host, dutyHost] }, monitor, {}, {}).want).toBe("local");
+  });
+  test("runs on hosts[0] when duties.monitor is set, needing no project repo", () => {
+    expect(decidePlacement({ hosts: [dutyHost] }, monitor, {}, {})).toEqual({ want: "remote", host: dutyHost });
+  });
+  test("a persona pinned local and workspace rows stay local even with duties.monitor", () => {
+    expect(decidePlacement({ hosts: [dutyHost] }, monitor, { placement: "local" }, {}).want).toBe("local");
+    expect(decidePlacement({ hosts: [dutyHost] }, { ...monitor, workspace_type: "manual" }, {}, {}).want).toBe("local");
+  });
+});

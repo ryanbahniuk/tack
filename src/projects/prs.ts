@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { isPrFixAgent, isScreenshotAgent } from "../db";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -16,6 +15,10 @@ import {
 } from "../db";
 import { sessionIdFromPrBranch } from "../worktree/worktree";
 import { networkGitEnvAsync, type GitEnv } from "../worktree/git-env";
+import { ghAvailableFor, pushToPr, runGh, runGhAt } from "./github-exec";
+import { pushBranch } from "./git-push";
+
+export { pushBranch };
 
 interface GhPr {
   mergedAt?: string | null;
@@ -42,17 +45,6 @@ export interface DiscoverResult {
   ghMissing: boolean;
 }
 
-// `gh` presence can't change mid-process, and this is about to be probed on every
-// refresh tick (up to once/minute per dashboard) — memoize instead of re-spawning.
-let ghAvailableCache: boolean | null = null;
-
-function ghAvailable(): boolean {
-  if (ghAvailableCache === null) {
-    ghAvailableCache = spawnSync("gh", ["--version"], { encoding: "utf8" }).status === 0;
-  }
-  return ghAvailableCache;
-}
-
 export interface OpenPrInput {
   /** The project repo root (where `gh` runs and the branch is pushed from). */
   repoPath: string;
@@ -65,6 +57,12 @@ export interface OpenPrInput {
   /** Base branch to target; omitted lets `gh` use the repo's default branch. */
   base?: string;
   draft?: boolean;
+  /** With `hosts[0].duties.github`, the push is signed and sent from the devbox and `gh` runs there. */
+  config?: TackConfig;
+  project?: Pick<Project, "name" | "path" | "description" | "repo">;
+  sessionId?: string;
+  /** The agent ran on the devbox, so its branch may already be there. */
+  remoteAgent?: { sessionId: string; agentId: string };
 }
 
 export interface OpenPrResult {
@@ -87,6 +85,7 @@ interface ProcResult {
  * — but a missing binary still surfaces as a rejected spawn, which callers catch.
  */
 async function run(cmd: string[], cwd: string, input?: string, env: GitEnv = process.env): Promise<ProcResult> {
+  if (cmd[0] === "gh" && env === process.env) return runGhAt(cwd, cmd.slice(1), { stdin: input });
   const proc = Bun.spawn(cmd, { cwd, env, stdin: input === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
   if (input !== undefined) { proc.stdin!.write(input); proc.stdin!.end(); }
   const [stdout, stderr, code] = await Promise.all([
@@ -105,27 +104,6 @@ async function runOk(cmd: string[], cwd: string, what: string, input?: string): 
 }
 
 /**
- * Pushes a local branch to `refs/heads/<remoteBranch>` on origin — ALWAYS non-force.
- * Shared by `openSessionPr` (first push of an agent's work) and the PR watcher
- * (pushing a fix agent's commits onto an existing PR branch). A non-fast-forward
- * means someone else moved the PR branch since we forked; we report that back as a
- * rejection rather than overwrite their work. Never throws.
- */
-export async function pushBranch(
-  repoPath: string,
-  localBranch: string,
-  remoteBranch: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  try {
-    const r = await run(["git", "push", "origin", `${localBranch}:refs/heads/${remoteBranch}`], repoPath, undefined, await networkGitEnvAsync(repoPath));
-    if (r.code === 0) return { ok: true };
-    return { ok: false, error: lastLine(r.stderr || r.stdout) };
-  } catch (err) {
-    return { ok: false, error: (err as Error).message };
-  }
-}
-
-/**
  * Opens a PR for an agent's committed work on the supervisor's behalf: pushes the
  * agent's worktree branch to the remote under a Jira-named or session-prefixed
  * name and runs `gh pr create`.
@@ -133,15 +111,30 @@ export async function pushBranch(
  * human's approval first. Throws with a one-line reason on failure to report.
  */
 export async function openSessionPr(input: OpenPrInput): Promise<OpenPrResult> {
-  if (!ghAvailable())
+  if (!await ghAvailableFor(input.config))
     throw new Error("`gh` CLI not found or not on PATH — cannot open a PR. Install and authenticate gh first.");
-  const push = await pushBranch(input.repoPath, input.localBranch, input.prBranch);
-  if (!push.ok) throw new Error(`git push failed: ${push.error}`);
+  if (input.config?.hosts?.[0]?.duties?.github && input.project) {
+    const push = await pushToPr({ config: input.config, project: input.project, repoPath: input.repoPath, localRef: input.localBranch, remoteBranch: input.prBranch, sessionId: input.sessionId, remoteAgent: input.remoteAgent });
+    if (!push.ok) {
+      if (push.signingError) throw new Error(`Can't open the PR: ${push.where === "box" ? "the devbox's commit signing failed" : "local commit signing failed"} (${push.signingError}). ${push.where === "box" ? "Check git signing on the devbox" : "Unlock your signing agent (e.g. 1Password)"} and call open_pr again.`);
+      throw new Error(`git push failed: ${push.error}`);
+    }
+  } else {
+    const push = await pushBranch(input.repoPath, input.localBranch, input.prBranch);
+    if (!push.ok) throw new Error(`git push failed: ${push.error}`);
+  }
 
   const args = ["pr", "create", "--head", input.prBranch, "--title", input.title, "--body", input.body];
   if (input.base) args.push("--base", input.base);
   if (input.draft) args.push("--draft");
-  const stdout = await runOk(["gh", ...args], input.repoPath, "gh pr create");
+  let stdout: string;
+  if (input.config?.hosts?.[0]?.duties?.github && input.project) {
+    const r = await runGh(input.config, input.project, args, { cwd: input.repoPath, sessionId: input.sessionId });
+    if (r.code !== 0) throw new Error(`gh pr create failed: ${lastLine(r.stderr || r.stdout)}`);
+    stdout = r.stdout;
+  } else {
+    stdout = await runOk(["gh", ...args], input.repoPath, "gh pr create");
+  }
 
   const url = firstUrl(stdout);
   return { url, number: numberFromPrUrl(url), headBranch: input.prBranch };
@@ -211,16 +204,8 @@ export async function fetchPrForLink(repoPath: string, number: number): Promise<
 }
 
 async function ghPrListAsync(repoPath: string): Promise<GhPr[]> {
-  const proc = Bun.spawn(
-    ["gh", "pr", "list", "--state", "all", "--limit", "200", "--json", "number,url,title,state,headRefName,mergeable,mergedAt"],
-    { cwd: repoPath, env: process.env, stdout: "pipe", stderr: "pipe" },
-  );
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (exitCode !== 0) throw new Error((stderr || stdout || "gh pr list failed").trim().split("\n")[0]);
+  const { code, stdout, stderr } = await runGhAt(repoPath, ["pr", "list", "--state", "all", "--limit", "200", "--json", "number,url,title,state,headRefName,mergeable,mergedAt"]);
+  if (code !== 0) throw new Error((stderr || stdout || "gh pr list failed").trim().split("\n")[0]);
   try {
     return JSON.parse(stdout || "[]") as GhPr[];
   } catch {
@@ -248,7 +233,7 @@ export function sessionPrBranches(rows: SessionPrRow[], projectName: string): Ma
 export async function refreshSessionPrs(config: TackConfig, sessionIds: string[]): Promise<DiscoverResult> {
   const skipped: DiscoverResult["skipped"] = [];
   const union = () => sessionIds.flatMap((id) => listSessionPrs(id));
-  if (!ghAvailable()) return { prs: union(), skipped, ghMissing: true };
+  if (!await ghAvailableFor(config)) return { prs: union(), skipped, ghMissing: true };
 
   // Which projects did each session touch, and via which agent (most recent wins)?
   // Inverted to project -> session -> agent so we can issue one `gh pr list` per
