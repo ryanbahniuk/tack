@@ -9,8 +9,9 @@ import { TACK_HOME } from "../paths";
 import { isAlive } from "../process/self";
 import { claimServePid, readServePid, releaseServePid, type ServePidDeps } from "./pidfile";
 import { SERVE_LOG_ENV, shouldRunForeground, startDaemon } from "./daemon";
-import { preflightOk, type PreflightCheck } from "../remote/preflight";
+import { preflightOk, sandboxCheck, type PreflightCheck } from "../remote/preflight";
 import { TACK_VERSION } from "../remote/protocol";
+import { ensureOnce, type EnsureResult } from "../sandbox/linux-bwrap";
 import { runtimeBin, runtimeVersion } from "../runtimes/resolve";
 import { quietWarnings } from "../util/quiet-warnings";
 
@@ -23,6 +24,14 @@ export interface ReadinessProbes {
   run: (command: string, args: string[]) => { ok: boolean; out: string };
   /** A description of the runtime binary Tack would use, or null when there is none. */
   runtime: (config: TackConfig, kind: RuntimeKind) => string | null;
+  /** Sets up Claude's Linux sandbox when the host needs it; absent in probes that should not touch the host. */
+  sandbox?: () => EnsureResult;
+}
+
+export function sandboxStateOf(result: EnsureResult): string {
+  if (result.installed) return "installed";
+  if (result.state !== "needs-setup") return result.state;
+  return result.error?.startsWith("passwordless sudo") ? "needs-setup" : "failed";
 }
 
 export interface ReadinessReport {
@@ -78,6 +87,7 @@ export const defaultProbes: ReadinessProbes = {
     return { ok: !r.error && r.status === 0, out: (r.stdout || "").trim().split("\n")[0] ?? "" };
   },
   runtime: localRuntime,
+  sandbox: () => ensureOnce(),
 };
 
 export function serveReadiness(config: TackConfig, probes: ReadinessProbes = defaultProbes): ReadinessReport {
@@ -97,6 +107,7 @@ export function serveReadiness(config: TackConfig, probes: ReadinessProbes = def
     { label: "gh auth", ok: ghAuth, detail: ghAuth ? "logged in" : gh.ok ? "not logged in (run gh auth login)" : "gh not found" },
     { label: "TACK_HOME", ok: state !== "readonly", detail: `${probes.home} (${state === "creatable" ? "does not exist yet, can be created" : state === "writable" ? "writable" : "not writable"})` },
   ];
+  if (probes.sandbox) checks.push(sandboxCheck(sandboxStateOf(probes.sandbox())));
   return {
     ok: preflightOk(checks),
     hostname: probes.hostname(),

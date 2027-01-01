@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { HostConfig } from "../config/schema";
+import { INSTALL_LOG_LINE, manualCommands, sandboxPreflightScript } from "../sandbox/linux-bwrap";
 import { remoteShellWord, SSH_OPTIONS } from "./client";
 import { helloHost, type AgentTransportFactory } from "./health";
 
@@ -37,8 +38,8 @@ export const runSsh: SshRunner = (args, stdin) =>
 
 const MARK = "tack-preflight:";
 
-/** POSIX sh, fed over stdin. Reads only: it creates and installs nothing. */
-export function preflightScript(host: HostConfig): string {
+/** POSIX sh, fed over stdin. Reads only, except the Ubuntu bwrap setup, which runs through `sudo -n` and only when the userns restriction needs it. */
+export function preflightScript(host: HostConfig, options: { sandbox?: boolean } = {}): string {
   const bin = remoteShellWord(host.remoteTackBin ?? "tack");
   const home = host.remoteTackHome ? remoteShellWord(host.remoteTackHome) : `"\${TACK_HOME:-$HOME/.tack}"`;
   return `
@@ -59,7 +60,7 @@ if present gh; then
   if gh auth status >/dev/null 2>&1 </dev/null; then say gh_auth yes; fi
 fi
 say home "$home"
-if [ -e "$home" ]; then
+${options.sandbox === false ? "" : sandboxPreflightScript()}if [ -e "$home" ]; then
   if [ -d "$home" ] && [ -w "$home" ]; then say home_state writable; else say home_state readonly; fi
 else
   parent=$(dirname "$home")
@@ -84,8 +85,22 @@ export interface PreflightReport {
 const RUNTIME_LABELS = new Set(["claude", "codex", "grok"]);
 
 /** The host readiness rule, shared by `tack host check` and `tack host serve`. One runtime is enough to run sessions. */
+export const SANDBOX_LABEL = "claude sandbox";
+
+/** Renders the claude sandbox state the host reported: ok for not needed, ready or just installed. */
+export function sandboxCheck(state: string): PreflightCheck {
+  if (state === "installed") return { label: SANDBOX_LABEL, ok: true, detail: `installed (${INSTALL_LOG_LINE})` };
+  if (state === "ready") return { label: SANDBOX_LABEL, ok: true, detail: "ready (Tack's bubblewrap AppArmor profile is installed)" };
+  if (state === "not-needed") return { label: SANDBOX_LABEL, ok: true, detail: "not needed" };
+  const why = state === "failed" ? "setup failed; run once on the host" : "needs setup (passwordless sudo is unavailable); run once on the host";
+  return { label: SANDBOX_LABEL, ok: false, detail: `${why}:\n${manualCommands().map((c) => `      ${c.replace(/\n/g, "\n      ")}`).join("\n")}` };
+}
+
+/** A failed claude sandbox only takes the claude runtime out, so it never blocks a host where codex works. */
 export function preflightOk(checks: PreflightCheck[]): boolean {
-  return checks.every((c) => c.ok || RUNTIME_LABELS.has(c.label)) && checks.some((c) => c.ok && RUNTIME_LABELS.has(c.label));
+  const claudeBroken = checks.some((c) => c.label === SANDBOX_LABEL && !c.ok);
+  return checks.every((c) => c.ok || RUNTIME_LABELS.has(c.label) || c.label === SANDBOX_LABEL)
+    && checks.some((c) => c.ok && RUNTIME_LABELS.has(c.label) && !(claudeBroken && c.label === "claude"));
 }
 
 export async function preflightHost(
@@ -115,6 +130,8 @@ export async function preflightHost(
     { label: "gh auth", ok: has("gh_auth"), detail: has("gh_auth") ? "logged in" : has("gh") ? "not logged in" : "gh not found" },
     { label: "TACK_HOME", ok: homeState !== "readonly", detail: `${values.get("home")} (${homeState === "creatable" ? "does not exist yet, can be created" : homeState === "writable" ? "writable" : "not writable"})` },
   ];
+  const sandbox = values.get("claude_sandbox");
+  if (sandbox) checks.push(sandboxCheck(sandbox));
   if (has("tack_found")) {
     try {
       const hello = await helloHost(host, deps.transport);

@@ -15,6 +15,7 @@ import type {
   Runtime,
 } from "./types";
 import { streamJson } from "./proc";
+import { linuxBwrapDir } from "../sandbox/linux-bwrap";
 import { claudeTranscriptPath } from "./claude-paths";
 import { REVIEW_MARKER, PR_FIX_MARKER } from "../supervisor/command-prompt";
 import { APPROVE_PROMPT_MARKER } from "../supervisor/approve-prompt";
@@ -112,7 +113,18 @@ export class ClaudeRuntime implements Runtime {
   readonly kind = "claude" as const;
   readonly supportsUserPromptHook = true;
 
-  constructor(private readonly helpSpawn: typeof spawnSync = spawnSync) {}
+  constructor(
+    private readonly helpSpawn: typeof spawnSync = spawnSync,
+    private readonly bwrapDir: () => string | null = () => linuxBwrapDir(),
+    private readonly stream: typeof streamJson = streamJson,
+  ) {}
+
+  bwrapPathEnv(opts: RunOptions): Record<string, string> {
+    const dir = this.bwrapDir();
+    if (!dir) return {};
+    const current = opts.env?.PATH ?? opts.baseEnv?.PATH ?? process.env.PATH;
+    return { PATH: current ? `${dir}:${current}` : dir };
+  }
 
   async *run(opts: RunOptions): AsyncIterable<AgentEvent> {
     let sawSession = false;
@@ -124,10 +136,10 @@ export class ClaudeRuntime implements Runtime {
     try {
       checkGatewayLauncher(opts.model);
       const cmd = this.buildCmd(opts);
-      for await (const raw of streamJson(cmd, {
+      for await (const raw of this.stream(cmd, {
         cwd: opts.cwd,
         baseEnv: opts.baseEnv,
-        env: { ...gatewayEnv(opts.model, opts.env), ...HEADLESS_ENV },
+        env: { ...gatewayEnv(opts.model, { ...opts.env, ...this.bwrapPathEnv(opts) }), ...HEADLESS_ENV },
         logPath: opts.logPath,
         signal: opts.signal,
         // Pass the prompt on stdin: with `-p` and a non-TTY stdin (always, when
@@ -252,7 +264,7 @@ export class ClaudeRuntime implements Runtime {
     if (opts.enableChrome) args.push(CHROME_FLAG);
     else if (supportsNoChrome(opts.bin, this.helpSpawn)) args.push("--no-chrome");
     if (opts.resume && opts.sessionRef) args.push("--resume", opts.sessionRef);
-    if (opts.resume && opts.sessionRef && opts.fork && supportsFork(opts.bin)) args.push("--fork-session");
+    if (opts.resume && opts.sessionRef && opts.fork && supportsFork(opts.bin, this.helpSpawn)) args.push("--fork-session");
     else if (!opts.resume && opts.sessionRef) args.push("--session-id", opts.sessionRef);
     for (const dir of opts.addDirs ?? []) args.push("--add-dir", dir);
     if (opts.contextFile) args.push("--append-system-prompt-file", opts.contextFile);
@@ -464,7 +476,7 @@ export class ClaudeRuntime implements Runtime {
     else if (supportsNoChrome(opts.bin, this.helpSpawn)) cmd.push("--no-chrome");
     if (m.effort && !m.launcher) cmd.push("--effort", m.effort);
     if (opts.resume && opts.sessionRef) cmd.push("--resume", opts.sessionRef);
-    if (opts.resume && opts.sessionRef && opts.fork && supportsFork(opts.bin)) cmd.push("--fork-session");
+    if (opts.resume && opts.sessionRef && opts.fork && supportsFork(opts.bin, this.helpSpawn)) cmd.push("--fork-session");
     else if (!opts.resume && opts.sessionRef) cmd.push("--session-id", opts.sessionRef);
     for (const dir of opts.addDirs ?? []) cmd.push("--add-dir", dir);
     if (opts.contextFile) cmd.push("--append-system-prompt-file", opts.contextFile);
@@ -683,11 +695,13 @@ function previewOf(content: unknown): string {
 // Older pins may lack forking; resuming the same ref still preserves context.
 // Probe the CLI interface only, never its native conversation store.
 const forkSupport = new Map<string, boolean>();
-function supportsFork(bin: string): boolean {
-  if (!forkSupport.has(bin)) {
-    const help = spawnSync(bin, ["--help"], { encoding: "utf8", timeout: 5000 });
-    forkSupport.set(bin, help.status === 0 && help.stdout.includes("--fork-session"));
-  }
+function supportsFork(bin: string, spawn: typeof spawnSync = spawnSync): boolean {
+  const probe = () => {
+    const help = spawn(bin, ["--help"], { encoding: "utf8", timeout: 5000 });
+    return help.status === 0 && String(help.stdout).includes("--fork-session");
+  };
+  if (spawn !== spawnSync) return probe();
+  if (!forkSupport.has(bin)) forkSupport.set(bin, probe());
   return forkSupport.get(bin)!;
 }
 

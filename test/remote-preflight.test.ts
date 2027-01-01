@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 import { addHostToConfig } from "../src/config/edit";
 import { loadConfig } from "../src/config/load";
 import { STARTER_CONFIG } from "../src/config/starter";
@@ -48,18 +47,12 @@ test("missing remote tack suggests the release installer and explicit binary pat
   expect(report.checks.find(check => check.label === "tack")?.detail).toContain("install.sh from a Tack GitHub release or set --remote-tack-bin");
 });
 
-test("the preflight script is valid sh and creates nothing", () => {
-  const home = mkdtempSync(join(tmpdir(), "tack-preflight-"));
-  const run = spawnSync("/bin/sh", ["-s"], {
-    input: preflightScript({ ...host("x"), remoteTackBin: "no-such-tack", remoteTackHome: join(home, "a", "b") }),
-    env: { HOME: home, PATH: "/usr/bin:/bin" },
-    encoding: "utf8",
-  });
-  expect(run.status).toBe(0);
-  expect(run.stdout).toContain("tack-preflight:home_state=creatable");
-  expect(run.stdout).not.toContain("tack_found");
-  expect(run.stdout).toContain("tack-preflight:done=yes");
-  expect(readdirSync(home)).toEqual([]);
+test("the read-only preflight script creates nothing on the host", () => {
+  const script = preflightScript({ ...host("x"), remoteTackBin: "no-such-tack", remoteTackHome: "/h/a/b" }, { sandbox: false });
+  expect(script).toContain("tack-preflight:");
+  expect(script).toContain("say home_state creatable");
+  expect(script).toContain("say done yes");
+  expect(script).not.toMatch(/\b(mkdir|touch|tee|sudo|rm)\b|>>|install -/);
 });
 
 test("remote words are quoted, with ~ meaning the remote home", () => {

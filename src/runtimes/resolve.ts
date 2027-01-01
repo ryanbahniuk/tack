@@ -62,14 +62,16 @@ const VERSION_ARGVS: Record<RuntimeKind, string[][]> = {
   grok: [["--version"], ["version"]],
 };
 
+export type VersionProbe = typeof spawnSync;
+
 /** Runs `<bin> --version` (cached; per `kind` see `VERSION_ARGVS`) and returns its
  * trimmed output. Throws a clear error if the binary can't be executed. */
-export function runtimeVersion(bin: string, kind?: RuntimeKind): string {
+export function runtimeVersion(bin: string, kind?: RuntimeKind, run: VersionProbe = spawnSync): string {
   const cached = versionCache.get(bin);
   if (cached !== undefined) return cached;
   let why = "";
   for (const argv of kind ? VERSION_ARGVS[kind] : [["--version"]]) {
-    const r = spawnSync(bin, argv, { encoding: "utf8", timeout: 30_000 });
+    const r = run(bin, argv, { encoding: "utf8", timeout: 30_000, env: process.env });
     if (!r.error && r.status === 0) {
       const version = (r.stdout || "").trim();
       versionCache.set(bin, version);
