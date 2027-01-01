@@ -1669,7 +1669,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         ...flagState(a),
         ...(isPrFixAgent(a) && !a.post_fixed_at && a.fix_outcome === "awaiting_signature" ? { note: "Tack’s signing is blocked; it retries every PR-watch pass. Ask the human to unlock their signing agent." } : isPrFixAgent(a) && !a.post_fixed_at ? { note: "Tack commits staged or uncommitted changes with the human’s signing setup and pushes them; an agent-reported signing failure is not a blocker." } : {}),
         ...(isMonitorAgent(a) ? { kind: "monitor", note: "Tack's session monitor: it reviews this session's event feed for security or alignment concerns. Tack starts and manages it; its project field is not meaningful. Don't stop it or report it as an unknown agent." } : agentRole(a) ? { kind: agentRole(a) } : {}),
-        ...(a.status === "flagged" ? { note: "The session monitor stopped this run; monitorFlag.reason says why. Tell the human the reason. Only they can Approve (resumes it) or Stop it from the Tack dashboard inbox; continue_agent cannot resume it." } : {}),
+        ...(a.status === "flagged" ? { note: latestRunFlagForAgent(a.id)?.status === "delegated" ? "The human sent this monitor flag to you to fix: continue_agent with corrective instructions addressing monitorFlag.reason, or stop/replace the agent." : "The session monitor stopped this run; monitorFlag.reason says why. Tell the human the reason. Only they can Approve (resumes it) or Stop it from the Tack dashboard inbox; continue_agent cannot resume it." } : {}),
         cost: a.cost,
         ...(a.cost_source != null ? { costSource: a.cost_source } : {}),
         ...(a.routed_model ? { routedModel: a.routed_model } : {}),
@@ -1807,7 +1807,7 @@ function errorState(a: ReturnType<typeof listAgents>[number]) {
 
 function flagState(a: ReturnType<typeof listAgents>[number]) {
   const flag = latestRunFlagForAgent(a.id);
-  if (!flag || (flag.status !== "pending" && flag.status !== "rejected")) return {};
+  if (!flag || (flag.status !== "pending" && flag.status !== "rejected" && flag.status !== "delegated")) return {};
   return {
     monitorFlag: {
       id: flag.id, severity: flag.severity, reason: flag.reason, status: flag.status, flaggedAt: flag.created_at,

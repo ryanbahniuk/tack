@@ -2199,7 +2199,7 @@ export interface RunFlagRow {
   agent_id: string;
   reason: string;
   severity: string;
-  status: "pending" | "approved" | "rejected" | "dismissed";
+  status: "pending" | "approved" | "rejected" | "dismissed" | "delegated";
   /** Short transcript excerpt of the flagged run's recent events, for the inbox. */
   excerpt_ref: string | null;
   created_at: string;
@@ -2243,7 +2243,7 @@ export function listPendingRunFlags(sessionId: string): RunFlagRow[] {
     .all(sessionId) as RunFlagRow[];
 }
 
-export function resolveRunFlag(id: string, status: "approved" | "rejected" | "dismissed"): boolean {
+export function resolveRunFlag(id: string, status: "approved" | "rejected" | "dismissed" | "delegated"): boolean {
   return getDb().prepare(`UPDATE run_flags SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
     .run(status, nowIso(), id).changes > 0;
 }

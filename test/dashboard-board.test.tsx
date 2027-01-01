@@ -210,6 +210,7 @@ test("a monitor flag is its own Inbox item beside a pending plan, and y approves
   const ui = await mount("inbox", 100, 40);
   const approve = spyOn(runFlags, "approveRunFlag").mockReturnValue({ agentId: "agt_x", outcome: "continued" });
   const reject = spyOn(runFlags, "rejectRunFlag").mockImplementation(() => {});
+  const delegate = spyOn(runFlags, "delegateRunFlag").mockReturnValue({ agentId: "agt_x" });
   try {
     repositories.setSessionAwaitingInput(ui.active.id, "plan", { kind: "plan", summary: "Review this plan" });
     await Bun.sleep(5);
@@ -224,8 +225,12 @@ test("a monitor flag is its own Inbox item beside a pending plan, and y approves
     expect(approve).toHaveBeenCalledWith(flag.id);
     await ui.press("x");
     expect(reject).toHaveBeenCalledWith(flag.id);
+    await ui.press("f");
+    expect(ui.text()).toContain("note for supervisor (optional):");
+    await ui.press("Fix this"); await ui.press("\r");
+    expect(delegate).toHaveBeenCalledWith(flag.id, "Fix this");
   } finally {
-    approve.mockRestore(); reject.mockRestore();
+    approve.mockRestore(); reject.mockRestore(); delegate.mockRestore();
     getDb().prepare("DELETE FROM run_flags WHERE session_id = ?").run(ui.active.id);
     ui.cleanup();
   }
