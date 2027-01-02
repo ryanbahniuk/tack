@@ -1,40 +1,9 @@
-import { spawn } from "node:child_process";
 import type { HostConfig } from "../config/schema";
 import { INSTALL_LOG_LINE, manualCommands, sandboxPreflightScript } from "../sandbox/linux-bwrap";
-import { remoteShellWord, SSH_OPTIONS } from "./client";
+import { remoteShellWord, runSsh, SSH_OPTIONS, type SshRunner } from "./client";
 import { helloHost, type AgentTransportFactory } from "./health";
 
-export interface SshResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
-export type SshRunner = (args: string[], stdin: string) => Promise<SshResult>;
-
-const PREFLIGHT_TIMEOUT_MS = 60_000;
-
-export const runSsh: SshRunner = (args, stdin) =>
-  new Promise((resolve) => {
-    const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "pipe"], timeout: PREFLIGHT_TIMEOUT_MS });
-    let stdout = "";
-    let stderr = "";
-    let done = false;
-    const finish = (code: number | null) => {
-      if (done) return;
-      done = true;
-      child.stdout.destroy();
-      child.stderr.destroy();
-      resolve({ code, stdout, stderr });
-    };
-    child.stdout.on("data", (c) => { stdout += c; });
-    child.stderr.on("data", (c) => { stderr += c; });
-    child.on("error", (error) => { stderr += error.message; finish(null); });
-    child.on("close", finish);
-    // A ControlPersist master can hold the pipes open long after ssh itself exits.
-    child.on("exit", (code) => setTimeout(() => finish(code), 500));
-    child.stdin.on("error", () => {});
-    child.stdin.end(stdin);
-  });
+export type { SshResult, SshRunner } from "./client";
 
 const MARK = "tack-preflight:";
 

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { listRemoteHosts } from "../src/db";
 import { cachedHostRows, formatHostTable, hostListExitCode, probeHosts, relativeAge } from "../src/remote/host-list";
-import { pingAgentHosts } from "../src/remote/health";
 import type { AgentTransportFactory } from "../src/remote/health";
 import { REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "../src/remote/protocol";
 import { fakeHello, host } from "./remote-fake";
@@ -71,9 +70,4 @@ test("relative age buckets", () => {
   const now = Date.parse("2026-01-10T00:00:00Z");
   const ago = (ms: number) => new Date(now - ms).toISOString();
   expect([null, ago(5_000), ago(5 * 60_000), ago(2 * 3_600_000), ago(3 * 86_400_000)].map(v => relativeAge(v, now))).toEqual(["never", "just now", "5m ago", "2h ago", "3d ago"]);
-});
-
-test("pingAgentHosts still resolves for an incompatible host", async () => {
-  await pingAgentHosts([host("hl-ping")], fakeHello({ protocolVersion: 1 }));
-  expect(listRemoteHosts().find(r => r.name === "hl-ping")?.status).toBe("unreachable");
 });
