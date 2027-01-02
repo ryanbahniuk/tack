@@ -1,5 +1,5 @@
 import { readArtifact } from "../artifacts/store";
-import { isManualWorkspace, isPrFixAgent, isReviewAgent, isScreenshotAgent } from "../db";
+import { getBoxWatchHost, listRemoteHosts, isManualWorkspace, isPrFixAgent, isReviewAgent, isScreenshotAgent } from "../db";
 import { readScreenshotPublish } from "../screenshot/attach";
 import { isAlive } from "../process/self";
 import { tmuxHasSession, tmuxSessionName } from "../session/tmux";
@@ -24,9 +24,27 @@ export function sessionWorking(s: SessionRow, tmuxSessions?: ReadonlySet<string>
   return sessionLive(s, tmuxSessions) && !!s.supervisor_turn_started_at && !s.awaiting_input_at;
 }
 
-/** An agent is live while it's marked running and its runner process is alive. */
-export function agentLive(a: AgentRow): boolean {
-  return a.status === "running" && isAlive(a.pid);
+/** A box-owned row is only as fresh as its last sync: the box must be reachable and the row recently updated. */
+export const BOX_ROW_FRESH_MS = 10 * 60_000;
+
+export function boxHostReachable(host: string, hosts = listRemoteHosts()): boolean {
+  return hosts.find(h => h.name === host)?.status === "ok";
+}
+
+export function boxRowLive(host: string, updatedAt: string, now = Date.now(), hosts = listRemoteHosts()): boolean {
+  return boxHostReachable(host, hosts) && now - Date.parse(updatedAt) < BOX_ROW_FRESH_MS;
+}
+
+/** Where a session's PR/Jira watching runs when it isn't this machine, and whether that box can be reached. */
+export function boxWatchStatus(sessionId: string, hosts = listRemoteHosts()): { host: string; reachable: boolean } | null {
+  const host = getBoxWatchHost(sessionId);
+  return host ? { host, reachable: boxHostReachable(host, hosts) } : null;
+}
+
+/** An agent is live while it's marked running and its runner is alive: by pid here, by box reachability and a fresh `updated_at` for a box-owned row. */
+export function agentLive(a: AgentRow, now = Date.now(), hosts?: ReturnType<typeof listRemoteHosts>): boolean {
+  if (a.status !== "running") return false;
+  return a.origin_host ? boxRowLive(a.origin_host, a.updated_at, now, hosts) : isAlive(a.pid);
 }
 
 export function workingAgentCount(agents: AgentRow[]): number {

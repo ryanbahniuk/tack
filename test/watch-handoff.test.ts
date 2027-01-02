@@ -129,6 +129,16 @@ describe("watch snapshot and evidence", () => {
     expect(merged.prs[0]!.watch_host).toBeNull();
   });
 
+  test("closed PRs are reference copies, and a session with only reference PRs is not handed off", async () => {
+    const closed = makeSession();
+    getDb().prepare("UPDATE session_prs SET state = 'closed' WHERE id = ?").run(closed.pr.id);
+    expect(buildWatchSession(laptopConfig, closed.session.id, 1, "x").prs[0]!.watch_host).toBeNull();
+    const send = async () => { throw new Error("must not send"); };
+    expect(await handOffSession(laptopConfig, closed.session.id, { send })).toEqual({ ok: false, reason: "no watchable PRs" });
+    const review = makeSession({ review: true });
+    expect(await handOffSession(laptopConfig, review.session.id, { send })).toEqual({ ok: false, reason: "no watchable PRs" });
+  });
+
   test("evidence has laptop agents' diffstats and output summaries plus other sessions on the same ticket", () => {
     const { session } = makeSession({ jira: "EVD-9" });
     const agent = createAgent({ sessionId: session.id, projectName: "app" });

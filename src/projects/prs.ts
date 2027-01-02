@@ -1,4 +1,4 @@
-import { isPrFixAgent, isScreenshotAgent } from "../db";
+import { getBoxWatchHost, isPrFixAgent, isScreenshotAgent } from "../db";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -230,9 +230,11 @@ export function sessionPrBranches(rows: SessionPrRow[], projectName: string): Ma
  * Best-effort, same contract as before: a project missing from config or a failing
  * `gh` call lands in `skipped`, never throws.
  */
-export async function refreshSessionPrs(config: TackConfig, sessionIds: string[]): Promise<DiscoverResult> {
+export async function refreshSessionPrs(config: TackConfig, allSessionIds: string[]): Promise<DiscoverResult> {
   const skipped: DiscoverResult["skipped"] = [];
-  const union = () => sessionIds.flatMap((id) => listSessionPrs(id));
+  const union = () => allSessionIds.flatMap((id) => listSessionPrs(id));
+  const sessionIds = allSessionIds.filter((id) => !getBoxWatchHost(id));
+  if (!sessionIds.length && allSessionIds.length) return { prs: union(), skipped, ghMissing: false };
   if (!await ghAvailableFor(config)) return { prs: union(), skipped, ghMissing: true };
 
   // Which projects did each session touch, and via which agent (most recent wins)?

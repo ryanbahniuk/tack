@@ -257,6 +257,7 @@ export function useSessionActions({ view, config, host, rows, refresh, selected,
           switch (result.kind) {
             case "disabled": row("info", "PR watch is disabled"); break;
             case "inactive": row("info", "session is not active · PR poll skipped"); break;
+            case "box": row("info", `watched on ${result.host} · polling is handled there`); break;
             case "no-open-prs": row("info", pr ? `${label} is not open · status refreshed` : "no open PRs · statuses refreshed"); break;
             case "signalled": row("ok", `PR poll queued ${label}`); break;
             case "started": row("ok", `PR watcher started ${label}`); break;

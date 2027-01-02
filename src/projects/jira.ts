@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { type McpStdioServer, type TackConfig } from "../config/schema";
 import { mountStdioServer } from "../remote/stdio-server";
-import { listSessionJiraTickets, upsertSessionJiraTicket, type SessionJiraTicketRow } from "../db";
+import { getBoxWatchHost, listSessionJiraTickets, upsertSessionJiraTicket, type SessionJiraTicketRow } from "../db";
 
 /**
  * Session Jira tracking and watcher operations. Jira writes are limited to the
@@ -264,9 +264,11 @@ function collectIssues(data: unknown, out = new Map<string, IssueStatus>(), dept
  * `unavailable: true`; a single unresolvable key lands in `skipped`. Returns
  * without spawning anything when no session has a linked ticket.
  */
-export async function refreshSessionJiraTickets(config: TackConfig, sessionIds: string[]): Promise<JiraRefreshResult> {
+export async function refreshSessionJiraTickets(config: TackConfig, allSessionIds: string[]): Promise<JiraRefreshResult> {
   const skipped: JiraRefreshResult["skipped"] = [];
-  const union = () => sessionIds.flatMap((id) => listSessionJiraTickets(id));
+  const union = () => allSessionIds.flatMap((id) => listSessionJiraTickets(id));
+  const sessionIds = allSessionIds.filter((id) => !getBoxWatchHost(id));
+  if (!sessionIds.length && allSessionIds.length) return { tickets: union(), skipped, unavailable: false };
   try {
     if (!jiraServer(config)) return { tickets: union(), skipped, unavailable: true };
 

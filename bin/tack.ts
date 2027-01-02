@@ -2103,6 +2103,7 @@ const sessionPollPrs = defineCommand({
     switch (result.kind) {
       case "disabled": console.log(pc.yellow("PR watch is disabled")); break;
       case "inactive": console.log(pc.yellow(`${id} is not active`)); break;
+      case "box": console.log(pc.dim(`${id} is watched on ${result.host}; polling is handled there`)); break;
       case "no-open-prs": console.log(pc.dim(`${id} has no open PRs (statuses refreshed)`)); break;
       case "signalled":
       case "started":

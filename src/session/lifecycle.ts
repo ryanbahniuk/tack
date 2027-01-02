@@ -53,7 +53,7 @@ function kill(pid: number | null | undefined): void {
 /** Stops a running agent: signals its process and marks it stopped. */
 export function stopAgent(agentId: string): void {
   const a = getAgent(agentId);
-  if (!a) return;
+  if (!a || a.origin_host) return;
   kill(a.pid);
   if (a.status === "running" || a.status === "pending") setAgentStatus(agentId, "stopped");
   // The wrapper finalizes on SIGTERM too, but it may never have started (no tmux

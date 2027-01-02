@@ -1,5 +1,5 @@
 import type { TackConfig } from "../config/schema";
-import { getSession, hasUnresolvedDependencies, isSessionOpen, listSessionPrs, listSessions } from "../db";
+import { getBoxWatchHost, getDb, getSession, hasUnresolvedDependencies, isSessionOpen, listSessionPrs, listSessions } from "../db";
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
 import { isAlive } from "../process/self";
 import { ensureSessionMonitorQuietly } from "../monitor/runner";
@@ -11,9 +11,30 @@ import { handOffEligibleSessions } from "../watch/handoff";
 import { startBaseCacheRefresher } from "../worktree/base-cache";
 import { updateState } from "../dashboard/state";
 
-function ensurePrWatchers(config: TackConfig, sessionIds: string[]): void {
+/** A session whose watching moved to the box must not keep a laptop watcher: stop one left over from before the flip. */
+export function stopLocalWatchersForBoxSessions(sessionIds: string[], kill: (pid: number) => void = (pid) => { try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ } }): Set<string> {
+  const boxOwned = new Set<string>();
+  for (const id of sessionIds) {
+    if (!getBoxWatchHost(id)) continue;
+    boxOwned.add(id);
+    const s = getSession(id);
+    if (!s) continue;
+    if (s.pr_watch_pid) {
+      if (s.pr_watch_pid !== process.pid && isAlive(s.pr_watch_pid)) kill(s.pr_watch_pid);
+      getDb().prepare(`UPDATE sessions SET pr_watch_pid = NULL WHERE id = ?`).run(id);
+    }
+    if (s.jira_watch_pid) {
+      if (s.jira_watch_pid !== process.pid && isAlive(s.jira_watch_pid)) kill(s.jira_watch_pid);
+      getDb().prepare(`UPDATE sessions SET jira_watch_pid = NULL WHERE id = ?`).run(id);
+    }
+  }
+  return boxOwned;
+}
+
+export function ensurePrWatchers(config: TackConfig, sessionIds: string[]): void {
   if (!config.prWatch.enabled) return;
   for (const id of sessionIds) {
+    if (getBoxWatchHost(id)) continue;
     const s = getSession(id);
     if (!s || !isSessionOpen(s) || isAlive(s.pr_watch_pid)) continue;
     if (!(listSessionPrs(id).some(isWatchablePr) || hasUnresolvedDependencies(id))) continue;
@@ -27,9 +48,10 @@ function ensureMonitors(config: TackConfig, sessionIds: string[]): void {
   for (const id of sessionIds) ensureSessionMonitorQuietly(id, config);
 }
 
-function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): void {
+export function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): void {
   for (const id of sessionIds) {
     try {
+      if (getBoxWatchHost(id)) continue;
       const session = getSession(id);
       if (session && !isAlive(session.jira_watch_pid) && !jiraWatchFinished(id, config)) spawnJiraWatcher(id, config);
     } catch {}
@@ -48,6 +70,7 @@ export function startBackgroundDuties(config: TackConfig | null): () => Promise<
     if (refreshingPrs) return;
     refreshingPrs = true;
     const ids = activeIds();
+    stopLocalWatchersForBoxSessions(ids);
     refreshSessionPrs(config, ids)
       .then((res) => {
         updateState({ ghMissing: res.ghMissing });
@@ -55,7 +78,7 @@ export function startBackgroundDuties(config: TackConfig | null): () => Promise<
       })
       .catch(() => {})
       .finally(() => {
-        void handOffEligibleSessions(config, ids).catch(() => {});
+        void handOffEligibleSessions(config, ids).then(() => { stopLocalWatchersForBoxSessions(ids); }).catch(() => {});
         ensureJiraWatchers(config, ids);
         ensureMonitors(config, ids);
         refreshingPrs = false;

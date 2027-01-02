@@ -3,6 +3,7 @@ import { saveRemoteHost } from "../db";
 import { sshAgentTransport, type RemoteTransport } from "../agent/remote-backend";
 import { incompatibility, REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "./protocol";
 import type { AgentExecOutput } from "./frames";
+import { SSH_OPTIONS, sshRunner, type SshRunner } from "./client";
 
 export type AgentTransportFactory = (host: HostConfig) => RemoteTransport;
 export type HelloFrame = Extract<AgentExecOutput, { type: "hello" }>;
@@ -29,13 +30,17 @@ export async function helloHost(host: HostConfig, transport: AgentTransportFacto
 
 export const quietTransport: AgentTransportFactory = host => sshAgentTransport(host, { onStderr: () => {} });
 
-export async function pingAgentHosts(hosts: HostConfig[], transport: AgentTransportFactory = quietTransport): Promise<void> {
+const PING_TIMEOUT_MS = 20_000;
+
+export async function pingAgentHosts(hosts: HostConfig[], runner: SshRunner = sshRunner(PING_TIMEOUT_MS)): Promise<void> {
   await Promise.all(hosts.map(async host => {
-    try {
-      const hello = await helloHost(host, transport);
-      saveRemoteHost({ name: host.name, status: "ok", error: null, seenAt: new Date().toISOString(), info: { ...hello, tackHome: "", projects: [] } });
-    } catch (error) {
-      saveRemoteHost({ name: host.name, status: "unreachable", error: error instanceof Error ? error.message : String(error), seenAt: null, info: null });
+    const result = await runner([...SSH_OPTIONS, "--", host.ssh, "true"], "");
+    if (result.code === 0) {
+      saveRemoteHost({ name: host.name, status: "ok", error: null, seenAt: new Date().toISOString(), info: null });
+      return;
     }
+    const lastLine = result.stderr.split("\n").map(line => line.trim()).filter(Boolean).pop();
+    const error = lastLine ?? (result.code === null ? "timed out" : `ssh exited with code ${result.code}`);
+    saveRemoteHost({ name: host.name, status: "unreachable", error, seenAt: null, info: null });
   }));
 }

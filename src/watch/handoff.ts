@@ -16,8 +16,8 @@ import { BOX_WATCH_MARKER, snapshotHash, type WatchConfigSnapshot, type WatchSes
 const MAX_ARTIFACT_BYTES = 256 * 1024;
 const TEXT_CAP = 4000;
 
-/** A review-only or merged PR goes down as a read-only reference copy; the box never watches it. */
-export const isReferencePr = (pr: Pick<SessionPrRow, "review_only" | "state">): boolean => Boolean(pr.review_only) || pr.state === "merged";
+/** A review-only, merged or closed PR goes down as a read-only reference copy; the box never watches it. */
+export const isReferencePr = (pr: Pick<SessionPrRow, "review_only" | "state">): boolean => Boolean(pr.review_only) || pr.state === "merged" || pr.state === "closed";
 
 function sessionProjectNames(sessionId: string): string[] {
   return [...new Set([...listSessionPrs(sessionId).map(p => p.project_name), ...listAgents(sessionId).map(a => a.project_name)].filter((n): n is string => Boolean(n)))];

@@ -136,7 +136,11 @@ export function SessionsView({ config, host, initialNotice, tile = "sessions" }:
   const remoteRows = hasHosts ? listRemoteHosts() : [];
   const healthLine = hasHosts && tile === "sessions" ? config!.hosts!.map(({ name }) => {
     const health = remoteRows.find(h => h.name === name);
-    return `${name}: ${health?.status ?? "unknown"}${health ? ` · ${relativeTime(health.last_seen_at ?? health.updated_at)}` : ""}${health?.status === "unreachable" && health.sync_error ? ` · ${oneLine(health.sync_error, 100)}` : ""}`;
+    if (health?.status === "unreachable") {
+      const seen = health.last_seen_at ? `last seen ${relativeTime(health.last_seen_at)}` : "never seen";
+      return `${name}: unreachable · ${seen}${health.sync_error ? ` · ${oneLine(health.sync_error, 100)}` : ""}`;
+    }
+    return `${name}: ${health?.status ?? "unknown"}${health ? ` · ${relativeTime(health.last_seen_at ?? health.updated_at)}` : ""}`;
   }).join(" · ") : null;
   const budget = Math.max(0, size.rows - 1 - headerRows - (shownGlobal ? 1 : 0) - (healthLine ? 1 : 0) - labelRows - footerRows);
 

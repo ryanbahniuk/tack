@@ -2,7 +2,7 @@ import { waitUntilGone } from "../process/wait";
 export { waitUntilGone } from "../process/wait";
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
 import { ensureSessionMonitorQuietly } from "../monitor/runner";
-import { isSessionOpen } from "../db";
+import { getBoxWatchHost, isSessionOpen } from "../db";
 import { hasUnresolvedDependencies } from "../db";
 import type { TackConfig } from "../config/schema";
 import { getSession, listSessions, listSessionPrs, setSessionPrWatchPid, setSupervisorTurnStartedAt, type SessionRow } from "../db";
@@ -98,6 +98,10 @@ export async function refreshSession(id: string, config: TackConfig, opts: { for
   const blocked = !opts.force && !opts.watcherOnly ? refreshBlockedReason(session) : null;
   if (blocked) return { ...stale, refreshed: false, blocked };
   if (stale.supervisor && !opts.watcherOnly) await stopSupervisorProcess(session, config);
+  if (getBoxWatchHost(id)) {
+    ensureSessionMonitorQuietly(id, config);
+    return { ...stale, refreshed: stale.supervisor && !opts.watcherOnly, blocked: null };
+  }
   if (stale.watcher) {
     try { process.kill(session.pr_watch_pid!, "SIGTERM"); } catch { /* exited */ }
     // Never clear a live pid: spawnPrWatcher must not race a still-running watcher.

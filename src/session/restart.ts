@@ -1,5 +1,5 @@
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
-import { isManualWorkspace, isPrFixAgent, isScreenshotAgent } from "../db";
+import { getBoxWatchHost, isManualWorkspace, isPrFixAgent, isScreenshotAgent } from "../db";
 import { hasUnresolvedDependencies, isMonitorAgent, isSessionOpen } from "../db";
 import type { TackConfig } from "../config/schema";
 import { clearSessionAwaitingInputFor, getSession, listAgents, listSessionPrs, listSessions, resetAgentAttempt, setAgentError, setAgentStatus, setSessionPrWatchPid, type AgentRow, type SessionRow } from "../db";
@@ -38,7 +38,7 @@ export { RESTART_MESSAGE } from "./refresh-message";
  */
 export function selectAgentsToRevive(agents: AgentRow[], probes: { alive: (pid: number | null | undefined) => boolean } = { alive: isAlive }): AgentRow[] {
   return agents.filter(a => {
-    if (isManualWorkspace(a) || isPrFixAgent(a) || isScreenshotAgent(a) || isMonitorAgent(a)) return false;
+    if (a.origin_host || isManualWorkspace(a) || isPrFixAgent(a) || isScreenshotAgent(a) || isMonitorAgent(a)) return false;
     if (a.status === "running" || a.status === "pending") return !probes.alive(a.pid);
     if (a.status === "failed") return isTransientError(a.error);
     return false;
@@ -94,6 +94,10 @@ export async function restartSession(id: string, config: TackConfig): Promise<Re
 
   let watcherRestarted = false;
   const fresh = getSession(id) ?? session;
+  if (getBoxWatchHost(id)) {
+    ensureSessionMonitorQuietly(id, config);
+    return { supervisorRestarted, wasStale: stale.stale, wasMidTurn, planPending, revivedAgents, failedAgents, watcherRestarted };
+  }
   if (stale.watcher && isAlive(fresh.pr_watch_pid)) {
     try { process.kill(fresh.pr_watch_pid!, "SIGTERM"); } catch { /* exited */ }
     if (!await waitUntilGone(() => isAlive(fresh.pr_watch_pid))) throw new Error(`PR watcher ${id} did not exit`);

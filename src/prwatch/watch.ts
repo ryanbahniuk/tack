@@ -61,6 +61,7 @@ import {
   type SessionPrRow,
   type SessionRow,
   watchHandoffInFlight,
+  getBoxWatchHost,
 } from "../db";
 import { readArtifact, writeContinuationPrompt, writePrFeedbackArtifact, writePrDescription, readPrDescription, clearPrDescription, writeSessionPrBody } from "../artifacts/store";
 import { prepareAgent } from "../agent/execute";
@@ -239,6 +240,7 @@ export type PrWatchTrigger =
   | { kind: "disabled" }
   | { kind: "inactive" }
   | { kind: "no-open-prs" }
+  | { kind: "box"; host: string }
   | { kind: "signalled"; pid: number }
   | { kind: "started"; pid: number };
 
@@ -269,6 +271,8 @@ export async function triggerPrWatch(
   if (!config.prWatch.enabled) return { kind: "disabled" };
   const session = getSession(sessionId);
   if (!session || !isSessionOpen(session)) return { kind: "inactive" };
+  const boxHost = getBoxWatchHost(sessionId);
+  if (boxHost) return { kind: "box", host: boxHost };
   const targets = () => listSessionPrs(sessionId).filter((pr) => isWatchablePr(pr) && !pr.review_only && (!prId || pr.id === prId));
   await Promise.allSettled(targets().map(async (pr) => {
     const project = config.projects.find((p) => p.name === pr.project_name);
@@ -788,6 +792,8 @@ async function startPrFixRun(
   agent: AgentRow; items: number; continued: string | null; lineage: PrFixLineage; requeued: boolean;
   fallbackReason?: string; reuseFallbackReason?: string; reopenedExisting: number;
 }> {
+  const boxHost = pr.watch_host ? getBoxWatchHost(session.id) : null;
+  if (boxHost) throw new Error(`PR #${pr.number ?? "?"} is watched on ${boxHost}; routing fix_pr to the devbox arrives with the handoff commands, so it can't run from this machine yet.`);
   const handingOff = () => watchHandoffInFlight(session.id) ? new Error("This session is being handed off to the devbox; try again once it finishes.") : null;
   const blocked = handingOff();
   if (blocked) throw blocked;

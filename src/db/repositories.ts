@@ -280,6 +280,7 @@ export interface SessionPrRow {
   /** When `link_pr` adopted this existing PR into the session; null for PRs Tack opened. */
   linked_at: string | null;
   review_only: number;
+  watch_host: string | null;
   /** This PR's own auto-fix switch (1/0). Effective auto-fix also needs the
    * session's `pr_fix_enabled`; see `prAutoFixEnabled`. */
   pr_fix_enabled: number;
@@ -713,7 +714,7 @@ export function listAgents(sessionId: string): AgentRow[] {
  * workspaces are never runnable, so unarchive must never try to resume one. */
 export function markAgentInterrupted(id: string): void {
   const now = nowIso();
-  getDb().prepare(`UPDATE agents SET interrupted_at = ?, updated_at = ? WHERE id = ? AND status IN ('running', 'pending') AND workspace_type IS NOT 'manual' AND persona IS NOT 'monitor'`).run(now, now, id);
+  getDb().prepare(`UPDATE agents SET interrupted_at = ?, updated_at = ? WHERE id = ? AND status IN ('running', 'pending') AND origin_host IS NULL AND workspace_type IS NOT 'manual' AND persona IS NOT 'monitor'`).run(now, now, id);
 }
 
 export function clearAgentInterrupted(id: string): void {
@@ -722,7 +723,7 @@ export function clearAgentInterrupted(id: string): void {
 
 export function listInterruptedAgents(sessionId: string): AgentRow[] {
   return getDb()
-    .prepare(`SELECT * FROM agents WHERE session_id = ? AND interrupted_at IS NOT NULL AND workspace_type IS NOT 'manual' ORDER BY created_at ASC`)
+    .prepare(`SELECT * FROM agents WHERE session_id = ? AND interrupted_at IS NOT NULL AND origin_host IS NULL AND workspace_type IS NOT 'manual' ORDER BY created_at ASC`)
     .all(sessionId) as AgentRow[];
 }
 
@@ -890,6 +891,12 @@ export function watchHandoffInFlight(sessionId: string, now = Date.now()): boole
   return row?.state === "handing_off" && now - Date.parse(row.updated_at) < WATCH_HANDOFF_STALE_MS;
 }
 
+/** The box that owns this session's PR and Jira watching, once a handoff has been acked and flipped. Only laptops have `watch_handoffs` rows. */
+export function getBoxWatchHost(sessionId: string): string | null {
+  const row = getWatchHandoff(sessionId);
+  return row?.state === "watched" ? row.host : null;
+}
+
 export function setWatchHandoff(input: { sessionId: string; host: string; epoch: number; state: WatchHandoffRow["state"]; error?: string | null }): void {
   getDb().prepare(
     `INSERT INTO watch_handoffs (session_id, host, epoch, state, error, updated_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -972,8 +979,9 @@ export function upsertSessionPr(input: {
   const db = getDb();
   const now = nowIso();
   const existing = db
-    .prepare(`SELECT id FROM session_prs WHERE session_id = ? AND url = ?`)
-    .get(input.sessionId, input.url) as { id: string } | null;
+    .prepare(`SELECT id, watch_host FROM session_prs WHERE session_id = ? AND url = ?`)
+    .get(input.sessionId, input.url) as { id: string; watch_host: string | null } | null;
+  if (existing?.watch_host && getBoxWatchHost(input.sessionId)) return;
   if (existing) {
     db.prepare(
       // `agent_id` is COALESCEd, not overwritten: the first writer (open_pr, which
