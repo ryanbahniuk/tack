@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupAgentSession, prepareAgentWorktree } from "../src/remote/agent-worktree";
@@ -52,18 +52,38 @@ test("prepares fresh, PR, review, pushed branch and continuation worktrees and c
   expect(git(repo, "rev-parse", `refs/heads/${other.branch}`)).toBe(base);
 }, 30_000);
 
-test("box runtime writes context, streams events and parks unsigned work", async () => {
-  const { createAgentExecDeps } = await import("../src/remote/agent-exec-runtime");
+async function boxRun(f: ReturnType<typeof fixture>, options: { sessionId: string; agentId: string; run: (options: import("../src/runtimes").RunOptions) => AsyncIterable<import("../src/runtimes").AgentEvent>; spec?: Partial<import("../src/remote/run-spec").RunSpec>; lifecycle?: Partial<import("../src/agent/pr-lifecycle").LifecycleDeps> }) {
+  const { runSpecToCompletion } = await import("../src/agent/spec-runner");
+  const { RunJournal, runJournalDir } = await import("../src/remote/journal");
+  const { defaultLifecycleDeps } = await import("../src/agent/pr-lifecycle");
   const { ConfigSchema } = await import("../src/config/schema");
-  const { repo, root } = fixture();
+  const { runSpec } = await import("./remote-spec-fixture");
+  const { repo, root } = f;
   const config = ConfigSchema.parse({ roles: { supervisor: "m", agent: "m", summary: "m" }, projects: [{ name: "app", path: repo, description: "app" }], agentSandbox: { allowedDomains: ["box.example"], unsandboxedCommands: ["npm ci"] }, models: [] }) as unknown as import("../src/config/schema").TackConfig;
-  const captured: import("../src/remote/frames").AgentExecOutput[] = [];
-  const deps = createAgentExecDeps({
-    loadConfig: async () => config, worktreesDir: root, socketDir: join(root, "sockets"), logDir: join(root, "logs"), runtimeVersions: { codex: "fake" },
-    ensureProject: async () => repo,
+  const wt = prepareAgentWorktree(repo, { type: "prepare", sessionId: options.sessionId, agentId: options.agentId, worktree: { kind: "fresh" } }, { root, defaultBranch: () => "origin/main" });
+  const home = join(root, "home"), dir = runJournalDir(options.sessionId, options.agentId, home);
+  const spec = runSpec({ sessionId: options.sessionId, agentId: options.agentId, worktree: { worktreePath: wt.worktreePath, branch: wt.branch, base: wt.base }, repoPath: repo, ...options.spec });
+  const specPath = new RunJournal(dir).writeSpec(spec);
+  const finished = runSpecToCompletion(specPath, {
+    loadConfig: async () => config, home, logDir: join(root, "logs"), socketDir: join(root, "sockets"), inboxPollMs: 10, sleep: async () => {},
     resolveModelRuntime: () => ({ kind: "codex", bin: "fake", version: "1", policy: "off", satisfied: true }),
-    selectRuntime: () => ({ kind: "codex", run: async function* (options: import("../src/runtimes").RunOptions) {
-      expect(existsSync(options.contextFile!)).toBe(true);
+    selectRuntime: () => ({ kind: "codex", run: options.run } as unknown as import("../src/runtimes").Runtime),
+    lifecycle: { ...defaultLifecycleDeps, ...options.lifecycle },
+  });
+  return { repo, root, home, dir, wt, specPath, finished };
+}
+
+test("box runtime writes context, answers coordination and gate box-side, journals events and parks unsigned work", async () => {
+  const { readJournal } = await import("../src/remote/journal");
+  const { relayRequest, gateRelay } = await import("../src/remote/relay");
+  const { createBoxFlag } = await import("../src/remote/flag-store");
+  const f = fixture();
+  const socket = join(f.root, "sockets", "agt_runtime.sock"), home = join(f.root, "home");
+  const answers: unknown[] = [];
+  const run = await boxRun(f, {
+    sessionId: "ses_runtime", agentId: "agt_runtime",
+    spec: { contextInputs: { sharedContext: "contract", review: true, bootConfigured: true, persona: { name: "reviewer", description: "Review the change carefully" }, reviewedAgent: { id: "agt_reviewed", branch: "tack/a/b", base: "base" } }, pricing: { "provider/model": { inputPer1M: 3 } }, sandboxOverlay: { allowedDomains: ["overlay.example"], readPaths: ["~/remote-tools"], writePaths: ["/box/writable"], unsandboxedCommands: ["bun test"] } },
+    run: async function* (options) {
       const context = readFileSync(options.contextFile!, "utf8");
       expect(context).toContain("contract");
       expect(context).toContain("Review agent agt_reviewed");
@@ -71,103 +91,92 @@ test("box runtime writes context, streams events and parks unsigned work", async
       expect(context).toContain("## Running the app");
       expect(options.sandbox?.allowedDomains).toEqual(["box.example", "overlay.example"]);
       expect(options.sandbox?.unsandboxedCommands).toEqual(["npm ci", "bun test"]);
-      expect(options.sandbox?.humanPaths?.writePaths).toContain(root);
+      expect(options.sandbox?.humanPaths?.writePaths).toContain("/box/writable");
       expect(options.sandbox?.humanPaths?.readPaths).toContain(join(homedir(), "remote-tools"));
       expect(options.routedPricing?.("provider/model")?.inputPer1M).toBe(3);
-      const { relayRequest, gateRelay } = await import("../src/remote/relay");
-      expect(await relayRequest(join(root, "sockets", "agt_runtime.sock"), { method: "coord", tool: "list_agents", args: {} })).toEqual({ content: [{ type: "text", text: "forwarded" }] });
-      expect((await gateRelay(join(root, "sockets", "agt_runtime.sock"), "{}" )).code).toBe(0);
-      const { appendFileSync } = await import("node:fs");
+      answers.push(await relayRequest(socket, { method: "coord", tool: "read_shared_context", args: {} }));
+      answers.push((await gateRelay(socket, JSON.stringify({ tool_name: "Bash" }))).code);
+      createBoxFlag({ sessionId: "ses_runtime", agentId: "agt_runtime", reason: "r", severity: "high" }, home);
+      answers.push((await gateRelay(socket, JSON.stringify({ tool_name: "Bash" }))).code);
       appendFileSync(options.logPath, "box log\n");
       writeFileSync(join(options.cwd, "agent-work"), "work");
       yield { type: "text", text: "hello" } as const;
       yield { type: "done", ok: true } as const;
-    } } as import("../src/runtimes").Runtime),
+    },
   });
-  await deps.ensureProject({ name: "app", repo: "https://github.com/a/b", description: "app" });
-  const wt = await deps.prepare(repo, { type: "prepare", sessionId: "ses_runtime", agentId: "agt_runtime", worktree: { kind: "fresh" } });
-  const result = await deps.run({ type: "run", prompt: "do work", model: { key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }, pricing: { "provider/model": { inputPer1M: 3 } }, resume: false, fork: false,
-    posture: { access: "write", network: "sandbox" }, contextInputs: { sharedContext: "contract", review: true, bootConfigured: true, persona: { name: "reviewer", description: "Review the change carefully" }, reviewedAgent: { id: "agt_reviewed", branch: "tack/a/b", base: "base" } }, sandboxOverlay: { allowedDomains: ["overlay.example"], readPaths: ["~/remote-tools"], writePaths: [root], unsandboxedCommands: ["bun test"] } }, wt, new AbortController().signal, frame => {
-    captured.push(frame);
-    if (frame.type === "rpc") deps.rpcResult!({ type: "rpc_result", id: frame.id, ok: true, result: frame.method === "gate" ? { code: 0 } : { content: [{ type: "text", text: "forwarded" }] } });
-  });
-  expect(result.ok).toBe(true);
-  expect(captured.some(frame => frame.type === "event")).toBe(true);
-  expect(captured.some(frame => frame.type === "log" && frame.chunk.includes("box log"))).toBe(true);
-  expect(git(wt.worktreePath, "show", "HEAD:agent-work")).toBe("work");
-  expect(git(wt.worktreePath, "cat-file", "-p", "HEAD")).not.toContain("gpgsig ");
-  expect(existsSync(join(root, "sockets", "agt_runtime.sock"))).toBe(false);
-  expect(git(repo, "rev-parse", `refs/heads/${wt.branch}`)).toBe(result.headSha);
-  expect(git(wt.worktreePath, "status", "--porcelain")).toBe("");
-  expect(spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: wt.worktreePath }).status).not.toBe(0);
-  git(repo, "update-ref", `refs/heads/${wt.branch}`, git(repo, "rev-parse", "refs/remotes/origin/main"));
-  const resumed = await deps.prepare(repo, { type: "prepare", sessionId: "ses_runtime", agentId: "agt_runtime", worktree: { kind: "continue", remoteWorktreePath: wt.worktreePath } });
-  expect(git(resumed.worktreePath, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "refs/remotes/origin/main"));
+  await run.finished;
+  expect(answers).toEqual([{ content: [{ type: "text", text: "contract" }] }, 0, 2]);
+  const frames = readJournal(run.dir);
+  expect(frames.map(frame => frame.seq)).toEqual(frames.map((_, index) => index + 1));
+  expect(frames.some(frame => frame.type === "event")).toBe(true);
+  expect(frames.some(frame => frame.type === "log" && String(frame.chunk).includes("box log"))).toBe(true);
+  expect(frames.at(-1)).toMatchObject({ type: "finished", ok: true });
+  expect(JSON.parse(readFileSync(join(run.dir, "run.json"), "utf8"))).toMatchObject({ status: "finished", ok: true });
+  expect(git(run.wt.worktreePath, "show", "HEAD:agent-work")).toBe("work");
+  expect(git(run.wt.worktreePath, "cat-file", "-p", "HEAD")).not.toContain("gpgsig ");
+  expect(existsSync(socket)).toBe(false);
+  expect(git(run.repo, "rev-parse", `refs/heads/${run.wt.branch}`)).toBe((frames.at(-1) as { headSha: string }).headSha);
+  expect(git(run.wt.worktreePath, "status", "--porcelain")).toBe("");
+  expect(spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: run.wt.worktreePath }).status).not.toBe(0);
 }, 30_000);
 
-test("box cancellation aborts the injected runtime and parks its partial work", async () => {
-  const { createAgentExecDeps } = await import("../src/remote/agent-exec-runtime");
-  const { ConfigSchema } = await import("../src/config/schema");
-  const { repo, root } = fixture();
-  const config = ConfigSchema.parse({ roles: { supervisor: "m", agent: "m", summary: "m" }, projects: [{ name: "app", path: repo, description: "app" }], agentSandbox: { unsandboxedCommands: [] }, models: [] }) as unknown as import("../src/config/schema").TackConfig;
+test("a cancel inbox message aborts the box runtime and parks its partial work", async () => {
+  const { readJournal } = await import("../src/remote/journal");
+  const { writeInbox } = await import("../src/remote/agent-exec-runtime");
+  const f = fixture();
   let started!: () => void;
   const ready = new Promise<void>(resolve => { started = resolve; });
-  const deps = createAgentExecDeps({
-    loadConfig: async () => config, worktreesDir: root, socketDir: join(root, "sockets"), logDir: join(root, "logs"), runtimeVersions: {},
-    ensureProject: async () => repo,
-    resolveModelRuntime: () => ({ kind: "codex", bin: "fake", version: "1", policy: "off", satisfied: true }),
-    selectRuntime: () => ({ kind: "codex", run: async function* (options: import("../src/runtimes").RunOptions) {
-      writeFileSync(join(options.cwd, "partial"), "partial");
-      started();
-      await new Promise<void>(resolve => options.signal!.addEventListener("abort", () => resolve(), { once: true }));
-      yield { type: "done", ok: false } as const;
-    } } as import("../src/runtimes").Runtime),
-  });
-  await deps.ensureProject({ name: "app", repo: "https://github.com/a/b", description: "app" });
-  const wt = await deps.prepare(repo, { type: "prepare", sessionId: "ses_stop", agentId: "agt_stop", worktree: { kind: "fresh" } });
-  const controller = new AbortController();
-  const running = deps.run({ type: "run", prompt: "work", model: { key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }, pricing: {}, resume: false, fork: false,
-    posture: { access: "write", network: "sandbox" }, contextInputs: {}, sandboxOverlay: {} }, wt, controller.signal, () => {});
-  await ready; controller.abort();
-  expect((await running).ok).toBe(false);
-  expect(git(wt.worktreePath, "show", "HEAD:partial")).toBe("partial");
-  expect(existsSync(join(root, "sockets", "agt_stop.sock"))).toBe(false);
+  const run = await boxRun(f, { sessionId: "ses_stop", agentId: "agt_stop", run: async function* (options) {
+    writeFileSync(join(options.cwd, "partial"), "partial");
+    started();
+    await new Promise<void>(resolve => options.signal!.addEventListener("abort", () => resolve(), { once: true }));
+    yield { type: "done", ok: false } as const;
+  } });
+  await ready;
+  writeInbox(run.dir, { type: "cancel", sessionId: "ses_stop", agentId: "agt_stop" });
+  await run.finished;
+  expect(readJournal(run.dir).at(-1)).toMatchObject({ type: "finished", ok: false });
+  expect(git(run.wt.worktreePath, "show", "HEAD:partial")).toBe("partial");
+  expect(existsSync(join(f.root, "sockets", "agt_stop.sock"))).toBe(false);
 }, 30_000);
 
-test("EOF aborts a running box runtime, parks its work and removes its socket", async () => {
-  const { createAgentExecDeps } = await import("../src/remote/agent-exec-runtime");
-  const { serveAgentExec } = await import("../src/remote/agent-exec");
-  const { encodeFrame } = await import("../src/remote/frames");
-  const { REMOTE_PROTOCOL_VERSION, TACK_VERSION } = await import("../src/remote/protocol");
-  const { ConfigSchema } = await import("../src/config/schema");
-  const { repo, root } = fixture();
-  const config = ConfigSchema.parse({ roles: { supervisor: "m", agent: "m", summary: "m" }, projects: [{ name: "app", path: repo, description: "app" }], models: [] }) as unknown as import("../src/config/schema").TackConfig;
-  let started!: () => void;
-  const ready = new Promise<void>(resolve => { started = resolve; });
-  const deps = createAgentExecDeps({
-    loadConfig: async () => config, worktreesDir: root, socketDir: join(root, "sockets"), logDir: join(root, "logs"), runtimeVersions: {},
-    ensureProject: async () => repo,
-    resolveModelRuntime: () => ({ kind: "codex", bin: "fake", version: "1", policy: "off", satisfied: true }),
-    selectRuntime: () => ({ kind: "codex", run: async function* (options: import("../src/runtimes").RunOptions) {
-      writeFileSync(join(options.cwd, "partial-eof"), "saved");
-      started();
-      await new Promise<void>(resolve => options.signal!.addEventListener("abort", () => resolve(), { once: true }));
-      yield { type: "done", ok: false } as const;
-    } } as import("../src/runtimes").Runtime),
-  });
-  const frames: import("../src/remote/frames").AgentExecInput[] = [
-    { type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION },
-    { type: "ensure_project", project: { name: "app", repo: "https://github.com/a/b", description: "app" } },
-    { type: "prepare", sessionId: "ses_eof", agentId: "agt_eof", worktree: { kind: "fresh" } },
-    { type: "run", prompt: "work", model: { key: "m", provider: "p", name: "m", version: "1", runtime: "codex", id: "m" }, pricing: {}, resume: false, fork: false,
-      posture: { access: "write", network: "sandbox" }, contextInputs: {}, sandboxOverlay: {} },
-  ];
-  async function* input() { for (const frame of frames) yield new TextEncoder().encode(encodeFrame(frame)); await ready; }
-  const output: string[] = [];
-  await serveAgentExec(input(), frame => output.push(frame), deps);
-  expect(output.map(frame => JSON.parse(frame).type).at(-1)).toBe("finished");
-  expect(git(repo, "show", "refs/heads/tack/ses_eof/agt_eof:partial-eof")).toBe("saved");
-  expect(existsSync(join(root, "sockets", "agt_eof.sock"))).toBe(false);
+test("the run finishes and journals every frame with no laptop attached, and the journal replays after the cursor", async () => {
+  const { readJournal } = await import("../src/remote/journal");
+  const f = fixture();
+  const run = await boxRun(f, { sessionId: "ses_detached", agentId: "agt_detached", run: async function* () {
+    yield { type: "text", text: "one" } as const;
+    yield { type: "text", text: "two" } as const;
+    yield { type: "done", ok: true } as const;
+  } });
+  await run.finished;
+  const all = readJournal(run.dir);
+  expect(readJournal(run.dir, 2)).toEqual(all.slice(2));
+  expect(all.filter(frame => frame.type === "event")).toHaveLength(3);
+}, 30_000);
+
+test("an amendment verdict and context refresh delivered through the inbox surface on the next read", async () => {
+  const { relayRequest } = await import("../src/remote/relay");
+  const { writeInbox } = await import("../src/remote/agent-exec-runtime");
+  const { readJournal, runJournalDir } = await import("../src/remote/journal");
+  const f = fixture();
+  const socket = join(f.root, "sockets", "agt_inbox.sock"), dir = runJournalDir("ses_inbox", "agt_inbox", join(f.root, "home"));
+  const seen: string[] = [];
+  const run = await boxRun(f, { sessionId: "ses_inbox", agentId: "agt_inbox", run: async function* () {
+    const proposal = await relayRequest(socket, { method: "coord", tool: "propose_amendment", args: { proposal: "change X" } }) as { content: Array<{ text: string }> };
+    seen.push(proposal.content[0]!.text);
+    const id = (readJournal(dir).find(frame => frame.type === "coord" && frame.record === "amendment")!.data as { id: string }).id;
+    writeInbox(dir, { type: "amendment_verdict", sessionId: "ses_inbox", agentId: "agt_inbox", id, status: "accepted", note: "fine", revised: "yes" });
+    writeInbox(dir, { type: "context", sessionId: "ses_inbox", agentId: "agt_inbox", sharedContext: "revised contract", agents: [] });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const read = await relayRequest(socket, { method: "coord", tool: "read_shared_context", args: {} }) as { content: Array<{ text: string }> };
+      if (read.content[0]!.text.includes("revised contract") && read.content[0]!.text.includes("accepted")) { seen.push(read.content[0]!.text); break; }
+      await Bun.sleep(20);
+    }
+    yield { type: "done", ok: true } as const;
+  } });
+  await run.finished;
+  expect(seen[0]).toBe("Amendment recorded (pending supervisor review). Continue with the current contract meanwhile.");
+  expect(seen[1]).toContain("revised contract");
 }, 30_000);
 
 test("a reused PR-fix worktree resets to the freshly fetched PR head", () => {

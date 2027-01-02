@@ -3,7 +3,8 @@ import { mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { monitorWorkDir, writeContextFile } from "../artifacts/store";
 import { resolveModel, resolvePersona } from "../config/load";
-import type { TackConfig } from "../config/schema";
+import type { HostConfig, TackConfig } from "../config/schema";
+import { BOX_UNREACHABLE_REASON, defaultBoxMonitorDeps, markMonitorLocal, monitorPlacement, runBoxMonitorViewer, type ViewerOutcome } from "./box-monitor-client";
 import {
   getAgent,
   getDb,
@@ -12,6 +13,7 @@ import {
   listRecentSessionEvents,
   listSessionEvents,
   releaseAgentPid,
+  setAgentPlacement,
   setAgentActivity,
   setAgentCost,
   setAgentError,
@@ -80,6 +82,8 @@ export interface MonitorDeps {
   run: (options: RunOptions) => AsyncIterable<AgentEvent>;
   bin: (config: TackConfig, monitor: AgentRow) => string;
   ingest: (sessionId: string) => void;
+  /** Runs the monitor on the box; tests replace it so no ssh is spawned. */
+  box?: (sessionId: string, monitor: AgentRow, config: TackConfig, host: HostConfig) => Promise<ViewerOutcome>;
   signal?: AbortSignal;
 }
 
@@ -169,6 +173,21 @@ export async function runMonitor(sessionId: string, config: TackConfig, override
   const stop = () => controller.abort();
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
+  const placement = monitorPlacement(config, monitor);
+  if (placement.want === "remote") {
+    setAgentPlacement(monitor.id, "remote", placement.host.name, null);
+    const keepGoing = () => { const session = getSession(sessionId); return Boolean(session && session.status !== "archived" && getAgent(monitor.id)?.pid === process.pid && !controller.signal.aborted); };
+    const viewer = deps.box ?? ((id, row, cfg, host) => runBoxMonitorViewer(id, row, cfg, host, defaultBoxMonitorDeps(signal, deps.ingest, keepGoing)));
+    let outcome: ViewerOutcome = "unreachable";
+    try { outcome = await viewer(sessionId, monitor, config, placement.host); } catch { outcome = "unreachable"; }
+    if (outcome === "ended") {
+      process.off("SIGTERM", stop);
+      process.off("SIGINT", stop);
+      if (getAgent(monitor.id)?.pid === process.pid) { setAgentStatus(monitor.id, "stopped"); releaseAgentPid(monitor.id, process.pid); }
+      return;
+    }
+    markMonitorLocal(monitor, BOX_UNREACHABLE_REASON);
+  } else setAgentPlacement(monitor.id, "local", null, placement.reason);
   let seenId = monitorReadPosition(sessionId);
   let firstPendingAt: number | null = null, lastChangeAt = 0, lastPassAt: number | null = null;
   try {

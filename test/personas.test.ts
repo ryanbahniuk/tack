@@ -202,6 +202,28 @@ test("open_pr does not require persona reviews", async () => {
 });
 
 
+test("open_pr returns the agent's own open PR instead of opening a duplicate", async () => {
+  const prs = await import("../src/projects/prs");
+  const worktree = await import("../src/worktree/worktree");
+  const c = await config([{ name: "strict", description: "Find bugs" }]);
+  c.projects = [{ name: "app", path: "/tmp", description: "App" }];
+  c.prWatch.enabled = false;
+  const session = createSession({}); sessions.push(session.id);
+  const author = createAgent({ sessionId: session.id, projectName: "app" });
+  setAgentWorktree(author.id, "/tmp", "author");
+  upsertSessionPr({ sessionId: session.id, agentId: author.id, projectName: "app", number: 7, url: "https://github.com/acme/app/pull/7", state: "draft", headBranch: "tack/pr/work" });
+  const open = spyOn(prs, "openSessionPr").mockResolvedValue({ url: "https://github.com/acme/app/pull/8", number: 8, headBranch: "other" }); mocks.push(open);
+  const commit = spyOn(worktree, "commitWorktreeAsync").mockResolvedValue(false); mocks.push(commit);
+  mocks.push(spyOn(configLoad, "loadConfig").mockResolvedValue(c));
+  const call = await toolsFor(() => runSupervisorServer(session.id));
+  const result = await call("open_pr", { agentId: author.id, title: "Title", body: "Body" });
+  expect(JSON.stringify(result)).toContain("https://github.com/acme/app/pull/7");
+  expect(JSON.stringify(result)).toMatch(/existing\\*":true/);
+  expect(open).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
+
 test("remote reviews target each open session PR", async () => {
   const { startRemoteReview } = await import("../src/session/review");
   const c = await config([{ name: "strict", description: "Find bugs", model: ["a", "b"] }]);

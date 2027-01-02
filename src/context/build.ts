@@ -109,6 +109,9 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
       "- `propose_amendment` — flag a wrong/incomplete contract (use sparingly; the",
       "  supervisor adjudicates). It waits a few minutes and returns the decision and any",
       "  revised contract; with no decision, keep working under the current contract.",
+      ...(!review && !prFix ? [
+        "- `report_pr` — report { title, body, slug? }: the pull request title (imperative) and markdown description (what changed, why, how it was tested). Call it once before you finish; Tack pushes your branch and opens the PR.",
+      ] : []),
       ...(review ? [
         "- `report_review` — report { verdict: 'approve' | 'changes_requested' | 'comment',",
         "  summary: string, findings: [{ severity: 'blocker' | 'major' | 'minor' | 'nit',",
@@ -220,8 +223,9 @@ export function buildAgentContext(parts: AgentContextParts, guidancePath?: strin
           "## Finishing up",
           "",
           "When your task is complete, commit ALL of your changes to your worktree branch",
-          "with clear messages (several commits are fine). Do NOT open a pull request and do",
-          "NOT push — the supervisor reviews every agent's work and opens the PRs itself.",
+          "with clear messages (several commits are fine), then call `report_pr` once with the PR title",
+          "and description. Do NOT open a pull request and do NOT push — Tack signs, pushes and opens the PR",
+          "from your branch when you finish.",
           "Leave the working tree clean when possible.",
           "If you can't finish the task, or a check can't run, keep implementing what you can.",
           "Commit your partial work and say clearly in your final message what's done, what's left and what couldn't be verified.",

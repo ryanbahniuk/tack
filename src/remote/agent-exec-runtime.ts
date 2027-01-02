@@ -1,51 +1,80 @@
 import { hostname } from "node:os";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
-import { loadConfig, runtimeHasPreActionGate } from "../config/load";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { loadConfig } from "../config/load";
 import { ensureStarterConfig } from "../config/ensure";
-import { AgentSandboxSchema, DEFAULT_UNSANDBOXED_COMMANDS, type Model, type RuntimeKind, type TackConfig } from "../config/schema";
-import { resolveSandboxPaths, pruneDescendants } from "../config/sandbox-paths";
-import { claudeReadDenies } from "../config/claude-policy";
-import { blockedTlsTrust } from "../config/tls-trust";
-import { unreadablePathDirs } from "../config/path-access";
-import { buildAgentContext, type AgentContextParts } from "../context/build";
-import { prependPath, resolveNvmNodeBin } from "../agent/node-toolchain";
-import { runAgentTask, stopTask, TASK_TIMEOUT_MS } from "../agent/task";
-import { expandHome, LOGS_DIR, TACK_HOME } from "../paths";
-import { selfCommand } from "../process/self";
-import { resolveModelRuntime, runtimeBin, runtimeVersion, selectRuntime } from "../runtimes";
-import { idKeys } from "../runtimes/pricing-sync";
-import { freshAgentEnv } from "../runtimes/gateway";
-import { worktreeGitPaths } from "../worktree/git-paths";
-import { parkPrimary } from "../worktree/worktree";
-import { cleanupAgentSession, prepareAgentWorktree, runGit } from "./agent-worktree";
-import { localHello, serveAgentExec, type AgentExecDeps } from "./agent-exec";
+import type { RuntimeKind, TackConfig } from "../config/schema";
+import { TACK_HOME, WORKTREES_DIR } from "../paths";
+import { isAlive, selfInvocation } from "../process/self";
+import { runtimeBin, runtimeVersion } from "../runtimes";
+import { cleanupAgentSession, prepareAgentWorktree } from "./agent-worktree";
+import { localHello, serveAgentExec, type AgentExecDeps, type InboxFrame } from "./agent-exec";
 import { ensureProjectByRepo } from "./materialize";
-import { startAgentRelaySocket } from "./relay";
-
-const ContextInputsSchema = z.object({
-  sharedContext: z.string().optional(), review: z.boolean().optional(), prFix: z.boolean().optional(), bootConfigured: z.boolean().optional(),
-  persona: z.object({ name: z.string(), description: z.string() }).optional(),
-  reviewedAgent: z.object({ id: z.string(), branch: z.string(), base: z.string() }).optional(),
-  reviewedPr: z.object({ number: z.number().nullable(), url: z.string(), headBranch: z.string(), base: z.string() }).optional(),
-});
+import { JournalTail } from "./journal-tail";
+import { readJournal, RunJournal, runJournalDir } from "./journal";
+import { decideBoxFlag } from "./flag-store";
+import type { AgentExecOutput, RunState } from "./frames";
+import { applyFeed, startBoxMonitor } from "./box-monitor";
 
 export interface AgentExecRuntimeOptions {
   loadConfig?: () => Promise<TackConfig>;
-  selectRuntime?: typeof selectRuntime;
-  resolveModelRuntime?: typeof resolveModelRuntime;
   runtimeVersions?: Partial<Record<RuntimeKind, string>>;
-  socketDir?: string;
-  logDir?: string;
+  home?: string;
   worktreesDir?: string;
   ensureProject?: typeof ensureProjectByRepo;
+  /** Starts the detached runner; tests replace it so no process is spawned. */
+  startRunner?: (specPath: string, runDir: string) => number | undefined;
+  startMonitor?: (specPath: string, runDir: string) => number | undefined;
+  alive?: (pid: number | null | undefined) => boolean;
+  pollMs?: number;
+}
+
+const STARTING_GRACE_MS = 60_000;
+
+interface RunStatus { status?: string; pid?: number | null }
+
+function readStatus(dir: string): RunStatus | null {
+  try { return JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as RunStatus; } catch { return null; }
+}
+
+/** What the box knows about a run: finished, running, lost (its runner died unfinished) or missing. */
+export function runState(dir: string, alive: (pid: number | null | undefined) => boolean = isAlive): RunState {
+  if (!existsSync(join(dir, "spec.json"))) return "missing";
+  try { if (readJournal(dir).some(frame => frame.type === "finished")) return "finished"; } catch { return "lost"; }
+  const status = readStatus(dir);
+  if (!status) return Date.now() - statSync(join(dir, "spec.json")).mtimeMs < STARTING_GRACE_MS ? "running" : "lost";
+  if (status.status === "finished") return "finished";
+  return alive(status.pid) ? "running" : "lost";
+}
+
+export function writeInbox(dir: string, message: InboxFrame): void {
+  const inbox = join(dir, "inbox");
+  mkdirSync(inbox, { recursive: true, mode: 0o700 });
+  const name = `${String(Date.now()).padStart(15, "0")}-${randomUUID().slice(0, 8)}`;
+  const temporary = join(inbox, `${name}.tmp`);
+  writeFileSync(temporary, JSON.stringify(message), { mode: 0o600 });
+  renameSync(temporary, join(inbox, `${name}.json`));
+}
+
+function spawnDetached(args: string[], logPath: string): number | undefined {
+  const fd = openSync(logPath, "a");
+  const { command, args: base } = selfInvocation();
+  try {
+    const child = spawn(command, [...base, ...args], { detached: true, stdio: ["ignore", fd, fd], env: process.env });
+    child.on("error", () => {});
+    child.unref();
+    return child.pid;
+  } finally { closeSync(fd); }
 }
 
 export function createAgentExecDeps(options: AgentExecRuntimeOptions = {}): AgentExecDeps {
   const load = options.loadConfig ?? loadConfig;
-  let sessionId = "", agentId = "", projectName = "";
-  const pending = new Map<string, { resolve: (result: unknown) => void; reject: (error: Error) => void }>();
+  const home = options.home ?? TACK_HOME;
+  const alive = options.alive ?? isAlive;
+  const startRunner = options.startRunner ?? ((specPath, dir) => spawnDetached(["__run-agent", "--spec", specPath], join(dir, "runner.log")));
+  const startMonitor = options.startMonitor ?? ((specPath, dir) => spawnDetached(["__monitor", "--spec", specPath], join(dir, "runner.log")));
   const deps: AgentExecDeps = {
     hello: async () => {
       const config = await load();
@@ -55,120 +84,57 @@ export function createAgentExecDeps(options: AgentExecRuntimeOptions = {}): Agen
       }
       return localHello(hostname(), runtimes);
     },
-    ensureProject: async project => { projectName = project.name; return (options.ensureProject ?? ensureProjectByRepo)(project); },
-    prepare: async (repo, frame) => { sessionId = frame.sessionId; agentId = frame.agentId; return prepareAgentWorktree(repo, frame, { root: options.worktreesDir }); },
+    ensureProject: async project => (options.ensureProject ?? ensureProjectByRepo)(project),
+    prepare: async (repo, frame) => prepareAgentWorktree(repo, frame, { root: options.worktreesDir }),
+    dispatch: async (frame, repo) => {
+      const dir = runJournalDir(frame.spec.sessionId, frame.spec.agentId, home);
+      const state = runState(dir, alive);
+      if (state === "running") return state;
+      rmSync(dir, { recursive: true, force: true });
+      const journal = new RunJournal(dir);
+      const specPath = journal.writeSpec({ ...frame.spec, repoPath: repo });
+      startRunner(specPath, dir);
+      return "running";
+    },
+    attach: async (frame, emit, signal) => {
+      const dir = runJournalDir(frame.sessionId, frame.agentId, home);
+      const tail = new JournalTail(dir, frame.afterSeq);
+      const initial = runState(dir, alive);
+      emit({ type: "attached", state: initial, lastSeq: frame.afterSeq });
+      if (initial === "missing") return;
+      const pause = () => new Promise<void>(resolve => { const timer = setTimeout(resolve, options.pollMs ?? 200); signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true }); });
+      for (;;) {
+        const frames = tail.read();
+        for (const frame of frames) emit(frame as unknown as AgentExecOutput);
+        if (frames.some(frame => frame.type === "finished")) { emit({ type: "attach_end" }); return; }
+        if (signal.aborted) return;
+        if (!frames.length && runState(dir, alive) === "lost") {
+          for (const frame of tail.read()) emit(frame as unknown as AgentExecOutput);
+          emit({ type: "attach_end" });
+          return;
+        }
+        await pause();
+      }
+    },
+    inbox: (frame: InboxFrame) => {
+      if (frame.type === "flag_decision") decideBoxFlag(frame.sessionId, frame.flagId, frame.decision, home);
+      const dir = runJournalDir(frame.sessionId, frame.agentId, home);
+      if (existsSync(join(dir, "spec.json"))) writeInbox(dir, frame);
+    },
+    monitorStart: async frame => startBoxMonitor(frame, { home, alive, start: startMonitor }),
+    feed: frame => applyFeed(frame, home),
     cleanup: async id => {
       const config = await load();
-      try { cleanupAgentSession(config.projects.map(project => project.path), id, options.worktreesDir); }
+      try { cleanupAgentSession(config.projects.map(project => project.path), id, options.worktreesDir ?? WORKTREES_DIR); }
       catch (error) { console.error(`Cleanup: ${(error as Error).message}`); }
-    },
-    rpcResult: frame => {
-      const waiter = pending.get(frame.id);
-      if (!waiter) return;
-      pending.delete(frame.id);
-      if (frame.ok) waiter.resolve(frame.result); else waiter.reject(new Error(frame.error ?? "Relay failed"));
-    },
-    run: async (frame, worktree, signal, emit) => {
-      const config = await load();
-      const contextInputs = ContextInputsSchema.parse(frame.contextInputs);
-      const overlay = AgentSandboxSchema.parse(frame.sandboxOverlay);
-      const own = config.agentSandbox;
-      const union = (a: string[] = [], b: string[] = []) => [...new Set([...a, ...b])];
-      const merged = {
-        readPaths: union(own?.readPaths, overlay.readPaths.map(expandHome)), writePaths: union(own?.writePaths, overlay.writePaths.map(expandHome)),
-        allowedDomains: union(own?.allowedDomains, overlay.allowedDomains),
-        unsandboxedCommands: union(own?.unsandboxedCommands ?? DEFAULT_UNSANDBOXED_COMMANDS, overlay.unsandboxedCommands),
-        allowLocalBinding: !!(own?.allowLocalBinding || overlay.allowLocalBinding),
-      };
-      const resolvedSandbox = resolveSandboxPaths(merged);
-      const human = resolvedSandbox.sandbox ?? merged;
-      const gitPaths = worktreeGitPaths(worktree.worktreePath);
-      const sandbox = {
-        humanPaths: { readPaths: human.readPaths, writePaths: human.writePaths },
-        readPaths: pruneDescendants([...human.readPaths, ...gitPaths.readPaths]),
-        writePaths: pruneDescendants([...human.writePaths, ...gitPaths.writePaths]),
-        allowedDomains: human.allowedDomains, unsandboxedCommands: human.unsandboxedCommands ?? [], allowLocalBinding: human.allowLocalBinding,
-      };
-      const node = resolveNvmNodeBin(worktree.worktreePath);
-      const env = node ? { PATH: prependPath(process.env, node.bin).PATH } : undefined;
-      const denies = frame.model.runtime === "claude" ? claudeReadDenies() : [];
-      const contextFile = buildAgentContext({ ...contextInputs, sessionId, agentId, projectName, runtime: frame.model.runtime, sandbox: human, gitPaths,
-        unmatchedSandboxPatterns: resolvedSandbox.unmatched, tooBroadSandboxPatterns: resolvedSandbox.tooBroad, claudeReadDenies: denies,
-        tlsTrustBlocked: frame.model.runtime === "claude" ? blockedTlsTrust(denies) : [],
-        pathUnreadable: frame.model.runtime === "claude" ? unreadablePathDirs([...sandbox.readPaths, ...sandbox.writePaths], env ?? process.env) : undefined,
-        nodeToolchain: node ?? undefined } satisfies AgentContextParts);
-      const socketDir = options.socketDir ?? join(TACK_HOME, "run");
-      mkdirSync(socketDir, { recursive: true, mode: 0o700 });
-      chmodSync(socketDir, 0o700);
-      const socketPath = join(socketDir, `${agentId}.sock`);
-      const logPath = join(options.logDir ?? LOGS_DIR, sessionId, `${agentId}.log`);
-      mkdirSync(join(options.logDir ?? LOGS_DIR, sessionId), { recursive: true });
-      writeFileSync(logPath, "");
-      const relay = await startAgentRelaySocket(socketPath, {
-        fixer: contextInputs.prFix,
-        forward: async request => {
-          const id = crypto.randomUUID();
-          return new Promise((resolve, reject) => {
-            const cancel = () => { pending.delete(id); reject(new Error("Run stopped")); };
-            if (signal.aborted) return cancel();
-            signal.addEventListener("abort", cancel, { once: true });
-            pending.set(id, { resolve: value => { signal.removeEventListener("abort", cancel); resolve(value); }, reject: error => { signal.removeEventListener("abort", cancel); reject(error); } });
-            emit({ type: "rpc", id, method: request.method as "coord" | "gate", params: request });
-          });
-        },
-        runTask: async args => {
-          const parsed = z.object({ command: z.string() }).parse(args);
-          const result = await runAgentTask(sessionId, agentId, parsed.command, { loadConfig: async () => config, logPath,
-            box: { worktreePath: worktree.worktreePath, access: frame.posture.access, network: frame.posture.network, unsandboxedCommands: sandbox.unsandboxedCommands } });
-          return { content: [{ type: "text", text: JSON.stringify(result) }] };
-        },
-      });
-      let offset = 0, ok = false;
-      const logDecoder = new TextDecoder();
-      const flushLog = () => {
-        if (!existsSync(logPath)) return;
-        let buffer: Buffer;
-        try { buffer = readFileSync(logPath); } catch { return; }
-        while (offset < buffer.length) {
-          const end = Math.min(offset + 64 * 1024, buffer.length);
-          const chunk = logDecoder.decode(buffer.subarray(offset, end), { stream: true });
-          if (chunk) emit({ type: "log", chunk });
-          offset = end;
+      const runs = join(home, "runs", id);
+      if (existsSync(runs)) {
+        for (const agent of readdirSync(runs)) {
+          const pid = readStatus(join(runs, agent))?.pid;
+          if (pid && alive(pid)) try { process.kill(pid, "SIGTERM"); } catch {}
         }
-      };
-      const timer = setInterval(flushLog, 100);
-      const stopBoxTask = () => { try { stopTask(agentId); } catch (error) { console.error(`Could not stop task: ${(error as Error).message}`); } };
-      signal.addEventListener("abort", stopBoxTask, { once: true });
-      try {
-        if (signal.aborted) throw new Error("Run cancelled");
-        const model: Model = frame.model.gateway ? { ...frame.model, launcher: { bin: config.gateways?.openrouter?.[frame.model.runtime as "claude" | "codex"]?.bin ?? "ori", args: config.gateways?.openrouter?.[frame.model.runtime as "claude" | "codex"]?.args ?? [frame.model.runtime] } } : frame.model;
-        const runtime = (options.selectRuntime ?? selectRuntime)(model.runtime), bin = (options.resolveModelRuntime ?? resolveModelRuntime)(config, model).bin;
-        const coordination = selfCommand(["__agent-relay", socketPath]);
-        emit({ type: "phase", label: `starting ${model.runtime}` });
-        for await (const event of runtime.run({ prompt: frame.prompt, cwd: worktree.worktreePath, baseEnv: freshAgentEnv(), ...(env ? { env } : {}), model, bin,
-          routedPricing: id => {
-            const entries = Object.entries(frame.pricing);
-            return entries.find(([key]) => key.toLowerCase() === id.toLowerCase())?.[1]
-              ?? entries.find(([key]) => idKeys(key).at(-1) === idKeys(id).at(-1))?.[1];
-          }, sessionRef: frame.sessionRef, resume: frame.resume, fork: frame.fork, contextFile, agentSandbox: true,
-          ...(frame.posture.access === "write" && runtimeHasPreActionGate(model.runtime) ? { gateCheck: selfCommand(["__gate-relay", socketPath]) } : {}),
-          mcpServers: [{ name: "tack", command: coordination.command, args: coordination.args, toolTimeoutSec: TASK_TIMEOUT_MS / 1000 + 60 }], logPath,
-          ...(frame.posture.access === "read" ? { readOnly: true, disallowShell: true } : { sandbox: { ...sandbox, ...(frame.posture.network === "none" ? { allowedDomains: [], allowLocalBinding: false, unsandboxedCommands: [] } : {}) } }), signal })) {
-          if (event.type === "done") ok = event.ok;
-          emit({ type: "event", event });
-        }
-      } catch (error) { emit({ type: "event", event: { type: "error", message: error instanceof Error ? error.message : String(error) } }); }
-      finally {
-        clearInterval(timer); signal.removeEventListener("abort", stopBoxTask);
-        stopBoxTask();
-        flushLog();
-        const lastLog = logDecoder.decode(); if (lastLog) emit({ type: "log", chunk: lastLog });
-        for (const [id, waiter] of pending) { pending.delete(id); waiter.reject(new Error("Run ended")); }
-        try { await relay.close(); } finally { parkPrimary(worktree.worktreePath, worktree.branch, agentId); }
       }
-      const headSha = runGit(worktree.worktreePath, ["rev-parse", "HEAD"]);
-      runGit(worktree.worktreePath, ["checkout", "--detach", headSha]);
-      return { ok, headSha };
+      rmSync(runs, { recursive: true, force: true });
     },
   };
   return deps;

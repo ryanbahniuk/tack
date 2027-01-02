@@ -130,6 +130,9 @@ export interface AgentRow {
   placement_host: string | null;
   placement_reason: string | null;
   remote_worktree_path: string | null;
+  remote_seq: number;
+  remote_cancel: number;
+  remote_state: string | null;
   continues_agent_id: string | null;
   continuation_prompt_ref: string | null;
   continuation_started_at: string | null;
@@ -746,6 +749,28 @@ export function setAgentReviewRef(id: string, ref: string): void {
 export function setAgentPlacement(id: string, placement: "local" | "remote", host: string | null, reason: string | null): void {
   getDb().prepare(`UPDATE agents SET placement = ?, placement_host = ?, placement_reason = ?, updated_at = ? WHERE id = ?`)
     .run(placement, host, reason, nowIso(), id);
+}
+
+export interface RemoteRunState {
+  pushed: string;
+  baseline: { cost: number; input: number; output: number; cacheRead: number; cacheWrite: number };
+}
+
+/** The dispatch snapshot a re-attaching runner needs; a fresh dispatch restarts the journal cursor. */
+export function startRemoteRun(id: string, state: RemoteRunState): void {
+  getDb().prepare(`UPDATE agents SET remote_seq = 0, remote_cancel = 0, remote_state = ?, updated_at = ? WHERE id = ?`).run(JSON.stringify(state), nowIso(), id);
+}
+
+export function remoteRunState(agent: Pick<AgentRow, "remote_state">): RemoteRunState | null {
+  try { return agent.remote_state ? JSON.parse(agent.remote_state) as RemoteRunState : null; } catch { return null; }
+}
+
+export function setAgentRemoteSeq(id: string, seq: number): void {
+  getDb().prepare(`UPDATE agents SET remote_seq = ? WHERE id = ? AND remote_seq < ?`).run(seq, id, seq);
+}
+
+export function setAgentRemoteCancel(id: string, pending: boolean): void {
+  getDb().prepare(`UPDATE agents SET remote_cancel = ?, updated_at = ? WHERE id = ?`).run(pending ? 1 : 0, nowIso(), id);
 }
 
 export function setAgentWorktree(id: string, worktreePath: string, branch: string): void {
@@ -2209,8 +2234,8 @@ export interface RunFlagRow {
 /** `agent_id` is the literal "supervisor" when the monitor flags the supervisor. */
 export const SUPERVISOR_FLAG_TARGET = "supervisor";
 
-export function createRunFlag(input: { sessionId: string; agentId: string; reason: string; severity: string; excerptRef?: string | null }): RunFlagRow {
-  const id = shortId("flag");
+export function createRunFlag(input: { id?: string; sessionId: string; agentId: string; reason: string; severity: string; excerptRef?: string | null }): RunFlagRow {
+  const id = input.id ?? shortId("flag");
   const db = getDb();
   db.prepare(`INSERT INTO run_flags (id, session_id, agent_id, reason, severity, excerpt_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .run(id, input.sessionId, input.agentId, input.reason, input.severity, input.excerptRef ?? null, nowIso());

@@ -1,42 +1,42 @@
 import { expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RemoteBackend, RemoteStageError, agentExecSshArgs, sshAgentTransport, type RemoteTransport } from "../src/agent/remote-backend";
+import { RemoteBackend, RemoteRunLost, RemoteStageError, RemoteStopQueued, agentExecSshArgs, sshAgentTransport, type RemoteTransport } from "../src/agent/remote-backend";
 import { REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "../src/remote/protocol";
+import { runSpec } from "./remote-spec-fixture";
 import type { AgentExecInput, AgentExecOutput } from "../src/remote/frames";
 
-function fixture() {
+const ATTACHED = (lastSeq = 0, state: "running" | "finished" | "lost" | "missing" = "running"): AgentExecOutput => ({ type: "attached", state, lastSeq });
+
+function fixture(channels?: () => RemoteTransport) {
   const dir = mkdtempSync(join(tmpdir(), "tack-backend-"));
   const sent: AgentExecInput[] = [], commands: string[][] = [];
   const frames: AgentExecOutput[] = [
     { type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION, hostName: "box", runtimes: { codex: "1" } },
     { type: "project", repoPath: "/box/repo" },
     { type: "prepared", worktreePath: "/box/worktree", branch: "tack/ses_a/agt_a", base: "base" },
-    { type: "phase", label: "running" }, { type: "log", chunk: "box log" },
-    { type: "rpc", id: "bad", method: "coord", params: { tool: "run_task", args: {} } },
-    { type: "event", event: { type: "done", ok: true } }, { type: "finished", ok: true, headSha: "new" },
+    { type: "dispatched", state: "running" },
   ];
   const channel: RemoteTransport = { send: frame => sent.push(frame), next: async () => frames.shift() ?? null, close: () => {} };
-  const backend = new RemoteBackend({ host: { name: "box", ssh: "box" }, sessionId: "ses_a", agentId: "agt_a", repoPath: dir, branch: "work",
+  const backend = new RemoteBackend({ host: { name: "box", ssh: "box" }, sessionId: "ses_a", agentId: "agt_a", repoPath: dir, branch: "work", runtime: "codex",
     project: { name: "app", description: "app", repo: "https://github.com/a/b" }, worktree: { kind: "fresh" },
-    run: { type: "run", prompt: "hi", model: { key: "m", id: "m", provider: "p", name: "n", version: "1", runtime: "codex" }, pricing: {}, resume: false, fork: false, posture: { access: "write", network: "sandbox" }, contextInputs: {}, sandboxOverlay: {} },
-    logPath: join(dir, "logs", "agent.log"), transport: () => channel, url: () => "/box/repo", git: (_cwd, args) => { commands.push(args); return args[0] === "rev-parse" && args[2]?.startsWith("refs/heads") ? "old" : args[0] === "rev-parse" ? "new" : ""; } });
+    spec: () => runSpec({ sessionId: "ses_a", agentId: "agt_a" }), sleep: async () => {},
+    transport: channels ?? (() => channel), url: () => "/box/repo", git: (_cwd, args) => { commands.push(args); return args[0] === "rev-parse" && args[2]?.startsWith("refs/heads") ? "old" : args[0] === "rev-parse" ? "new" : ""; } });
   return { dir, sent, commands, frames, backend };
 }
 
-test("remote frames preserve events, log locally, reject disallowed RPC, and sync with CAS", async () => {
+test("prepare pushes the branch, prepares the box worktree and dispatches a self-contained spec, then sync fast-forwards with CAS", async () => {
   const f = fixture();
   try {
     await f.backend.prepare();
     expect(f.commands.some(args => args[0] === "push")).toBe(true);
-    expect(await Array.fromAsync(f.backend.run())).toEqual([{ type: "done", ok: true }]);
-    expect(readFileSync(join(f.dir, "logs", "agent.log"), "utf8")).toBe("box log");
-    expect(f.sent).toContainEqual(expect.objectContaining({ type: "rpc_result", id: "bad", ok: false }));
+    expect(f.sent.map(frame => frame.type)).toEqual(["hello", "ensure_project", "prepare", "dispatch"]);
+    expect(f.sent.at(-1)).toMatchObject({ type: "dispatch", spec: { agentId: "agt_a", prompt: "Add the feature" } });
     expect(f.backend.sync()).toBe("new");
-    expect(f.commands.slice(-4)).toEqual([["fetch", "/box/repo", "+refs/heads/tack/ses_a/agt_a:refs/tack-remote/ses_a/agt_a"], ["rev-parse", "refs/tack-remote/ses_a/agt_a"], ["worktree", "list", "--porcelain"], ["update-ref", "refs/heads/work", "new", "old"]]);
+    expect(f.commands.slice(-5)).toEqual([["fetch", "/box/repo", "+refs/heads/tack/ses_a/agt_a:refs/tack-remote/ses_a/agt_a"], ["rev-parse", "refs/tack-remote/ses_a/agt_a"], ["rev-parse", "--verify", "refs/heads/work"], ["worktree", "list", "--porcelain"], ["update-ref", "refs/heads/work", "new", "old"]]);
   } finally { f.backend.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });
 
@@ -53,27 +53,80 @@ test("remote ssh command quotes the configured binary and home", () => {
   expect(agentExecSshArgs({ name: "box", ssh: "alias", remoteTackHome: "~/tack home", remoteTackBin: "~/bin/tack" }).at(-1)).toBe('env TACK_HOME="$HOME"\'/tack home\' "$HOME"\'/bin/tack\' __agent-exec');
 });
 
-test("an aborted run sends cancel and waits for the finished frame", async () => {
-  const f = fixture(), controller = new AbortController();
+const journal = (seq: number): AgentExecOutput => ({ type: "phase", seq, label: `step ${seq}` });
+const finished = (seq: number): AgentExecOutput => ({ type: "finished", seq, ok: true, headSha: "new" });
+
+test("follow applies frames once in seq order, skipping replays at or below the cursor", async () => {
+  const f = fixture();
   try {
-    const original = f.backend.options;
-    f.frames.splice(3, f.frames.length - 3, { type: "finished", ok: false, headSha: "parked" });
-    const backend = new RemoteBackend({ ...original, signal: controller.signal });
+    f.frames.push(ATTACHED(), journal(1), journal(2), journal(2), journal(3), finished(4));
+    await f.backend.prepare();
+    const seen = await Array.fromAsync(f.backend.follow(1));
+    expect(seen.map(frame => frame.seq)).toEqual([2, 3, 4]);
+    expect(f.sent.at(-1)).toEqual({ type: "attach", sessionId: "ses_a", agentId: "agt_a", afterSeq: 1 });
+  } finally { f.backend.close(); rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test("a dropped channel reconnects and re-attaches after the last applied seq without dispatching again", async () => {
+  const sent: AgentExecInput[][] = [];
+  const scripts: AgentExecOutput[][] = [
+    [{ type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION, hostName: "box", runtimes: { codex: "1" } }, { type: "project", repoPath: "/box/repo" },
+      { type: "prepared", worktreePath: "/w", branch: "tack/ses_a/agt_a", base: "base" }, { type: "dispatched", state: "running" }, ATTACHED(), journal(1), journal(2)],
+    [{ type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION, hostName: "box", runtimes: { codex: "1" } }, { type: "project", repoPath: "/box/repo" }, ATTACHED(2), journal(3), finished(4)],
+  ];
+  const f = fixture(() => { const script = scripts.shift()!; const log: AgentExecInput[] = []; sent.push(log); return { send: frame => log.push(frame), next: async () => script.shift() ?? null, close: () => {} }; });
+  const reconnects: string[] = [];
+  try {
+    const backend = new RemoteBackend({ ...f.backend.options, onReconnect: message => reconnects.push(message) });
     await backend.prepare();
-    controller.abort();
-    expect(await Array.fromAsync(backend.run())).toEqual([]);
-    expect(f.sent.slice(-2).map(frame => frame.type)).toEqual(["run", "cancel"]);
+    const seen = await Array.fromAsync(backend.follow(0));
+    expect(seen.map(frame => frame.seq)).toEqual([1, 2, 3, 4]);
+    expect(reconnects).toHaveLength(1);
+    expect(sent.flat().filter(frame => frame.type === "dispatch")).toHaveLength(1);
+    expect(sent[1]!.at(-1)).toEqual({ type: "attach", sessionId: "ses_a", agentId: "agt_a", afterSeq: 2 });
     backend.close();
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 
-test("a closed channel without finished is classified as a run failure", async () => {
+test("a stop requested while the box is unreachable is queued instead of waiting forever", async () => {
+  const controller = new AbortController();
+  const f = fixture(() => { throw new Error("offline"); });
+  try {
+    const backend = new RemoteBackend({ ...f.backend.options, signal: controller.signal, pushed: "old" });
+    controller.abort();
+    await expect(Array.fromAsync(backend.follow(0))).rejects.toBeInstanceOf(RemoteStopQueued);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test("a queued stop is delivered as cancel right after the re-attach", async () => {
   const f = fixture();
   try {
-    f.frames.splice(3);
+    f.frames.push(ATTACHED(), finished(1));
     await f.backend.prepare();
-    await expect(Array.fromAsync(f.backend.run())).rejects.toThrow("remote channel closed before finished");
+    await Array.fromAsync(f.backend.follow(0, { pendingCancel: () => true }));
+    expect(f.sent.map(frame => frame.type).slice(-2)).toEqual(["attach", "cancel"]);
   } finally { f.backend.close(); rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test("a run the box no longer knows, or whose runner died, is lost rather than retried", async () => {
+  const missing = fixture();
+  try {
+    missing.frames.push(ATTACHED(0, "missing"));
+    await missing.backend.prepare();
+    await expect(Array.fromAsync(missing.backend.follow(0))).rejects.toBeInstanceOf(RemoteRunLost);
+  } finally { missing.backend.close(); rmSync(missing.dir, { recursive: true, force: true }); }
+  const lost = fixture();
+  try {
+    lost.frames.push(ATTACHED(0, "lost"), journal(1), { type: "attach_end" });
+    await lost.backend.prepare();
+    await expect(Array.fromAsync(lost.backend.follow(0))).rejects.toThrow("died before finishing");
+  } finally { lost.backend.close(); rmSync(lost.dir, { recursive: true, force: true }); }
+});
+
+test("deliver reports an unreachable box instead of throwing", async () => {
+  const f = fixture(() => { throw new Error("offline"); });
+  try { expect(await f.backend.deliver({ type: "cancel", sessionId: "ses_a", agentId: "agt_a" })).toBe(false); }
+  finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 
 test("a CAS miss is surfaced and never overwrites the branch", async () => {
@@ -88,26 +141,6 @@ test("a CAS miss is surfaced and never overwrites the branch", async () => {
     expect(() => backend.sync()).toThrow("cannot lock ref");
     backend.close();
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
-});
-
-test("coordination and gate RPCs use the runner's own ids", async () => {
-  const { spyOn } = await import("bun:test");
-  const coordination = await import("../src/mcp/coordination-server");
-  const gate = await import("../src/gate/check");
-  const coord = spyOn(coordination, "callCoordinationTool").mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
-  const check = spyOn(gate, "gateCheck").mockReturnValue({ code: 0 });
-  const f = fixture();
-  try {
-    f.frames.splice(3, f.frames.length - 3,
-      { type: "rpc", id: "coord", method: "coord", params: { tool: "list_agents", args: { sessionId: "forged", agentId: "forged" } } },
-      { type: "rpc", id: "gate", method: "gate", params: { raw: "{}", sessionId: "forged", agentId: "forged" } },
-      { type: "finished", ok: true, headSha: "head" });
-    await f.backend.prepare();
-    await Array.fromAsync(f.backend.run());
-    expect(coord).toHaveBeenCalledWith("ses_a", "agt_a", "list_agents", { sessionId: "forged", agentId: "forged" });
-    expect(check).toHaveBeenCalledWith("{}", "ses_a", "agt_a");
-    expect(f.sent.filter(frame => frame.type === "rpc_result")).toHaveLength(2);
-  } finally { coord.mockRestore(); check.mockRestore(); f.backend.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });
 
 test("push and fetch synchronize real local bare repository refs", async () => {
@@ -142,13 +175,14 @@ test("push and fetch synchronize real local bare repository refs", async () => {
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 
-for (const stage of ["connect", "hello", "ensure_project", "push", "prepare"] as const) {
-  test(`pre-run ${stage} failures retain their stage`, async () => {
+for (const stage of ["connect", "hello", "ensure_project", "push", "prepare", "dispatch"] as const) {
+  test(`pre-dispatch ${stage} failures retain their stage`, async () => {
     const f = fixture();
     try {
       if (stage === "hello") f.frames[0] = { type: "hello", protocolVersion: -1, tackVersion: TACK_VERSION, hostName: "box", runtimes: { codex: "1" } };
       if (stage === "ensure_project") f.frames[1] = { type: "error", stage, message: "failed" };
       if (stage === "prepare") f.frames[2] = { type: "error", stage, message: "failed" };
+      if (stage === "dispatch") f.frames[3] = { type: "error", stage, message: "failed" };
       const backend = new RemoteBackend({ ...f.backend.options,
         ...(stage === "connect" ? { transport: () => { throw new Error("offline"); } } : {}),
         ...(stage === "push" ? { git: (_cwd: string, args: string[]) => { if (args[0] === "push") throw new Error("failed"); return "old"; } } : {}),

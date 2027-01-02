@@ -9,7 +9,7 @@ export function decidePlacement(
   persona: Pick<ResolvedPersona, "placement">,
   project: Pick<Project, "placement" | "repo">,
 ): PlacementDecision {
-  if (agent.workspace_type || agent.persona === "monitor") return { want: "local", reason: "agent runs locally" };
+  if (agent.workspace_type) return { want: "local", reason: "agent runs locally" };
   if (persona.placement === "local") return { want: "local", reason: "persona pinned local" };
   if (project.placement === "local") return { want: "local", reason: "project pinned local" };
   if (!project.repo) return { want: "local", reason: "project has no repo" };

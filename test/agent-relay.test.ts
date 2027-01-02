@@ -8,7 +8,8 @@ test("relay forwards allowlisted tools and runs tasks on the box", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-relay-")), path = join(dir, "relay.sock");
   const forwarded: unknown[] = [], tasks: unknown[] = [];
   const server = await startAgentRelaySocket(path, {
-    forward: async request => { forwarded.push(request); return { value: "forwarded" }; },
+    coord: async (tool, args) => { forwarded.push({ tool, args }); return { value: "forwarded" }; },
+    gate: () => ({ code: 0 }),
     runTask: async args => { tasks.push(args); return { value: "box" }; },
   });
   try {
@@ -18,7 +19,7 @@ test("relay forwards allowlisted tools and runs tasks on the box", async () => {
     await expect(relayRequest(path, { method: "coord", tool: "stop_session", args: {} })).rejects.toThrow("not allowed");
     expect(forwarded).toHaveLength(1);
     expect(tasks).toEqual([{ command: "bun test" }]);
-    expect(await gateRelay(path, "{}")).toEqual({ code: 2, message: "gate relay error: action needs human approval" });
+    expect(await gateRelay(path, "{}")).toEqual({ code: 0 });
   } finally { await server.close(); rmSync(dir, { recursive: true, force: true }); }
   expect((await gateRelay(path, "{}" )).code).toBe(2);
 });
@@ -65,19 +66,6 @@ test("relayed MCP tools use the coordination schemas and send calls through the 
   } finally { await client.close(); await coordination.server.close(); coordination.cleanup(); }
 });
 
-test("laptop coordination dispatch requires the runner's session and allowlisted tool", async () => {
-  const { createAgent, createSession, deleteSession } = await import("../src/db");
-  const { callCoordinationTool } = await import("../src/mcp/coordination-server");
-  const session = createSession({});
-  try {
-    const agent = createAgent({ sessionId: session.id, projectName: "app" });
-    const result = await callCoordinationTool(session.id, agent.id, "read_shared_context", {});
-    expect(result.content[0]?.text).toBe("(no shared context yet)");
-    await expect(callCoordinationTool("wrong", agent.id, "read_shared_context", {})).rejects.toThrow("agent in this session");
-    await expect(callCoordinationTool(session.id, agent.id, "run_task", { command: "bun test" })).rejects.toThrow("not allowed");
-  } finally { deleteSession(session.id); }
-});
-
 test("gate relay hidden command fails closed without a socket", () => {
   const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../bin/tack.ts"), "__gate-relay", join(tmpdir(), "missing-tack-relay.sock")], {
     stdin: new TextEncoder().encode('{}'), stdout: "pipe", stderr: "pipe", env: process.env,
@@ -93,7 +81,8 @@ test("hidden agent relay serves shared schemas over stdio and forwards through t
   const forwarded: unknown[] = [], tasks: unknown[] = [];
   const server = await startAgentRelaySocket(socket, {
     fixer: true,
-    forward: async request => { forwarded.push(request); return { content: [{ type: "text", text: "forwarded" }] }; },
+    coord: async (tool, args) => { forwarded.push({ method: "coord", tool, args }); return { content: [{ type: "text", text: "forwarded" }] }; },
+    gate: () => ({ code: 0 }),
     runTask: async args => { tasks.push(args); return { content: [{ type: "text", text: "box" }] }; },
   });
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(import.meta.dir, "../bin/tack.ts"), "__agent-relay", socket], env: process.env as Record<string, string>, stderr: "pipe" });
@@ -106,4 +95,42 @@ test("hidden agent relay serves shared schemas over stdio and forwards through t
     expect(forwarded).toEqual([{ method: "coord", tool: "read_shared_context", args: {} }]);
     expect(tasks).toEqual([{ command: "bun test" }]);
   } finally { await client.close(); await server.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("box coordination answers from the spec, surfaces amendment verdicts on the next read and journals reports", async () => {
+  const { BoxCoordination } = await import("../src/remote/box-coordination");
+  const { runSpec } = await import("./remote-spec-fixture");
+  const dir = mkdtempSync(join(tmpdir(), "box-coordination-")), journaled: Array<[string, unknown]> = [];
+  try {
+    const box = new BoxCoordination(runSpec(), dir, (record, data) => journaled.push([record, data]));
+    expect((await box.call("read_shared_context", {})).content[0]!.text).toBe("the contract");
+    expect(JSON.parse((await box.call("list_agents", {})).content[0]!.text)).toHaveLength(1);
+    expect((await box.call("propose_amendment", { proposal: "change X" })).content[0]!.text)
+      .toBe("Amendment recorded (pending supervisor review). Continue with the current contract meanwhile.");
+    const id = (journaled[0]![1] as { id: string }).id;
+    box.addVerdict({ id, status: "accepted", note: "ok", revised: "yes" });
+    box.refresh("the revised contract", []);
+    const next = (await box.call("read_shared_context", {})).content[0]!.text;
+    expect(next).toContain(`Amendment ${id} (change X) accepted`);
+    expect(next).toContain("the revised contract");
+    expect((await box.call("read_shared_context", {})).content[0]!.text).toBe("the revised contract");
+    await box.call("report_pr", { title: "Add X", body: "Body", slug: "add-x" });
+    expect(journaled.at(-1)).toEqual(["pr_report", { title: "Add X", body: "Body", slug: "add-x" }]);
+    await expect(box.call("report_review", {})).rejects.toThrow("only available to review agents");
+    await expect(box.call("run_task", {})).rejects.toThrow("not allowed");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the box gate reads the box flag store and fails open only for unflagged agents", async () => {
+  const { boxGateCheck, createBoxFlag, decideBoxFlag } = await import("../src/remote/flag-store");
+  const home = mkdtempSync(join(tmpdir(), "box-gate-"));
+  try {
+    const raw = JSON.stringify({ tool_name: "Bash" });
+    expect(boxGateCheck(raw, "ses_box", "agt_box", home).code).toBe(0);
+    const flag = createBoxFlag({ sessionId: "ses_box", agentId: "agt_box", reason: "reads secrets", severity: "high" }, home);
+    expect(boxGateCheck(raw, "ses_box", "agt_box", home).code).toBe(2);
+    expect(boxGateCheck(raw, "ses_box", "agt_other", home).code).toBe(0);
+    decideBoxFlag("ses_box", flag.id, "approve", home);
+    expect(boxGateCheck(raw, "ses_box", "agt_box", home).code).toBe(0);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

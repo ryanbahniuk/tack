@@ -96,7 +96,7 @@ test("runAgent records prompt, tool calls with full input, results, denials, tex
   }));
   for await (const _ of runAgent(agent.id, config)) {}
   const events = listSessionEvents(session.id, { agentId: agent.id });
-  expect(events.map(e => e.type)).toEqual(["status", "status", "prompt", "text", "tool_call", "tool_result", "denial", "tool_result", "output", "diff", "status"]);
+  expect(events.map(e => e.type)).toEqual(["status", "status", "prompt", "text", "tool_call", "tool_result", "denial", "tool_result", "output", "status", "diff", "status"]);
   expect(events[0]!.summary).toContain("placement: local");
   expect(events.every(e => e.source === "agent")).toBe(true);
   const call = events.find(e => e.type === "tool_call")!;

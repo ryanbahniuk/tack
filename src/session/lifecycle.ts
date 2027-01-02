@@ -1,5 +1,5 @@
 import { spawnDisplacedRestore } from "../screenshot/restore-runner";
-import { isScreenshotAgent } from "../db";
+import { isScreenshotAgent, setAgentRemoteCancel } from "../db";
 import { unbootSession } from "../boot";
 import { unbootForAgent } from "../screenshot/boot";
 import { recordNotPublished } from "../screenshot/publish";
@@ -55,6 +55,7 @@ export function stopAgent(agentId: string): void {
   const a = getAgent(agentId);
   if (!a) return;
   kill(a.pid);
+  if (a.placement === "remote" && (a.status === "running" || a.status === "pending")) setAgentRemoteCancel(agentId, true);
   if (a.status === "running" || a.status === "pending") setAgentStatus(agentId, "stopped");
   // The wrapper finalizes on SIGTERM too, but it may never have started (no tmux
   // and nobody attached), so release what the session booted here as well.
