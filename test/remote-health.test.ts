@@ -3,20 +3,41 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listRemoteHosts } from "../src/db";
+import { SSH_OPTIONS, type SshResult } from "../src/remote/client";
 import { pingAgentHosts } from "../src/remote/health";
-import { fakeHello, host } from "./remote-fake";
+import { host } from "./remote-fake";
 
-test("health hello records success and unreachable hosts", async () => {
-  const hosts = [host("health-good"), host("health-down")];
-  await pingAgentHosts(hosts, item => fakeHello({ claude: true, down: item.name === "health-down" })(item));
-  const rows = listRemoteHosts();
-  expect(rows.find(row => row.name === "health-good")).toMatchObject({ status: "ok", last_seen_at: expect.any(String) });
-  expect(rows.find(row => row.name === "health-down")).toMatchObject({ status: "unreachable", sync_error: "offline" });
+const ok: SshResult = { code: 0, stdout: "", stderr: "" };
+const row = (name: string) => listRemoteHosts().find(r => r.name === name);
+
+test("a host whose ssh exits zero is recorded ok", async () => {
+  const calls: string[][] = [];
+  await pingAgentHosts([host("health-good")], async args => { calls.push(args); return ok; });
+  expect(row("health-good")).toMatchObject({ status: "ok", sync_error: null, last_seen_at: expect.any(String) });
+  expect(calls[0]).toEqual([...SSH_OPTIONS, "--", host("health-good").ssh, "true"]);
 });
 
-test("an incompatible hello marks the host unreachable", async () => {
-  await pingAgentHosts([host("health-old")], fakeHello({ protocolVersion: 1 }));
-  expect(listRemoteHosts().find(row => row.name === "health-old")).toMatchObject({ status: "unreachable", sync_error: "remote protocol 1, local 3" });
+test("a non-zero ssh exit records the last stderr line as the error", async () => {
+  const stderr = "warning: something\nhost@devbox: Permission denied (publickey).\n\n";
+  await pingAgentHosts([host("health-denied")], async () => ({ code: 255, stdout: "", stderr }));
+  expect(row("health-denied")).toMatchObject({ status: "unreachable", sync_error: "host@devbox: Permission denied (publickey)." });
+});
+
+test("a non-zero ssh exit without stderr reports the exit code", async () => {
+  await pingAgentHosts([host("health-silent")], async () => ({ code: 3, stdout: "", stderr: "" }));
+  expect(row("health-silent")).toMatchObject({ status: "unreachable", sync_error: "ssh exited with code 3" });
+});
+
+test("a timed out ssh records a timeout error", async () => {
+  await pingAgentHosts([host("health-slow")], async () => ({ code: null, stdout: "", stderr: "" }));
+  expect(row("health-slow")).toMatchObject({ status: "unreachable", sync_error: "timed out" });
+});
+
+test("a host recovers to ok after an unreachable ping", async () => {
+  await pingAgentHosts([host("health-flaky")], async () => ({ code: 255, stdout: "", stderr: "Connection refused" }));
+  expect(row("health-flaky")?.status).toBe("unreachable");
+  await pingAgentHosts([host("health-flaky")], async () => ok);
+  expect(row("health-flaky")).toMatchObject({ status: "ok", sync_error: null });
 });
 
 test("the default background ping stays quiet when ssh writes to stderr", async () => {
