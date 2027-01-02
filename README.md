@@ -34,6 +34,7 @@ Install the latest release binary on macOS or Linux:
 
 ```bash
 gh auth login
+git config --global user.signingkey <key>   # and gpg.format / commit.gpgsign as you use them locally
 gh release download -R ryanbahniuk/tack -p install.sh
 sh install.sh
 ```
@@ -558,14 +559,17 @@ tools are missing, run `/chrome` in the session to connect the extension.
 
 The laptop remains the source of truth: sessions, the database, supervisors, logs and
 artifacts stay local. With any `hosts` configured, eligible agents run on the first entry in `hosts` by
-default and their commits return to the laptop. Supervisors, monitors, screenshot and
-verification sessions, manual workspaces, and projection, connector, summary and ops
-runs always stay local. Projects without a GitHub `repo` also run locally.
+default and their commits return to the laptop. A box run is detached: it keeps going
+when the laptop sleeps or closes, and the dashboard re-attaches when the laptop is back.
+The session monitor also runs on the box. Supervisors, screenshot and verification
+sessions, manual workspaces, and projection, connector, summary and ops runs always
+stay local. Projects without a GitHub `repo` also run locally.
 
 Set up an SSH alias with key authentication and accept the host key once. Install Git and the agent runtimes on the box, log in to each runtime (for example `claude` and `codex login`), and install Tack on the box:
 
 ```bash
 gh auth login
+git config --global user.signingkey <key>   # and gpg.format / commit.gpgsign as you use them locally
 gh release download -R ryanbahniuk/tack -p install.sh
 sh install.sh
 ```
@@ -588,11 +592,26 @@ tack host list
 merged with the box's `agentSandbox`. A persona may set `placement: "local"`, `"auto"`
 (the default), or `"remote"`; a project may set `"local"` or `"auto"`.
 
-With auto placement, a pre-run host failure falls back locally. If the connection drops
-during a run, Tack tries to reconnect twice and then starts a fresh local conversation
-on the last synced branch. A persona pinned to `remote` never falls back. Continuations
-stay on their original placement when possible. The dashboard shows `@devbox`, `@local`,
-or `@local↩` for a fallback, the reason, host health, and running counts by host.
+With auto placement, a failure before the run starts (connect, hello, project,
+push, prepare or dispatch) falls back locally. Once the box run has started it is never
+rerun locally: the laptop reconnects with backoff and re-attaches where it left off, and
+background duties re-attach runs whose laptop runner died (sleep or reboot). A stop
+while the box is unreachable is queued and delivered on reconnect. A persona pinned to
+`remote` never falls back. Continuations stay on their original placement when possible.
+The dashboard shows `@devbox`, `@local`, or `@local↩` for a fallback, the reason, host
+health, and running counts by host.
+
+**The agent owns its pull request.** The box runs the same runner as the laptop, so the
+agent commits, merges the latest base, signs, pushes (never force) and, with
+`autoOpenPrs`, opens its draft PR itself, on the machine it ran on. PR fix agents
+push, update the description and reply from there too. Tack on the laptop records the
+result. If signing fails nothing is pushed and the run shows `awaiting_signature`;
+`open_pr` / `fix_pr` retry with your own signing.
+
+**Credentials live on the box.** Run `gh auth login` there and configure a git signing
+key (`tack host check` and `tack host serve --check` verify both). Prefer box-only,
+narrowly scoped credentials: a fine-grained GitHub token limited to the projects you
+use, and a signing key created for the box, rather than copies of your laptop's.
 
 `tack host serve` is optional: it runs background duties and opens no port. Use
 `tack host serve --check` for readiness, or `status`, `stop`, `reload` and `logs` to

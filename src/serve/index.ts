@@ -98,6 +98,7 @@ export function serveReadiness(config: TackConfig, probes: ReadinessProbes = def
   const git = probes.run("git", ["--version"]);
   const gh = probes.run("gh", ["--version"]);
   const ghAuth = gh.ok && probes.run("gh", ["auth", "status"]).ok;
+  const signingKey = git.ok ? probes.run("git", ["config", "--get", "user.signingkey"]) : { ok: false, out: "" };
   const state = probes.homeState(probes.home);
   const checks: PreflightCheck[] = [
     { label: "tack", ok: true, detail: TACK_VERSION },
@@ -105,6 +106,7 @@ export function serveReadiness(config: TackConfig, probes: ReadinessProbes = def
     runtime("codex"),
     { label: "git", ok: git.ok, detail: git.ok ? git.out : "not found" },
     { label: "gh auth", ok: ghAuth, detail: ghAuth ? "logged in" : gh.ok ? "not logged in (run gh auth login)" : "gh not found" },
+    { label: "git signing", ok: signingKey.ok && signingKey.out.trim() !== "", detail: signingKey.ok && signingKey.out.trim() ? "signing key configured" : "no user.signingkey configured (git config --global user.signingkey …)" },
     { label: "TACK_HOME", ok: state !== "readonly", detail: `${probes.home} (${state === "creatable" ? "does not exist yet, can be created" : state === "writable" ? "writable" : "not writable"})` },
   ];
   if (probes.sandbox) checks.push(sandboxCheck(sandboxStateOf(probes.sandbox())));

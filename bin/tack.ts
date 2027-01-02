@@ -80,6 +80,8 @@ import { readArtifact } from "../src/artifacts/store";
 import { sessionAgentsRunning, sessionLive, sessionNeedsInput, sessionUnread } from "../src/cli/liveness";
 import { executeAgent } from "../src/agent/execute";
 import { runAgentToCompletion, spawnSupervisorRunner } from "../src/agent/detached";
+import { runBoxMonitor, runBoxMonitorMcp } from "../src/remote/box-monitor-runner";
+import { runSpecToCompletion } from "../src/agent/spec-runner";
 import { checkModelOffered } from "../src/runtimes/availability";
 import {
   superviseInteractive,
@@ -2547,16 +2549,22 @@ if (hidden === "__agent-exec") {
   process.exit(0);
 } else if (hidden === "__run-agent") {
   const [, , , agentId] = process.argv;
+  if (agentId === "--spec") await runSpecToCompletion(process.argv[4]!);
+  else {
   const config = await loadConfig();
-  await runAgentToCompletion(agentId!, config, { resume: process.argv[4] === "--resume", preflight: decodePreflight(process.env.TACK_RUNNER_PREFLIGHT) });
+  await runAgentToCompletion(agentId!, config, { resume: process.argv.includes("--resume"), reattach: process.argv.includes("--reattach"), preflight: decodePreflight(process.env.TACK_RUNNER_PREFLIGHT) });
+  }
 } else if (hidden === "__run-supervisor") {
   const [, , , sessionId, mode] = process.argv;
   const config = await loadConfig();
   await runSupervisorToCompletion(sessionId!, mode === "resume" ? "resume" : "fresh", config);
 } else if (hidden === "__monitor") {
-  const [, , , sessionId] = process.argv;
-  await runMonitor(sessionId!, await loadConfig());
+  const [, , , first, second] = process.argv;
+  if (first === "--spec") await runBoxMonitor(second!);
+  else await runMonitor(first!, await loadConfig());
   process.exit(0);
+} else if (hidden === "__monitor-mcp") {
+  await runBoxMonitorMcp(process.argv[3]!);
 } else if (hidden === "__watch-jira") {
   const [, , , sessionId] = process.argv;
   await runJiraWatcher(sessionId!, await loadConfig());

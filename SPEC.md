@@ -1736,45 +1736,80 @@ Review-only PR links use `link_pr` with `review: true`, including for fork PRs. 
 ## Remote hosts
 
 The laptop owns sessions, the database, supervisor, logs and artifacts. Eligible agents
-run on the first entry in `hosts` by default; supervisor, monitor, verification and screenshot sessions,
+run on the first entry in `hosts` by default, as does the session monitor; supervisor, verification and screenshot sessions,
 manual workspaces, projections, connectors, summaries and ops remain local. Projects
 without a GitHub repo are local. Persona placement is `auto`, `local`, or `remote`;
 projects support `auto` and `local`. Agent rows record `placement`, `placement_host`,
 `placement_reason` and `remote_worktree_path`; placement and fallback also record a
 session status event.
 
-The laptop launches `tack __agent-exec` over SSH stdio. Protocol v3 is NDJSON, with
-stdout reserved for frames. Laptop frames are `hello`, `ensure_project`, `prepare`,
-`run`, `rpc_result`, `cancel` and `cleanup`. Box frames are `hello` (including runtime
-versions), `project`, `prepared`, `phase`, `event`, `log`, `rpc`, `finished` and
-`error`. Prepare supports fresh, PR, review PR, pushed branch and continuation. Each
-agent gets a box worktree and branch. Run sends the model and pricing, DB-derived
-context inputs, posture and sandbox overlay; the box resolves runtime binaries, computes
-environment context, merges its own sandbox, and writes the context file. EOF aborts
-the runtime; cancel aborts and parks before `finished`. Leftovers are parked as unsigned
-WIP commits.
+The box runs the same `tack __run-agent` runner as the laptop, detached from a
+self-contained run spec. `tack __agent-exec` is only the short SSH control command
+(protocol v4, NDJSON, stdout reserved for frames). Laptop frames: `hello`,
+`ensure_project`, `prepare`, `dispatch` (carries the spec), `attach {sessionId, agentId,
+afterSeq}`, the inbox messages `cancel`, `context`, `amendment_verdict` and
+`flag_decision`, `monitor_start`, `feed` and `cleanup`. Box frames: `hello` (with runtime
+versions), `project`, `prepared`, `dispatched`, `attached`, `ack`, `attach_end`, `error`
+and the journaled frames below. Prepare supports fresh, PR, review PR, pushed branch and
+continuation; each agent gets a box worktree and branch.
 
-A 0600 Unix socket connects the box's `__agent-relay` and `__gate-relay` to the executor.
-Coordination tools use shared schemas and an allowlist; `run_task` runs on the box in the
-worktree under the merged sandbox, while other calls and gate checks reach the laptop
-using the runner's own IDs. Gate relay errors fail closed. No TCP listener is opened.
+Dispatch writes `TACK_HOME/runs/<session>/<agent>/spec.json` (0600) and starts
+`tack __run-agent --spec <path>` in its own process group, so it survives the SSH exit.
+Re-dispatching a live run is a no-op. The spec holds the prompt, shared contract, agent
+snapshot, persona, model and pricing, sandbox overlay, context inputs, resume refs and
+the PR inputs (`prBranch`, `base`, `draft`, or the fixer's feedback items and base
+description). The box runner uses the same loop as the laptop (transient retry, runtime,
+PR lifecycle) and needs nothing from the laptop. The run journals to `frames.ndjson`
+(append-only, every frame has `seq`: `phase`, `event`, `log`, `coord` records,
+`pr_result`, `post_fix_result`, `finished`) and `run.json` (status, pid, head sha).
+`inbox/` takes laptop-to-box messages whether or not the laptop is connected.
 
-The laptop holds the project primary lock throughout a remote run. It parks a checked-out
-branch and detaches the primary before pushing its tip to the box. After completion or
-best effort on failure, it fetches the box branch and uses compare-and-swap to update the
-local branch; dirty checked-out branches and CAS misses fail. Diffs are computed locally,
-and the agent's local worktree path points at the primary. PR fixes fast-forward the local
-PR head before the existing push flow.
+Box-side services run from the spec: the gate reads the box flag store; coordination
+(`read_shared_context`, `list_agents`, `propose_amendment`, `report_*`) answers from the
+spec, refreshed by `context` messages. `propose_amendment` returns immediately and the
+verdict appears on the next `read_shared_context`. `run_task` runs in the box worktree
+under the merged sandbox. A 0600 Unix socket connects `__agent-relay` and `__gate-relay`
+to the runner; gate errors fail closed; no TCP listener is opened.
 
-Auto placement falls back locally on pre-run failures, recording the stage and reason.
-A known-down host is skipped for 60 seconds. A lost run reconnects twice with 5- and
-10-second delays, then starts a fresh local conversation on the last synced branch or
-base. `remote` placement never falls back; runtime task failure is not a placement
-failure. Continuations stick to their placement when possible. Session archive and delete
-send best-effort box cleanup. An approximately 60-second hello health ping updates
+The laptop is a viewer. It applies journal frames to `state.db` exactly once in `seq`
+order (`agents.remote_seq`), reconnects with backoff while the box reports the run alive,
+and on `finished` fetches the box branch and updates the local branch with compare-and-swap.
+It holds the project primary lock for the run. Duties re-attach remote agents that are
+running or pending with a dead local pid (`__run-agent <id> --reattach`). `dependsOn`
+gating stays on the laptop.
+
+**PR lifecycle (`src/agent/pr-lifecycle.ts`).** On success with a diff a builder commits
+leftovers, rewords parked commits, merges the latest base (a conflict aborts, still opens,
+and reports `baseSync.status = conflict`), re-signs, pushes without force and, with
+`autoOpenPrs`, runs `gh pr create` (draft per `draftPrs`). With `autoOpenPrs` off it
+pushes the branch only. Title and body come from the builder's `report_pr` tool, falling
+back to the prompt's first line and the agent's output. The result frame is `pr_result
+{status: opened|pushed|awaiting_signature|failed, ...}`; a signing failure pushes nothing.
+The laptop applies it through the same bookkeeping `open_pr` uses. `open_pr` returns the
+agent's existing PR. PR fixers split into act (agent's machine: commit, sign, push
+`HEAD:<pr head>`, description, replies) and record (laptop: feedback handled, dependencies,
+`finishPrFixRun`), joined by `post_fix_result`.
+
+**Monitor.** With `hosts` and auto placement the monitor is placeable: `tack __monitor
+--spec` runs detached on the box over a box-side feed (box agents' journals plus laptop
+events the laptop forwards while connected). Its tools are served on the box, read-only
+with no shell, and `flag_run` writes the box flag store the box gate reads. Flags, cost,
+usage, activity, resume ref and cursor are journaled and applied on the laptop; dashboard
+Approve and Stop are forwarded as `flag_decision`. One monitor runs at a time and the running monitor owns the cursor; if the box
+is unreachable at start the local monitor runs, and duties move it back.
+
+Auto placement falls back locally only before dispatch, recording the stage and reason.
+A known-down host is skipped for 60 seconds. `remote` placement never falls back; runtime
+task failure is not a placement failure. Continuations stick to their placement when
+possible. Session archive and delete send best-effort box cleanup, which also removes
+that session's run directories. An approximately 60-second hello health ping updates
 `remote_hosts`; dashboard badges, per-host counts and health read local state.
 
-`tack host add` and `tack host check` use the v3 hello. `tack host list` (alias `ls`) sends it to every configured host in parallel, records the result in `remote_hosts` (`ok`, `version-mismatch` or `unreachable`) and exits 1 unless all are `ok`; `--cached` reads the recorded state and `--json` prints it as JSON. `tack host serve` is optional
+Credentials live on the box: `gh auth` and a configured git signing key (checked by
+`tack host check` and `tack host serve --check`). Box-only, scoped credentials are
+recommended.
+
+`tack host add` and `tack host check` use the v4 hello. `tack host list` (alias `ls`) sends it to every configured host in parallel, records the result in `remote_hosts` (`ok`, `version-mismatch` or `unreachable`) and exits 1 unless all are `ok`; `--cached` reads the recorded state and `--json` prints it as JSON. `tack host serve` is optional
 and runs background duties; it is not needed for agent execution. The former box-owned
 session commands, remote MCP server, attach flow, pending projects, dashboard host view
 and replica tables have been removed. Access old box-owned sessions using SSH on the box.

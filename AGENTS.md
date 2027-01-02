@@ -203,13 +203,21 @@ Session projections (`src/projection/`, SPEC "Projections") publish a session's 
 
 ## Remote hosts
 
-The laptop owns session state and runs supervisors. The first entry in `hosts` runs eligible agents
-on a box using `__agent-exec` protocol v3; auto placement falls back locally, while
-remote-only placement fails. The box streams normalized events and relays coordination
-and gate checks to the laptop. `run_task` runs in the box worktree under its merged
-sandbox; the gate relay fails closed. Push before running and fetch plus CAS afterward;
-keep the local primary lock and compute diffs locally. Tests inject SSH, git and runtimes.
-`tack host add` and `tack host check` preflight the host; `tack host list` probes every configured host in parallel and records its health; `tack host serve` is optional
+The laptop owns session state and runs supervisors. The first entry in `hosts` runs eligible
+agents (and the monitor) on a box: `__agent-exec` (protocol v4) is only the short SSH control
+command (`hello`, `ensure_project`, `prepare`, `dispatch`, `attach`, inbox messages,
+`monitor_start`, `feed`, `cleanup`). `dispatch` writes a self-contained spec and starts the
+same `__run-agent --spec` runner detached; it journals `frames.ndjson` + `run.json` under
+`TACK_HOME/runs/<session>/<agent>/`. The laptop attaches as a viewer, applies frames once
+by `seq` (`agents.remote_seq`), reconnects with backoff, re-attaches orphaned runs from
+duties, and never reruns a started box run locally (fallback is pre-dispatch only).
+Gate, coordination and reports are answered box-side (`src/remote/box-coordination.ts`,
+`flag-store.ts`); there is no laptop RPC. The PR lifecycle (`src/agent/pr-lifecycle.ts`,
+`src/prwatch/post-fix.ts` act, `recordPostFix` record) runs on the agent's machine; never
+force-push or push unsigned. The box monitor is `src/remote/box-monitor*.ts` with the laptop
+viewer in `src/monitor/box-monitor-client.ts`. Fetch plus CAS at the end; keep the local
+primary lock and compute diffs locally. Tests inject SSH, git, gh and runtimes.
+`tack host add` and `tack host check` preflight the host (including gh auth and a git signing key); `tack host list` probes every configured host in parallel and records its health; `tack host serve` is optional
 and runs background duties under `duties.lock` without opening a port.
 
 ## Boot worktree selection

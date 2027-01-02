@@ -8,13 +8,14 @@ import { preflightHost } from "../src/remote/preflight";
 import { formatReadiness, homeState, runServe, serveReadiness, type HomeState, type ReadinessProbes, type ServeSignal, type SignalSource } from "../src/serve";
 import { fakeHello, host } from "./remote-fake";
 
-interface Box { claude?: boolean; codex?: boolean; git?: boolean; gh?: boolean; ghAuth?: boolean; home?: HomeState }
+interface Box { claude?: boolean; codex?: boolean; git?: boolean; gh?: boolean; ghAuth?: boolean; signing?: boolean; home?: HomeState }
 
 const probes = (b: Box): ReadinessProbes => ({
   hostname: () => "devbox",
   home: "/home/dev/.tack",
   homeState: () => b.home ?? "writable",
   run: (command, args) => {
+    if (command === "git" && args[0] === "config") return { ok: b.signing ?? true, out: (b.signing ?? true) ? "ABCD1234" : "" };
     if (command === "git") return { ok: b.git ?? true, out: "git version 2.43.0" };
     if (args[0] === "auth") return { ok: b.ghAuth ?? true, out: "" };
     return { ok: b.gh ?? true, out: "gh version 2.40" };
@@ -29,6 +30,7 @@ async function preflightSays(b: Box): Promise<boolean> {
   if (b.git ?? true) values.git = "git version 2.43.0";
   if (b.gh ?? true) values.gh = "yes";
   if ((b.gh ?? true) && (b.ghAuth ?? true)) values.gh_auth = "yes";
+  if (b.signing ?? true) values.git_signing = "yes";
   const stdout = Object.entries(values).map(([k, v]) => `tack-preflight:${k}=${v}`).join("\n");
   const report = await preflightHost(host("devbox"), { ssh: async () => ({ code: 0, stdout, stderr: "" }), transport: fakeHello({ claude: b.claude, codex: b.codex }) });
   return report.ok;
@@ -42,6 +44,7 @@ describe("serve readiness", () => {
     ["missing both runtimes", {}, false],
     ["gh not logged in", { codex: true, ghAuth: false }, false],
     ["gh not installed", { codex: true, gh: false }, false],
+    ["no git signing key", { claude: true, signing: false }, false],
     ["no git", { claude: true, git: false }, false],
     ["unwritable TACK_HOME", { claude: true, codex: true, home: "readonly" }, false],
     ["TACK_HOME not created yet", { claude: true, home: "creatable" }, true],

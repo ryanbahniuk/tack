@@ -699,6 +699,11 @@ const migrations: Migration[] = [
     DROP TABLE IF EXISTS mirror_sessions;
   ` },
   { version: 54, name: "fixer_persona", sql: `UPDATE agents SET persona = 'fixer' WHERE fix_target_pr_id IS NOT NULL AND workspace_type IS NULL` },
+  { version: 55, name: "remote_run_journal", sql: "", addColumns: [
+    { table: "agents", column: "remote_seq", type: "INTEGER NOT NULL DEFAULT 0" },
+    { table: "agents", column: "remote_cancel", type: "INTEGER NOT NULL DEFAULT 0" },
+    { table: "agents", column: "remote_state", type: "TEXT" },
+  ] },
 ];
 
 /** Applies any pending migrations in a single transaction. */

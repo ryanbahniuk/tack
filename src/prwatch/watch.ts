@@ -63,6 +63,8 @@ import {
 } from "../db";
 import { readArtifact, writeContinuationPrompt, writePrFeedbackArtifact, writePrDescription, readPrDescription, clearPrDescription, writeSessionPrBody } from "../artifacts/store";
 import { prepareAgent } from "../agent/execute";
+import { postFixAct } from "./post-fix";
+import type { PostFixResult } from "../remote/run-spec";
 import { spawnAgentRunner } from "../agent/detached";
 import {
   ghViewerLogin,
@@ -1042,24 +1044,6 @@ async function postFixImpl(
     catch (err) { log(`${tag}: clearing description proposal failed: ${(err as Error).message}`); }
   };
 
-  const signingFailure = (reason: string, detail: string) => {
-    if (!agent.finished_at || Date.now() - Date.parse(agent.finished_at) < SIGNATURE_RETRY_WINDOW_MS) {
-      const waiting = `Waiting for commit signing: ${reason}. Unlock your signing agent (e.g. 1Password); Tack retries automatically.`;
-      setAgentFixOutcome(agent.id, "awaiting_signature");
-      setAgentError(agent.id, waiting);
-      return log(`${tag}: ${waiting}`);
-    }
-    const message = `Cannot push ${agent.branch}: ${detail}. Unlock your signing agent and retry with fix_pr.`;
-    clearProposal();
-    for (const f of items) {
-      markPrFeedbackHandled(f.id, { decision: "failed" });
-      for (const d of listPrDependencies(pr.session_id)) if (d.feedback_id === f.id) updatePrDependency(d.id, { status: "failed", detail: message });
-    }
-    setAgentError(agent.id, message);
-    finishPrFixRun(agent, "failed");
-    return log(`${tag}: ${message}`);
-  };
-
   // Stopped by the human (session stop): nothing reached the PR, so hand its items
   // back for a later run rather than declaring them handled.
   if (agent.status === "stopped") {
@@ -1081,146 +1065,76 @@ async function postFixImpl(
     return log(`${tag}: failed; marked ${items.length} item(s) failed`);
   }
 
-  // Done: push first, so replies can cite the commit that reached the PR.
-  let pushedSha: string | null = null;
-  let outcome: AgentFixOutcome = "no_changes";
-  if (agent.worktree_path && agent.branch && pr.head_branch) {
-    try {
-      await commitWorktreeAsync(agent.worktree_path, prFixCommitSubject(items, pr));
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      return signingFailure(reason, `safety-net commit failed: ${reason}`);
-    }
-    const head = await worktreeHead(agent.worktree_path);
-    const base = agent.diff_base ?? await worktreeBase(project.path, agent.branch);
-    if (head && head !== base) {
-      if (config.prWatch.autoPush) {
-        const signing = await ensureSignedCommits(agent.worktree_path, agent.branch);
-        if (signing.status === "error") {
-          return signingFailure(signing.error, `re-signing ${signing.unsigned} unsigned commit(s) failed: ${signing.error}`);
-        }
-        const push = await pushBranch(agent.worktree_path, "HEAD", pr.head_branch);
-        if (!push.ok) {
-          // Someone moved the PR branch since we forked (or the remote refused).
-          // Never force: release the items so the next tick re-forks off the new head.
-          clearProposal();
-          const n = releaseAgentPrFeedback(agent.id);
-          finishPrFixRun(agent, "push_rejected");
-          return log(`${tag}: push rejected (${push.error}); released ${n} item(s) to retry next tick`);
-        }
-        pushedSha = await worktreeHead(agent.worktree_path);
-        outcome = "pushed";
-        log(`${tag}: pushed ${pushedSha?.slice(0, 7)} to ${pr.head_branch}`);
-      } else {
-        outcome = "not_pushed";
-        log(`${tag}: autoPush is off; commits left on ${agent.branch}`);
-      }
-    }
-  }
+  // Done: the agent's machine pushes first, so replies can cite the commit that reached the PR.
+  const reported = items.map(f => ({
+    id: f.id, sourceId: f.source_id, sourceKind: f.source_kind, inReplyTo: f.in_reply_to, author: f.author, isBot: f.author_is_bot === 1,
+    url: f.url, original: readArtifact(f.body_ref), decision: f.decision, reply: f.reply_ref ? readArtifact(f.reply_ref) : null,
+  }));
+  const result = await postFixAct({
+    worktreePath: agent.worktree_path, branch: agent.branch, repoPath: project.path, diffBase: agent.diff_base,
+    prHeadBranch: pr.head_branch, prNumber: pr.number, prUrl: pr.url, autoPush: config.prWatch.autoPush, replies: config.prWatch.reply,
+    commitSubject: prFixCommitSubject(items, pr),
+    baseDescription: readPrDescription(pr.session_id, agent.id, "base") || null,
+    proposedDescription: readPrDescription(pr.session_id, agent.id, "proposed") || null,
+    items: reported,
+  }, message => log(`${tag}: ${message}`));
+  return recordPostFix(agent, pr, items, result, log);
+}
 
-  try {
-    const proposed = readPrDescription(pr.session_id, agent.id, "proposed");
-    const base = readPrDescription(pr.session_id, agent.id, "base");
-    if ((outcome === "pushed" || outcome === "no_changes") && proposed.trim() && base && pr.number !== null) {
-      const live = await fetchPrBody(project.path, pr.number);
-      const normalize = (body: string) => body.replace(/\r\n/g, "\n").trim();
-      if (normalize(live) === normalize(proposed)) {
-        setSessionPrBodyRef(pr.id, writeSessionPrBody(pr.session_id, pr.id, proposed));
-      } else if (normalize(live) !== normalize(base)) {
-        log(`${tag}: skipped description update (edited on GitHub during the run)`);
-      } else {
-        await updatePrBody(project.path, pr.number, proposed);
-        setSessionPrBodyRef(pr.id, writeSessionPrBody(pr.session_id, pr.id, proposed));
-        log(`${tag}: updated PR description`);
-      }
-    }
-  } catch (err) {
-    log(`${tag}: description update failed: ${(err as Error).message}`);
-  } finally {
-    clearProposal();
-  }
-
-  const conversation: PrFeedbackRow[] = [];
-  let login: string | null | undefined;
-  const sender = async () => {
-    if (login === undefined) {
-      try { login = await ghViewerLogin(project.path); }
-      catch (err) {
-        log(`${tag}: GitHub login lookup failed: ${(err as Error).message}`);
-        login = null;
-      }
-    }
-    return login;
+/** The laptop half of a fixer's post-fix step: applies what the agent's machine did (pushed, described, replied) to Tack's state. */
+export function recordPostFix(agent: AgentRow, pr: SessionPrRow, items: PrFeedbackRow[], result: PostFixResult, log: Log): void {
+  const tag = `PR #${pr.number ?? "?"} fix ${agent.id}`;
+  const clearProposal = () => {
+    try { clearPrDescription(pr.session_id, agent.id, "proposed"); }
+    catch (err) { log(`${tag}: clearing description proposal failed: ${(err as Error).message}`); }
   };
+  if (result.outcome === "awaiting_signature") {
+    const reason = result.error ?? "signing failed";
+    if (!agent.finished_at || Date.now() - Date.parse(agent.finished_at) < SIGNATURE_RETRY_WINDOW_MS) {
+      const waiting = `Waiting for commit signing: ${reason}. Unlock your signing agent (e.g. 1Password); Tack retries automatically.`;
+      setAgentFixOutcome(agent.id, "awaiting_signature");
+      setAgentError(agent.id, waiting);
+      return log(`${tag}: ${waiting}`);
+    }
+    const message = `Cannot push ${agent.branch}: ${reason}. Unlock your signing agent and retry with fix_pr.`;
+    clearProposal();
+    for (const f of items) {
+      markPrFeedbackHandled(f.id, { decision: "failed" });
+      for (const d of listPrDependencies(pr.session_id)) if (d.feedback_id === f.id) updatePrDependency(d.id, { status: "failed", detail: message });
+    }
+    setAgentError(agent.id, message);
+    finishPrFixRun(agent, "failed");
+    return log(`${tag}: ${message}`);
+  }
+  if (result.outcome === "push_rejected") {
+    // Someone moved the PR branch since we forked (or the remote refused).
+    // Never force: release the items so the next tick re-forks off the new head.
+    clearProposal();
+    const n = releaseAgentPrFeedback(agent.id);
+    finishPrFixRun(agent, "push_rejected");
+    return log(`${tag}: push rejected (${result.error}); released ${n} item(s) to retry next tick`);
+  }
+  if (result.outcome === "pushed") log(`${tag}: pushed ${result.pushedSha?.slice(0, 7)} to ${pr.head_branch}`);
+  if (result.outcome === "not_pushed") log(`${tag}: autoPush is off; commits left on ${agent.branch}`);
+  if (result.descriptionUpdated && result.description !== undefined) {
+    setSessionPrBodyRef(pr.id, writeSessionPrBody(pr.session_id, pr.id, result.description));
+    log(`${tag}: updated PR description`);
+  }
+  clearProposal();
+  const byId = new Map(result.replies.map(r => [r.feedbackId, r]));
   for (const f of items) {
     if (f.handled_at) continue;
-    // Never reported by the agent: declined, no reply (nothing to say on its behalf).
-    if (f.decision === "pending" || !f.reply_ref) {
-      markPrFeedbackHandled(f.id, { decision: f.decision === "pending" ? "declined" : undefined });
-      continue;
-    }
-    // Bots don't read replies; a "nothing to do here" answer is pure noise. This
-    // backstops summary-like bot posts that `isBotPrSummary` didn't filter at ingest.
-    // reply_ref stays set, so readiness still counts the row as an explicit verdict.
-    if (!config.prWatch.reply || f.decision === "blocked" || (f.source_kind === "ci_check" && f.decision !== "fixed") || (f.decision === "not_applicable" && f.author_is_bot === 1)) {
-      markPrFeedbackHandled(f.id);
-      continue;
-    }
-    if (!readArtifact(f.reply_ref).trim()) {
-      markPrFeedbackHandled(f.id);
-      continue;
-    }
-    if (f.source_kind !== "review_thread") {
-      conversation.push(f);
-      continue;
-    }
-    const body = buildReplyBody({
-      sender: await sender(),
-      kind: f.source_kind,
-      author: f.author,
-      isBot: f.author_is_bot === 1,
-      original: readArtifact(f.body_ref),
-      reply: readArtifact(f.reply_ref),
-      fixSha: f.decision === "fixed" ? pushedSha?.slice(0, 7) : null,
-    });
-    try {
-      const url =
-        f.source_kind === "review_thread" && f.in_reply_to
-          ? await postReviewThreadReply(project.path, pr.number!, f.in_reply_to, body)
-          : await postIssueComment(project.path, pr.number!, body);
-      markPrFeedbackHandled(f.id, { replyUrl: url });
-    } catch (err) {
-      // Best-effort: log and mark handled anyway — retrying a reply that may have
-      // partially landed risks a duplicate, which is worse than a missing reply.
-      log(`${tag}: reply to ${f.source_id} failed: ${(err as Error).message}`);
-      markPrFeedbackHandled(f.id);
-    }
-  }
-  if (conversation.length) {
-    const body = buildConversationReplyBody(conversation.map((f) => ({
-      kind: f.source_kind,
-      url: f.url ?? pr.url,
-      author: f.author,
-      isBot: f.author_is_bot === 1,
-      original: readArtifact(f.body_ref),
-      reply: readArtifact(f.reply_ref),
-      fixSha: f.decision === "fixed" ? pushedSha?.slice(0, 7) : null,
-    })), { sender: await sender() });
-    let url: string | null = null;
-    try {
-      url = await postIssueComment(project.path, pr.number!, body);
-    } catch (err) {
-      // Same no-retry policy as thread replies: a failed request may have landed.
-      log(`${tag}: conversation reply failed: ${(err as Error).message}`);
-    }
-    for (const f of conversation) markPrFeedbackHandled(f.id, { replyUrl: url });
+    const reply = byId.get(f.id);
+    if (reply?.handled === "posted") markPrFeedbackHandled(f.id, { replyUrl: reply.url ?? null });
+    else if (reply?.handled === "unreported") markPrFeedbackHandled(f.id, { decision: "declined" });
+    else markPrFeedbackHandled(f.id);
   }
   for (const f of items) for (const d of listPrDependencies(pr.session_id)) if (d.feedback_id === f.id) {
-    const fixed = f.decision === "fixed" && outcome !== "not_pushed";
+    const fixed = f.decision === "fixed" && result.outcome !== "not_pushed";
     updatePrDependency(d.id, { status: fixed ? "bumped" : "failed", detail: fixed ? "Dependency updated" : (f.reply_ref ? readArtifact(f.reply_ref) : "Fix did not report fixed") });
   }
   if (agent.fix_outcome === "awaiting_signature") setAgentError(agent.id, null);
-  finishPrFixRun(agent, outcome, pushedSha ?? undefined);
+  finishPrFixRun(agent, result.outcome, result.pushedSha);
   log(`${tag}: post-fix complete (${items.length} item(s))`);
 }
 

@@ -3,15 +3,17 @@ import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const COORDINATION_RELAY_TOOLS = new Set([
-  "read_shared_context", "list_agents", "propose_amendment", "report_review", "report_pr_description", "report_pr_feedback",
+  "read_shared_context", "list_agents", "propose_amendment", "report_review", "report_pr_description", "report_pr_feedback", "report_pr",
 ]);
-type RelayRequest = { method: "info" } | { method: "coord"; tool: string; args: unknown } | { method: "gate"; raw: string };
+export type RelayRequest = { method: "info" } | { method: "coord"; tool: string; args: unknown } | { method: "gate"; raw: string };
 type RelayResponse = { ok: true; result: unknown } | { ok: false; error: string };
 
 export async function startAgentRelaySocket(path: string, handlers: {
-  forward: (request: RelayRequest) => Promise<unknown>;
+  coord: (tool: string, args: unknown) => Promise<unknown>;
+  gate: (raw: string) => { code: 0 | 2; message?: string };
   runTask: (args: unknown) => Promise<unknown>;
   fixer?: boolean;
+  builder?: boolean;
 }): Promise<{ close: () => Promise<void> }> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   rmSync(path, { force: true });
@@ -34,10 +36,10 @@ export async function startAgentRelaySocket(path: string, handlers: {
         try {
           const request: RelayRequest = JSON.parse(input.slice(0, newline));
           let result: unknown;
-          if (request.method === "info") result = { fixer: !!handlers.fixer };
-          else if (request.method === "gate" && typeof request.raw === "string") result = await handlers.forward(request);
+          if (request.method === "info") result = { fixer: !!handlers.fixer, builder: !!handlers.builder };
+          else if (request.method === "gate" && typeof request.raw === "string") result = handlers.gate(request.raw);
           else if (request.method === "coord" && request.tool === "run_task") result = await handlers.runTask(request.args);
-          else if (request.method === "coord" && COORDINATION_RELAY_TOOLS.has(request.tool)) result = await handlers.forward(request);
+          else if (request.method === "coord" && COORDINATION_RELAY_TOOLS.has(request.tool)) result = await handlers.coord(request.tool, request.args);
           else throw new Error("Relay method or tool is not allowed");
           response = { ok: true, result };
         } catch (error) { response = { ok: false, error: error instanceof Error ? error.message : String(error) }; }

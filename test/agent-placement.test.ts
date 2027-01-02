@@ -15,7 +15,8 @@ describe("agent placement", () => {
   });
   test("keeps local-only work on the laptop", () => {
     expect(decidePlacement(config, { ...agent, workspace_type: "manual" }, {}, project).want).toBe("local");
-    expect(decidePlacement(config, { ...agent, persona: "monitor" }, {}, project).want).toBe("local");
+    expect(decidePlacement(config, { ...agent, persona: "monitor" }, {}, project)).toEqual({ want: "remote", host: host });
+    expect(decidePlacement(config, { ...agent, persona: "monitor" }, { placement: "local" }, project)).toEqual({ want: "local", reason: "persona pinned local" });
     expect(decidePlacement(config, agent, { placement: "local" }, project)).toEqual({ want: "local", reason: "persona pinned local" });
     expect(decidePlacement(config, agent, {}, { ...project, placement: "local" })).toEqual({ want: "local", reason: "project pinned local" });
     expect(decidePlacement(config, agent, {}, {})).toEqual({ want: "local", reason: "project has no repo" });

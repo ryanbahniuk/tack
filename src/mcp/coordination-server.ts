@@ -30,7 +30,7 @@ import { sessionLive } from "../cli/liveness";
 import { shortId } from "../util/id";
 import { flagRun } from "../session/run-flags";
 import { readEventBody, recordSessionEvent } from "../session/events";
-import { COORDINATION_RELAY_TOOLS } from "../remote/relay";
+import { assertFeedbackReport, feedbackReportAck, PR_REPORT_TOOL_DESCRIPTION } from "./feedback-report";
 
 /** How long `propose_amendment` waits for a verdict; below every runtime's MCP tool timeout. */
 export const AMENDMENT_WAIT_MS = 3 * 60_000;
@@ -62,28 +62,21 @@ export async function runCoordinationServer(sessionId: string, agentId: string):
  * tools are registered only for that kind; `cleanup` releases what they hold. */
 type CoordinationResult = { content: Array<{ type: "text"; text: string }> };
 type CoordinationCall = (name: string, args: unknown, signal?: AbortSignal) => Promise<CoordinationResult>;
-type CoordinationDeps = { screenshot?: Partial<ScreenshotToolDeps>; task?: Partial<TaskDeps>; amendment?: { waitMs?: number; pollMs?: number }; relay?: CoordinationCall; fixer?: boolean };
+type CoordinationDeps = { screenshot?: Partial<ScreenshotToolDeps>; task?: Partial<TaskDeps>; amendment?: { waitMs?: number; pollMs?: number }; relay?: CoordinationCall; fixer?: boolean; builder?: boolean };
 
-export function createCoordinationServer(sessionId: string, agentId: string, deps: CoordinationDeps = {}): { server: McpServer; cleanup: () => void; call: CoordinationCall } {
+export function createCoordinationServer(sessionId: string, agentId: string, deps: CoordinationDeps = {}): { server: McpServer; cleanup: () => void } {
   const server = new McpServer({ name: "tack", version: "1.0.0" });
-  const tools = new Map<string, { schema: z.ZodType; handler: (args: unknown, extra: { signal: AbortSignal }) => Promise<CoordinationResult> }>();
   const registerTool = ((name: string, config: { inputSchema?: z.ZodRawShape }, handler: (args: unknown, extra: { signal: AbortSignal }) => Promise<CoordinationResult>) => {
-    tools.set(name, { schema: z.object(config.inputSchema ?? {}), handler });
     const callback = deps.relay ? (args: unknown, extra: { signal: AbortSignal }) => deps.relay!(name, args, extra.signal) : handler;
     return server.registerTool(name, config, callback as never);
   }) as typeof server.registerTool;
-  const call: CoordinationCall = async (name, args, signal) => {
-    const tool = tools.get(name);
-    if (!tool || !COORDINATION_RELAY_TOOLS.has(name)) throw new Error(`Coordination tool ${name} is not allowed`);
-    return tool.handler(tool.schema.parse(args), { signal: signal ?? new AbortController().signal });
-  };
   const cleanups: Array<() => void> = [];
   const cleanup = () => { for (const fn of cleanups) { try { fn(); } catch { /* best effort on exit */ } } };
 
   const caller = deps.relay ? null : getAgent(agentId);
   if (caller?.session_id === sessionId && isMonitorAgent(caller)) {
     registerMonitorTools(server, sessionId, agentId);
-    return { server, cleanup, call };
+    return { server, cleanup };
   }
 
   // A screenshot session is an attended Claude session, mounted with only its own
@@ -94,7 +87,7 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     const load = () => (config ??= loadConfig().catch((error) => { config = null; throw error; }));
     registerScreenshotTools(server, sessionId, agentId, { loadConfig: load, ...deps.screenshot });
     cleanups.push(() => { unbootForAgent(sessionId, agentId); });
-    return { server, cleanup, call };
+    return { server, cleanup };
   }
 
   let config: Promise<TackConfig> | null = null;
@@ -210,6 +203,17 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
     return { content: [{ type: "text", text: JSON.stringify({ ok: true }) }] };
   });
 
+  const builder = deps.relay ? null : getAgent(agentId);
+  if (deps.relay ? deps.builder : builder && !isReviewAgent(builder) && !isPrFixAgent(builder)) {
+    registerTool("report_pr", {
+      description: PR_REPORT_TOOL_DESCRIPTION,
+      inputSchema: { title: z.string().trim().min(1), body: z.string(), slug: z.string().optional() },
+    }, async (report) => {
+      writeAgentArtifact(sessionId, agentId, "pr_report", JSON.stringify(report));
+      return { content: [{ type: "text", text: JSON.stringify({ ok: true }) }] };
+    });
+  }
+
   // PR-fix agents only: the channel through which a fix agent hands its per-comment
   // verdicts back to the PR watcher. The agent never talks to GitHub; the watcher
   // reads these rows after the run, pushes, and posts each reply.
@@ -246,29 +250,10 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
         },
       },
       async ({ items }) => {
-        // Only this agent's own still-open rows are addressable; anything else is a
-        // typo or a hallucinated id, and we reject the whole call (recording nothing)
-        // so the agent can correct it and retry rather than half-apply.
         const mine = listAgentPrFeedback(agentId).filter((f) => f.handled_at === null);
         const byId = new Map(mine.map((f) => [f.source_id, f]));
-        const unknown = items.filter((i) => !byId.has(i.sourceId)).map((i) => i.sourceId);
-        if (unknown.length > 0) {
-          const sessionPrId = getAgent(agentId)?.session_pr_id;
-          const onPr = sessionPrId ? prFeedbackSourceIds(sessionPrId) : new Set<string>();
-          const notInRun = unknown.filter((id) => onPr.has(id));
-          const absent = unknown.filter((id) => !onPr.has(id));
-          const problems = [
-            ...(notInRun.length
-              ? [`sourceId(s) on this PR but not part of this run: ${notInRun.join(", ")}. List them in your final summary so the supervisor can name them in fix_pr.`]
-              : []),
-            ...(absent.length ? [`Unknown sourceId(s): ${absent.join(", ")}.`] : []),
-          ];
-          throw new Error(`${problems.join(" ")} Valid ids for your task: ${[...byId.keys()].join(", ") || "(none)"}`);
-        }
-        const emptyReplies = items.filter((i) => !i.reply.trim() && ((i.decision === "fixed" || i.decision === "blocked") || ["ci_check", "dependency_release"].includes(byId.get(i.sourceId)!.source_kind))).map((i) => i.sourceId);
-        if (emptyReplies.length > 0) {
-          throw new Error(`A non-empty reply is required for fixed, blocked, CI check, or dependency items: ${emptyReplies.join(", ")}`);
-        }
+        const sessionPrId = getAgent(agentId)?.session_pr_id;
+        assertFeedbackReport(items, new Map(mine.map((f) => [f.source_id, { kind: f.source_kind }])), sessionPrId ? prFeedbackSourceIds(sessionPrId) : new Set<string>());
         for (const item of items) {
           const row = byId.get(item.sourceId)!;
           const ref = writePrFeedbackArtifact(sessionId, row.session_pr_id, row.source_id, "reply", item.reply);
@@ -279,34 +264,12 @@ export function createCoordinationServer(sessionId: string, agentId: string, dep
             body: { sourceId: item.sourceId, kind: row.source_kind, url: row.url, decision: item.decision, reply: item.reply },
           });
         }
-        const reported = new Set(items.map((i) => i.sourceId));
-        const missing = [...byId.keys()].filter((id) => !reported.has(id) && byId.get(id)!.decision === "pending");
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                {
-                  ok: true,
-                  recorded: items.length,
-                  ...(missing.length
-                    ? {
-                        unreported: missing,
-                        note: "These items have no decision yet; report them too (unreported items are declined without a reply).",
-                      }
-                    : {}),
-                },
-                null,
-                2,
-              ),
-            },
-          ],
-        };
+        return feedbackReportAck(items, new Map(mine.map((f) => [f.source_id, { decision: f.decision }])));
       },
     );
   }
 
-  return { server, cleanup, call };
+  return { server, cleanup };
 }
 
 const MONITOR_EVENT_LIMIT = 200;
@@ -365,12 +328,4 @@ function registerMonitorTools(server: McpServer, sessionId: string, agentId: str
       throw new Error("The monitor cannot flag itself or another monitor.");
     return json(flagRun({ sessionId, agentId: targetId, reason, severity }));
   });
-}
-
-export async function callCoordinationTool(sessionId: string, agentId: string, tool: string, args: unknown, signal?: AbortSignal): Promise<CoordinationResult> {
-  const agent = getAgent(agentId);
-  if (!agent || agent.session_id !== sessionId || agent.workspace_type || isMonitorAgent(agent)) throw new Error("Coordination requires an agent in this session");
-  const coordination = createCoordinationServer(sessionId, agentId);
-  try { return await coordination.call(tool, args, signal); }
-  finally { coordination.cleanup(); }
 }

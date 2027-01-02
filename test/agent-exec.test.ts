@@ -1,47 +1,68 @@
 import { expect, test } from "bun:test";
 import { serveAgentExec, localHello, type AgentExecDeps } from "../src/remote/agent-exec";
 import { decodeOutputFrame, encodeFrame, type AgentExecInput, type AgentExecOutput } from "../src/remote/frames";
+import { runSpec } from "./remote-spec-fixture";
 import { REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "../src/remote/protocol";
 
 const encoder = new TextEncoder();
 const hello: AgentExecInput = { type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION };
 const project: AgentExecInput = { type: "ensure_project", project: { name: "app", repo: "https://github.com/a/b", description: "app" } };
 const prepare: AgentExecInput = { type: "prepare", sessionId: "ses_a", agentId: "agt_a", worktree: { kind: "fresh" } };
-const run: AgentExecInput = { type: "run", prompt: "test", model: { key: "m", provider: "p", name: "n", version: "1", runtime: "codex", id: "m" }, pricing: {}, resume: false, fork: false, posture: { access: "write", network: "sandbox" }, contextInputs: {}, sandboxOverlay: {} };
 const chunk = (frame: AgentExecInput) => encoder.encode(encodeFrame(frame));
 function fixture() {
   const output: AgentExecOutput[] = [];
-  const cleaned: string[] = [];
-  let aborted = false;
+  const cleaned: string[] = [], inbox: unknown[] = [], dispatched: unknown[] = [], feeds: unknown[] = [];
   const deps: AgentExecDeps = {
     hello: async () => localHello("box", { codex: "1" }),
     ensureProject: async () => "/repo",
     prepare: async () => ({ worktreePath: "/box/wt", branch: "tack/ses_a/agt_a", base: "base" }),
-    run: async (_frame, _worktree, signal, emit) => {
-      emit({ type: "event", event: { type: "text", text: "hello" } });
-      await new Promise<void>(resolve => signal.addEventListener("abort", () => { aborted = true; resolve(); }, { once: true }));
-      return { ok: false, headSha: "head" };
+    dispatch: async frame => { dispatched.push(frame.spec.agentId); return "running"; },
+    attach: async (frame, emit, signal) => {
+      emit({ type: "attached", state: "running", lastSeq: frame.afterSeq });
+      emit({ type: "phase", seq: frame.afterSeq + 1, label: "working" });
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     },
+    inbox: frame => { inbox.push(frame); },
+    monitorStart: async () => "running",
+    feed: frame => { feeds.push(frame); },
     cleanup: async id => { cleaned.push(id); },
   };
-  return { deps, output, cleaned, get aborted() { return aborted; }, write: (data: string) => output.push(decodeOutputFrame(data)) };
+  return { deps, output, cleaned, inbox, dispatched, feeds, write: (data: string) => output.push(decodeOutputFrame(data)) };
 }
 
-test("agent exec handles hello, project, preparation, events and cancellation", async () => {
+const dispatch: AgentExecInput = { type: "dispatch", spec: runSpec({ sessionId: "ses_a", agentId: "agt_a" }) };
+const attach: AgentExecInput = { type: "attach", sessionId: "ses_a", agentId: "agt_a", afterSeq: 4 };
+
+test("dispatch starts the run box-side and closing the control channel does not stop it", async () => {
   const f = fixture();
-  async function* input() { for (const frame of [hello, project, prepare, run, { type: "cancel" } as const]) yield chunk(frame); }
+  async function* input() { for (const frame of [hello, project, prepare, dispatch]) yield chunk(frame); }
   await serveAgentExec(input(), f.write, f.deps);
-  expect(f.output.map(x => x.type)).toEqual(["hello", "project", "prepared", "event", "finished"]);
-  expect(f.output.at(-1)).toEqual({ type: "finished", ok: false, headSha: "head" });
-  expect(f.aborted).toBe(true);
+  expect(f.output.map(x => x.type)).toEqual(["hello", "project", "prepared", "dispatched"]);
+  expect(f.dispatched).toEqual(["agt_a"]);
 });
 
-test("agent exec aborts an active runtime on EOF", async () => {
+test("attach replays after the cursor and a closed channel only ends the viewer", async () => {
   const f = fixture();
-  async function* input() { for (const frame of [hello, project, prepare, run]) yield chunk(frame); }
+  async function* input() { for (const frame of [hello, project, attach]) yield chunk(frame); await Bun.sleep(5); }
   await serveAgentExec(input(), f.write, f.deps);
-  expect(f.aborted).toBe(true);
-  expect(f.output.at(-1)?.type).toBe("finished");
+  expect(f.output.map(x => x.type)).toEqual(["hello", "project", "attached", "phase"]);
+  expect(f.output[3]).toMatchObject({ seq: 5 });
+});
+
+test("inbox messages and feed events are acknowledged and reach the box without a laptop", async () => {
+  const f = fixture();
+  const messages: AgentExecInput[] = [
+    { type: "cancel", sessionId: "ses_a", agentId: "agt_a" },
+    { type: "context", sessionId: "ses_a", agentId: "agt_a", sharedContext: "new", agents: [] },
+    { type: "amendment_verdict", sessionId: "ses_a", agentId: "agt_a", id: "amd_1", status: "accepted", note: "", revised: "" },
+    { type: "flag_decision", sessionId: "ses_a", agentId: "agt_a", flagId: "bflag_1", decision: "approve" },
+    { type: "feed", sessionId: "ses_a", events: [] },
+  ];
+  async function* input() { for (const frame of [hello, ...messages]) yield chunk(frame); }
+  await serveAgentExec(input(), f.write, f.deps);
+  expect(f.output.slice(1).map(x => x.type)).toEqual(["ack", "ack", "ack", "ack", "ack"]);
+  expect(f.inbox.map(m => (m as { type: string }).type)).toEqual(["cancel", "context", "amendment_verdict", "flag_decision"]);
+  expect(f.feeds).toHaveLength(1);
 });
 
 test("agent exec rejects an incompatible hello and routes cleanup", async () => {
@@ -76,61 +97,6 @@ test("hidden agent exec prints only NDJSON frames on stdout", async () => {
 });
 
 function processExec(): string { return process.execPath; }
-
-test("a failed preparation cannot reuse an earlier prepared worktree", async () => {
-  const f = fixture();
-  let attempts = 0, runs = 0;
-  const prepareProject = f.deps.prepare;
-  f.deps.prepare = async (...args) => { if (++attempts === 2) throw new Error("prepare failed"); return prepareProject(...args); };
-  f.deps.run = async () => { runs++; return { ok: true, headSha: "unexpected" }; };
-  async function* input() { for (const frame of [hello, project, prepare, prepare, run]) yield chunk(frame); }
-  await serveAgentExec(input(), f.write, f.deps);
-  expect(runs).toBe(0);
-  expect(f.output.slice(-2)).toMatchObject([{ type: "error", stage: "prepare" }, { type: "error", stage: "run" }]);
-});
-
-test("process shutdown aborts the runtime even while stdin remains open", async () => {
-  const f = fixture();
-  const controller = new AbortController();
-  async function* input() {
-    for (const frame of [hello, project, prepare, run]) yield chunk(frame);
-    await new Promise<void>(() => {});
-  }
-  await serveAgentExec(input(), data => {
-    f.write(data);
-    if (decodeOutputFrame(data).type === "event") setTimeout(() => controller.abort(), 0);
-  }, f.deps, controller.signal);
-  expect(f.aborted).toBe(true);
-  expect(f.output.at(-1)?.type).toBe("finished");
-});
-
-test("a broken output channel aborts the runtime instead of leaving it running", async () => {
-  const f = fixture();
-  let aborted = false;
-  f.deps.run = async (_frame, _worktree, signal, emit) => {
-    const stopped = new Promise<void>(resolve => signal.addEventListener("abort", () => { aborted = true; resolve(); }, { once: true }));
-    emit({ type: "event", event: { type: "text", text: "hello" } });
-    await stopped;
-    return { ok: false, headSha: "head" };
-  };
-  async function* input() { for (const frame of [hello, project, prepare, run]) yield chunk(frame); }
-  await serveAgentExec(input(), data => { if (decodeOutputFrame(data).type === "event") throw new Error("broken pipe"); }, f.deps);
-  expect(aborted).toBe(true);
-});
-
-test("each run requires a newly prepared worktree", async () => {
-  const f = fixture();
-  let runs = 0;
-  f.deps.run = async () => { runs++; return { ok: true, headSha: "head" }; };
-  async function* input() {
-    for (const frame of [hello, project, prepare, run]) yield chunk(frame);
-    await Bun.sleep(1);
-    yield chunk(run);
-  }
-  await serveAgentExec(input(), f.write, f.deps);
-  expect(runs).toBe(1);
-  expect(f.output.at(-1)).toMatchObject({ type: "error", stage: "run", message: "prepare required" });
-});
 
 test("hidden agent exec exits on SIGTERM while stdin remains open", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } = await import("node:fs");

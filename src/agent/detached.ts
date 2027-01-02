@@ -51,7 +51,7 @@ export function isTransientError(message: string | null | undefined): boolean {
  * already tees to the agent's log via the adapter; this process's own stdio is
  * captured to a sibling `.runner.log`. Returns the pid.
  */
-export function spawnAgentRunner(sessionId: string, agentId: string, options: { resume?: boolean; preflight?: RunnerPreflight } = {}): number {
+export function spawnAgentRunner(sessionId: string, agentId: string, options: { resume?: boolean; reattach?: boolean; preflight?: RunnerPreflight } = {}): number {
   // Refuse up front so no detached process (or pid) is ever attached to a manual row.
   const row = getAgent(agentId);
   if (row?.workspace_type === "manual") throw new Error(`Agent ${agentId} ${MANUAL_NOT_RUNNABLE}.`);
@@ -60,7 +60,7 @@ export function spawnAgentRunner(sessionId: string, agentId: string, options: { 
   mkdirSync(join(LOGS_DIR, sessionId), { recursive: true });
   const fd = openSync(join(LOGS_DIR, sessionId, `${agentId}.runner.log`), "a");
   const { command, args } = selfInvocation();
-  const child = spawn(command, [...args, "__run-agent", agentId, ...(options.resume ? ["--resume"] : [])], {
+  const child = spawn(command, [...args, "__run-agent", agentId, ...(options.resume ? ["--resume"] : []), ...(options.reattach ? ["--reattach"] : [])], {
     detached: true,
     stdio: ["ignore", fd, fd],
     env: { ...process.env, TACK_RUNNER_PREFLIGHT: options.preflight ? encodePreflight(options.preflight) : "" },
@@ -95,7 +95,7 @@ export function spawnSupervisorRunner(sessionId: string, mode: "fresh" | "resume
 
 /** The `__run-agent` entrypoint: self-gate on declared dependencies, then drive the
  * agent to completion with transient-failure retry. */
-export async function runAgentToCompletion(agentId: string, config: TackConfig, options: { resume?: boolean; preflight?: RunnerPreflight } = {}): Promise<void> {
+export async function runAgentToCompletion(agentId: string, config: TackConfig, options: { resume?: boolean; reattach?: boolean; preflight?: RunnerPreflight } = {}): Promise<void> {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
   // Before stamping a pid: a manual row must never look like it has a live runner.
@@ -119,7 +119,7 @@ export async function runAgentToCompletion(agentId: string, config: TackConfig, 
   }
 }
 
-async function runAgentLoop(agentId: string, config: TackConfig, options: { resume?: boolean; preflight?: RunnerPreflight }, signal?: AbortSignal): Promise<void> {
+async function runAgentLoop(agentId: string, config: TackConfig, options: { resume?: boolean; reattach?: boolean; preflight?: RunnerPreflight }, signal?: AbortSignal): Promise<void> {
   const agent = getAgent(agentId)!;
   setAgentPid(agentId, process.pid);
 
@@ -127,7 +127,7 @@ async function runAgentLoop(agentId: string, config: TackConfig, options: { resu
   // out every agent at once with declared `dependsOn`, and each runner holds here
   // until its prerequisites finish — no separate scheduler. The agent stays `pending`
   // (not `running`) while it waits, so the dashboard shows it hasn't started.
-  await waitForDependencies(agentId, signal);
+  if (!options.reattach) await waitForDependencies(agentId, signal);
 
   // Transient-failure retry: re-run a failed agent (in the same worktree, so partial
   // committed work persists) when the error looks like a provider/network blip, with
@@ -138,6 +138,7 @@ async function runAgentLoop(agentId: string, config: TackConfig, options: { resu
     const continuation = Boolean(getAgent(agentId)?.continuation_prompt_ref || agent.continues_agent_id);
     try { await drain(runAgent(agentId, config, {
       resume: (options.resume && attempt === 0) || (attempt > 0 && continuation),
+      reattach: options.reattach && attempt === 0,
       preflight: options.preflight,
       startupLogging: true,
       signal,
@@ -185,7 +186,7 @@ async function runAgentLoop(agentId: string, config: TackConfig, options: { resu
       }
       return;
     }
-    if (!row || row.status !== "failed") return;
+    if (!row || row.status !== "failed" || options.reattach) return;
     if (attempt >= MAX_TRANSIENT_RETRIES || !isTransientError(row.error)) return;
     const next = bumpAgentAttempt(agentId);
     const backoffMs = 5000 * 2 ** attempt;

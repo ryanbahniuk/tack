@@ -28,6 +28,7 @@ if present gh; then
   say gh yes
   if gh auth status >/dev/null 2>&1 </dev/null; then say gh_auth yes; fi
 fi
+if present git && [ -n "$(git config --get user.signingkey 2>/dev/null </dev/null)" ]; then say git_signing yes; fi
 say home "$home"
 ${options.sandbox === false ? "" : sandboxPreflightScript()}if [ -e "$home" ]; then
   if [ -d "$home" ] && [ -w "$home" ]; then say home_state writable; else say home_state readonly; fi
@@ -97,6 +98,7 @@ export async function preflightHost(
     { label: "codex", ok: has("codex"), detail: has("codex") ? "present" : "not found" },
     { label: "git", ok: values.has("git"), detail: values.get("git") || "not found" },
     { label: "gh auth", ok: has("gh_auth"), detail: has("gh_auth") ? "logged in" : has("gh") ? "not logged in" : "gh not found" },
+    { label: "git signing", ok: has("git_signing"), detail: has("git_signing") ? "signing key configured" : "no user.signingkey configured (git config --global user.signingkey …); agents cannot push signed commits" },
     { label: "TACK_HOME", ok: homeState !== "readonly", detail: `${values.get("home")} (${homeState === "creatable" ? "does not exist yet, can be created" : homeState === "writable" ? "writable" : "not writable"})` },
   ];
   const sandbox = values.get("claude_sandbox");

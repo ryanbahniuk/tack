@@ -200,7 +200,7 @@ describe("claude sandbox preflight check", () => {
     expect(preflightOk([{ label: "git", ok: true, detail: "" }, { label: "claude sandbox", ok: true, detail: "" }, { label: "claude", ok: true, detail: "" }])).toBe(true);
   });
   test("preflightHost adds the claude sandbox check from the host's report", async () => {
-    const values = { tack: "0", tack_found: "yes", claude: "yes", git: "git", gh: "yes", gh_auth: "yes", home: "/h", home_state: "writable", claude_sandbox: "needs-setup", done: "yes" };
+    const values = { tack: "0", tack_found: "yes", claude: "yes", git: "git", gh: "yes", gh_auth: "yes", git_signing: "yes", home: "/h", home_state: "writable", claude_sandbox: "needs-setup", done: "yes" };
     const stdout = Object.entries(values).map(([k, v]) => `tack-preflight:${k}=${v}`).join("\n");
     const report = await preflightHost(host("devbox"), { ssh: async () => ({ code: 0, stdout, stderr: "" }), transport: fakeHello({ claude: true }) });
     expect(report.checks.find((c) => c.label === "claude sandbox")?.ok).toBe(false);

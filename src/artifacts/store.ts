@@ -30,9 +30,9 @@ export function readArtifact(ref: string | null | undefined): string {
 export function agentArtifactPath(
   sessionId: string,
   agentId: string,
-  kind: "prompt" | "output" | "diff" | "review" | "transcript",
+  kind: "prompt" | "output" | "diff" | "review" | "transcript" | "pr_report",
 ): string {
-  const ext = kind === "diff" ? "patch" : kind === "review" ? "json" : "md";
+  const ext = kind === "diff" ? "patch" : kind === "review" || kind === "pr_report" ? "json" : "md";
   return join(ARTIFACTS_DIR, sessionId, agentId, `${kind}.${ext}`);
 }
 
@@ -40,7 +40,7 @@ export function agentArtifactPath(
 export function writeAgentArtifact(
   sessionId: string,
   agentId: string,
-  kind: "prompt" | "output" | "diff" | "review" | "transcript",
+  kind: "prompt" | "output" | "diff" | "review" | "transcript" | "pr_report",
   body: string,
 ): string {
   return write(agentArtifactPath(sessionId, agentId, kind), body);

@@ -398,15 +398,25 @@ ticket itself, only when `jira.watch.mode` is `update`
 
 ## Remote hosts
 
-Sources: `src/remote/agent-exec.ts`, `src/remote/relay.ts`, `src/agent/remote-backend.ts`.
+Sources: `src/remote/agent-exec.ts`, `src/remote/journal.ts`, `src/remote/relay.ts`, `src/agent/spec-runner.ts`, `src/agent/remote-backend.ts`, `src/agent/pr-lifecycle.ts`.
 
-The laptop owns session state and invokes the box executor over SSH. Only allowlisted
-coordination tools relay to the laptop, using the laptop runner's session and agent IDs.
-`run_task` executes on the box in the agent worktree under the box sandbox merged with
-the host overlay and path-free project settings. Laptop sandbox paths are not sent. The
-Claude gate relay forwards checks to the laptop and fails closed on every relay error.
-The socket is private (0600); stdout carries protocol frames only. EOF aborts the runtime.
-Supervisors, monitors, verification sessions and manual workspaces remain local.
+The laptop owns session state. The box runs the same `__run-agent` runner, detached and
+journaling, from a spec the laptop dispatched over the short `__agent-exec` SSH command;
+the laptop only attaches to view it. Coordination, the gate and `run_task` are served on
+the box: only allowlisted coordination tools are answered (from the spec), `run_task` runs in
+the agent worktree under the box sandbox merged with the host overlay and path-free project
+settings, and the Claude gate reads the box flag store and fails closed on every relay
+error. Laptop sandbox paths are not sent. The relay socket is private (0600); stdout
+carries protocol frames only; no TCP listener is opened.
+
+Credentials live on the box, because the agent commits, signs, pushes and opens its PR
+there: `gh auth` and a git signing key must be configured (`tack host check` verifies
+both). Use box-only credentials with the narrowest scope, such as a fine-grained token
+limited to the needed repositories and a signing key made for the box. Commits are never
+pushed unsigned and never force-pushed; a signing failure pushes nothing and reports
+`awaiting_signature`. The monitor runs on the box too, reviewing a box-side feed through
+read-only tools with no shell; `flag_run` only writes the box flag store.
+Supervisors, verification sessions and manual workspaces remain local.
 
 ## Runtime differences
 

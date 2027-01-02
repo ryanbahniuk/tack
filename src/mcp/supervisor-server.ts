@@ -6,6 +6,7 @@ import { failInterruptedConnectorRuns, isMonitorAgent, setSessionPlanRef } from 
 import { recordSessionEvent, recordToolCalls } from "../session/events";
 import { writeSessionPlan } from "../artifacts/store";
 import { triggerJiraWatch } from "../jirawatch/watch";
+import { applyOpenedPr, type AppliedBaseSync } from "../session/pr-open";
 import { jiraTicketChecks } from "../jirawatch/completion";
 import { existsSync, statSync } from "node:fs";
 import { inferPackage, readManifests } from "../prwatch/dependency";
@@ -749,13 +750,12 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
     {
       title: "Open pull request",
       description:
-        "Open a pull request for a finished agent's committed work. YOU own PRs — agents no longer open their " +
-        "own. " +
+        "Open a pull request for a finished agent's committed work. " +
         (config.autoOpenPrs
-          ? "Call this on your own (don't ask the human) once the agents finish and check_conflicts is clean, " +
-            "once per unit of work that produced changes. The human enabled autoOpenPrs as their explicit " +
-            "authorization for you to commit, push, and open this PR, so no further confirmation is needed. "
-          : "Only call this AFTER the agents finish, you've summarized what each did, and the human has " +
+          ? "Agents open their own draft PR when they finish (autoOpenPrs), so this returns the agent's existing PR and changes nothing; " +
+            "call it only when an agent has no PR (its auto-open failed or waits on commit signing) or for a manual workspace. " +
+            "The human enabled autoOpenPrs as their explicit authorization to commit, push, and open PRs, so no further confirmation is needed. "
+          : "Agents only commit, sign and push their branch (autoOpenPrs is off). Only call this AFTER the agents finish, you've summarized what each did, and the human has " +
             "explicitly approved opening PRs. ") +
         "Commits leftover changes using the PR title as the commit subject, merges the latest remote base, then pushes its worktree branch under the " +
         "<TICKET>_<description> when a Jira ticket is linked, else tack/pr/<session>/<slug>, and runs `gh pr create`; returns the PR url and baseSync. " +
@@ -791,6 +791,10 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         const pr = listSessionPrs(sessionId).find(p => p.id === a!.session_pr_id);
         throw new Error(`Already linked to PR #${pr?.number ?? "?"}; push from its worktree with git.`);
       }
+      const existing = listSessionPrs(sessionId).find((p) => p.agent_id === agentId && (p.state === "open" || p.state === "draft"));
+      if (existing && !isManualWorkspace(a))
+        return text({ ok: true, existing: true, url: existing.url, number: existing.number, branch: existing.head_branch, prWatch: config.prWatch.enabled,
+          note: "This agent's PR is already open; agents open their own draft PRs when autoOpenPrs is on. Nothing was changed." });
       if (!a.branch || !a.worktree_path)
         throw new Error(`Agent ${agentId} has no worktree yet — it hasn't run.`);
       const proj = config.projects.find((p) => p.name === a!.project_name);
@@ -865,68 +869,17 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
         });
         return { dependencies, baseSync, asDraft, pr };
       });
-      upsertSessionPr({
-        sessionId,
-        url: pr.url,
-        agentId,
-        projectName: a.project_name,
-        number: pr.number,
-        title,
-        state: asDraft ? "draft" : "open",
-        headBranch: pr.headBranch,
+      const applied = await applyOpenedPr({
+        config, session, agent: a, project: proj,
+        pr: { url: pr.url, number: pr.number, headBranch: pr.headBranch, title, body, draft: asDraft },
+        baseSync: baseSync as AppliedBaseSync,
+        beforeSummary: (downstreamPr) => {
+          if (downstreamPr) for (const dep of dependencies) insertPrDependency(sessionId, downstreamPr.id, dep.upstreamPr.id, dep.inferred.ecosystem, dep.inferred.package);
+        },
       });
-      try { triggerJiraWatch(sessionId, config); } catch {}
-      const downstreamPr = listSessionPrs(sessionId).find(p => p.url === pr.url);
-      if (downstreamPr) for (const dep of dependencies) insertPrDependency(sessionId, downstreamPr.id, dep.upstreamPr.id, dep.inferred.ecosystem, dep.inferred.package);
-      // Keep the PR description and (re)write the session summary so it covers every
-      // PR so far — the record `search_past_sessions` / `read_past_session` serve to
-      // later sessions. Best-effort: the PR is already open, so this must never turn
-      // it into a tool error.
-      try {
-        const row = listSessionPrs(sessionId).find((r) => r.url === pr.url);
-        if (row) setSessionPrBodyRef(row.id, writeSessionPrBody(sessionId, row.id, body));
-        refreshSessionSummary(sessionId);
-      } catch {
-        /* the next open_pr rewrites it; readers compose one on the fly meanwhile */
-      }
-      // A known local conflict needn't wait for GitHub's mergeability calculation
-      // or the next watcher tick. Share its guards so retries cannot double-spawn
-      // or bypass the per-PR budget; once open, repair failures are best-effort.
-      if (baseSync.status === "conflict") {
-        const prRow = listSessionPrs(sessionId).find((row) => row.url === pr.url);
-        if (!getSession(sessionId)?.pr_fix_enabled) baseSync.prFixSkipped = "PR auto-fix is off for this session";
-        else if (prRow && !prRow.pr_fix_enabled) baseSync.prFixSkipped = "PR auto-fix is off for this PR";
-        else if (!config.prWatch.enabled) baseSync.prFixSkipped = "PR watch is disabled";
-        else if (!session.plan_approved_at) baseSync.prFixSkipped = "Session plan is not approved";
-        else if (!prRow || !isWatchablePr(prRow) || prRow.number === null || !prRow.head_branch)
-          baseSync.prFixSkipped = "PR is not watchable or lacks its number/head branch";
-        else if (prFixBusy(prRow.id)) baseSync.prFixSkipped = "A PR fix is already running or awaiting post-fix";
-        else if (prFixCapReached(prRow.id, config).reached) baseSync.prFixSkipped = "PR fix daily cap reached";
-        else {
-          try {
-            const { agent } = await spawnPrFixAgent(session, prRow, proj, config, {
-              origin: "auto",
-              conflict: true,
-              baseBranch: baseSync.base,
-              title,
-            });
-            baseSync.prFixAgentId = agent.id;
-          } catch (err) {
-            baseSync.prFixSkipped = `Could not start PR fix: ${(err as Error).message}`;
-          }
-        }
-      }
-      // Start (or keep) the session's PR watcher so review feedback and merge
-      // conflicts on this PR get picked up automatically. Best-effort: the PR is
-      // already open, so a watcher hiccup must not turn this into a tool error.
-      try {
-        spawnPrWatcher(sessionId, config); // no-op when disabled or already running
-      } catch {
-        /* the dashboard's refresh will retry starting it */
-      }
       return text({
         ok: true, url: pr.url, number: pr.number, branch: pr.headBranch,
-        prWatch: config.prWatch.enabled, baseSync,
+        prWatch: config.prWatch.enabled, baseSync: applied.baseSync,
       });
     },
   );

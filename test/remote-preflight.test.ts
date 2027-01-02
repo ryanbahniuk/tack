@@ -12,7 +12,7 @@ import { fakeHello, host } from "./remote-fake";
 const output = (values: Record<string, string>) =>
   Object.entries(values).map(([k, v]) => `tack-preflight:${k}=${v}`).join("\n");
 
-const healthy = { tack: "0.0.0", tack_found: "yes", claude: "yes", git: "git version 2.4", gh: "yes", gh_auth: "yes", home: "/h/.tack", home_state: "writable", done: "yes" };
+const healthy = { tack: "0.0.0", tack_found: "yes", claude: "yes", git: "git version 2.4", gh: "yes", gh_auth: "yes", git_signing: "yes", home: "/h/.tack", home_state: "writable", done: "yes" };
 
 test("preflight reports each check over an injected ssh, ignoring login noise", async () => {
   const seen: string[][] = [];
@@ -23,7 +23,7 @@ test("preflight reports each check over an injected ssh, ignoring login noise", 
   const report = await preflightHost(host("devbox"), { ssh, transport: fakeHello({ claude: true }) });
   expect(report.ok).toBe(true);
   expect(report.checks.map((c) => [c.label, c.ok])).toEqual([
-    ["ssh", true], ["tack", true], ["claude", true], ["codex", false], ["git", true], ["gh auth", true], ["TACK_HOME", true], ["agent exec", true], ["grok", false],
+    ["ssh", true], ["tack", true], ["claude", true], ["codex", false], ["git", true], ["gh auth", true], ["git signing", true], ["TACK_HOME", true], ["agent exec", true], ["grok", false],
   ]);
   expect(seen[0]!.slice(-3)).toEqual(["--", "devbox", "sh -s"]);
 });
@@ -37,7 +37,14 @@ test("preflight reports ssh failures and incompatible versions", async () => {
     transport: fakeHello({ protocolVersion: 1, claude: true }),
   });
   expect(old.ok).toBe(false);
-  expect(old.checks.at(-1)).toMatchObject({ label: "agent exec", ok: false, detail: "remote protocol 1, local 3" });
+  expect(old.checks.at(-1)).toMatchObject({ label: "agent exec", ok: false, detail: "remote protocol 1, local 4" });
+});
+
+test("a host without a git signing key is not ready, since agents there could not push signed commits", async () => {
+  const { git_signing: _omitted, ...unsigned } = healthy;
+  const report = await preflightHost(host("devbox"), { ssh: async () => ({ code: 0, stdout: output(unsigned), stderr: "" }), transport: fakeHello({ claude: true }) });
+  expect(report.checks.find(check => check.label === "git signing")?.ok).toBe(false);
+  expect(report.ok).toBe(false);
 });
 
 test("missing remote tack suggests the release installer and explicit binary path", async () => {

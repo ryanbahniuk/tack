@@ -1,7 +1,7 @@
 import { prependPath, resolveNvmNodeBin } from "./node-toolchain";
 import { usablePreflight, type RunnerPreflight } from "./preflight";
-import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { LOGS_DIR } from "../paths";
 import type { Model, Project, TackConfig } from "../config/schema";
 import { effectiveAgentSandbox, modelForPersona, agentPersona, resolveModel, runtimeHasPreActionGate } from "../config/load";
@@ -30,6 +30,11 @@ import {
   setAgentResumeRef,
   setAgentStatus,
   setAgentUsage,
+  setAgentRemoteSeq,
+  setAgentRemoteCancel,
+  startRemoteRun,
+  remoteRunState,
+  listAgentPrFeedback,
   setAgentWorktree,
   getSessionPr,
   getPrimaryLock,
@@ -52,7 +57,12 @@ import { triggerPrWatch } from "../prwatch/watch";
 import { MANUAL_NOT_RUNNABLE } from "../session/manual";
 import { recordSessionEvent, recordToolResult } from "../session/events";
 import { decidePlacement } from "./placement";
-import { RemoteBackend, RemoteCasError, RemoteStageError, remoteGit, type RemoteBackendOptions } from "./remote-backend";
+import { RemoteBackend, RemoteRunLost, RemoteStageError, RemoteStopQueued, remoteGit, type RemoteBackendOptions } from "./remote-backend";
+import { agentHasOpenPr, applyCoordRecord, buildRunSpec, builderPrInputs, fixInputs, isLifecycleBuilder, readPrReport, startInboxSync, type SpecInputs } from "./remote-spec";
+import { runBuilderLifecycle } from "./pr-lifecycle";
+import { applyOpenedPr } from "../session/pr-open";
+import { recordPostFix } from "../prwatch/watch";
+import type { PostFixResult, PrResult } from "../remote/run-spec";
 
 /** Creates the agent record and persists its prompt — fast, in-process. The heavy
  * execution is `runAgent`, so a supervisor tool can prepare an agent then hand it
@@ -104,7 +114,7 @@ export function prepareAgent(input: {
 export async function* runAgent(
   agentId: string,
   config: TackConfig,
-  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch; signal?: AbortSignal; remote?: Pick<RemoteBackendOptions, "transport" | "git" | "url">; sleep?: (ms: number) => Promise<void>; fallbackReason?: string; freshPromptSuffix?: string } = {},
+  options: { resume?: boolean; preflight?: RunnerPreflight; startupLogging?: boolean; triggerPrWatch?: typeof triggerPrWatch; signal?: AbortSignal; reattach?: boolean; remote?: Pick<RemoteBackendOptions, "transport" | "git" | "url" | "sleep">; sleep?: (ms: number) => Promise<void>; fallbackReason?: string; freshPromptSuffix?: string } = {},
 ): AsyncGenerator<AgentEvent, { ok: boolean; agent: AgentRow }> {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent ${agentId}`);
@@ -125,11 +135,11 @@ export async function* runAgent(
   // right away — before a worktree or a runtime run — with the remediation inline,
   // instead of a late `model_not_found` buried in the log. Unknown never blocks.
   const priorFallback = agent.status === "failed" && agent.placement === "local" && agent.placement_reason?.startsWith("fallback") ? agent.placement_reason : null;
-  const continuing = Boolean(options.resume || agent.continuation_prompt_ref || agent.continues_agent_id);
+  const continuing = Boolean(options.resume || options.reattach || agent.continuation_prompt_ref || agent.continues_agent_id);
   const stickyHost = continuing && agent.placement === "remote" ? config.hosts?.find(host => host.name === agent.placement_host) : undefined;
   const missingHost = continuing && agent.placement === "remote" && !stickyHost;
   const missingReason = missingHost ? `fallback: connect: recorded host ${agent.placement_host ?? "unknown"} is not configured` : null;
-  const forcedMissing = missingHost && agentPersona(config, agent).placement === "remote";
+  const forcedMissing = missingHost && (options.reattach || agentPersona(config, agent).placement === "remote");
   if (missingHost && !forcedMissing) {
     getDb().prepare("UPDATE agents SET resume_ref = NULL WHERE id = ?").run(agent.id);
     options = { ...options, resume: false, freshPromptSuffix: `\n\nA remote attempt was interrupted; the branch may contain partial work.${agent.output_ref ? `\nPrevious output: ${readArtifact(agent.output_ref).slice(-1000)}` : ""}` };
@@ -174,7 +184,6 @@ export async function* runAgent(
   };
   const decision = initialPlacement;
   let backend: RemoteBackend | undefined;
-  let syncedRemote = false;
   let prepared: { worktreePath: string; branch: string; base: string } | undefined;
   if (decision.want === "remote") {
     const resolvedPersona = agentPersona(config, agent);
@@ -182,7 +191,8 @@ export async function* runAgent(
     const lock = acquirePrimaryLock(session.id, project.name, agent.id, process.pid);
     if (!lock.ok) throw new PrimaryWorktreeLocked(lock.holder);
     try {
-      const down = listRemoteHosts().find(h => h.name === host.name && h.status === "unreachable" && Date.now() - Date.parse(h.updated_at) < 60_000);
+      const reattach = Boolean(options.reattach);
+      const down = reattach ? undefined : listRemoteHosts().find(h => h.name === host.name && h.status === "unreachable" && Date.now() - Date.parse(h.updated_at) < 60_000);
       if (down) throw new RemoteStageError("connect", down.sync_error ?? "host recently unreachable");
       const reviewed = agent.reviews_agent_id ? getAgent(agent.reviews_agent_id) : null;
       const pr = agent.session_pr_id ? getSessionPr(agent.session_pr_id) : null;
@@ -190,7 +200,7 @@ export async function* runAgent(
       const branch = isPrFixAgent(agent) ? `tack/${session.id}/${agent.id}` : agent.branch ?? `tack/${session.id}/${agent.id}`;
       const primary = primaryWorktreePath(session.id, project.name);
       const git = options.remote?.git ?? remoteGit;
-      if (existsSync(primary) && git(primary, ["branch", "--show-current"]) === branch) {
+      if (!reattach && existsSync(primary) && git(primary, ["branch", "--show-current"]) === branch) {
         parkPrimary(primary, branch, agent.id);
         git(primary, ["checkout", "--detach"]);
       }
@@ -206,16 +216,29 @@ export async function* runAgent(
         : isReviewAgent(agent) && pr?.head_branch ? { kind: "review_pr", head: pr.head_branch, base: pr.base_branch ?? "main" }
         : agent.branch && agent.diff_base ? { kind: "branch", base: agent.diff_base } : { kind: "fresh" };
       const projectSandbox = project.agentSandbox;
+      const state = remoteRunState(agent);
+      const specInputs: SpecInputs = {
+        agent, project, model, persona: resolvedPersona, prompt, resume, fork: !options.freshPromptSuffix && continuation && !agent.continuation_started_at && Boolean(agent.resume_ref),
+        sessionRef: resume ? agent.resume_ref! : uuid(), continuation,
+        pricing: Object.fromEntries(config.models.filter(m => m.pricing && billingSource(m) === billingSource(model)).map(m => [m.id, m.pricing!])),
+        contextInputs: { sharedContext: shared ? readArtifact(shared.body_ref) : undefined, review: isReviewAgent(agent), prFix: isPrFixAgent(agent), bootConfigured: !!project.boot, persona: (isReviewAgent(agent) || isPrFixAgent(agent)) ? resolvedPersona : undefined,
+          reviewedAgent: reviewed ? { id: reviewed.id, branch: reviewed.branch!, base: reviewed.diff_base! } : undefined,
+          reviewedPr: isReviewAgent(agent) && !reviewed && pr?.head_branch ? { number: pr.number, url: pr.url, headBranch: pr.head_branch, base: pr.base_branch ?? "main" } : undefined },
+        sandboxOverlay: { ...host.sandbox, allowedDomains: [...(host.sandbox?.allowedDomains ?? []), ...(projectSandbox?.allowedDomains ?? [])], unsandboxedCommands: [...(host.sandbox?.unsandboxedCommands ?? []), ...(projectSandbox?.unsandboxedCommands ?? [])], allowLocalBinding: !!(host.sandbox?.allowLocalBinding || projectSandbox?.allowLocalBinding) },
+        ...(!reattach && isLifecycleBuilder(agent, resolvedPersona) && !agentHasOpenPr(agent) ? { pr: await builderPrInputs(config, agent, session, project, prompt) } : {}),
+        ...(!reattach && isPrFixAgent(agent) && pr?.head_branch ? { fix: fixInputs(config, agent, pr) } : {}),
+      };
+      const baseline = { cost: agent.cost, input: agent.tokens_input, output: agent.tokens_output, cacheRead: agent.cache_read, cacheWrite: agent.cache_write };
       backend = new RemoteBackend({ host, sessionId: session.id, agentId: agent.id, repoPath: project.path, branch, pushBranch: reviewed?.branch ?? (isPrFixAgent(agent) && agent.remote_worktree_path ? agent.branch ?? undefined : undefined),
+        pushed: reattach ? state?.pushed : undefined, runtime: model.runtime,
         project: { name: project.name, repo: project.repo!, description: project.description }, worktree,
-        run: { type: "run", prompt, model, pricing: Object.fromEntries(config.models.filter(m => m.pricing && billingSource(m) === billingSource(model)).map(m => [m.id, m.pricing!])), sessionRef: resume ? agent.resume_ref! : uuid(), resume, fork: !options.freshPromptSuffix && continuation && !agent.continuation_started_at && Boolean(agent.resume_ref), posture: resolvedPersona.permissions,
-          contextInputs: { sharedContext: shared ? readArtifact(shared.body_ref) : undefined, review: isReviewAgent(agent), prFix: isPrFixAgent(agent), bootConfigured: !!project.boot, persona: (isReviewAgent(agent) || isPrFixAgent(agent)) ? resolvedPersona : undefined,
-            reviewedAgent: reviewed ? { id: reviewed.id, branch: reviewed.branch!, base: reviewed.diff_base! } : undefined,
-            reviewedPr: isReviewAgent(agent) && !reviewed && pr?.head_branch ? { number: pr.number, url: pr.url, headBranch: pr.head_branch, base: pr.base_branch ?? "main" } : undefined },
-          sandboxOverlay: { ...host.sandbox, allowedDomains: [...(host.sandbox?.allowedDomains ?? []), ...(projectSandbox?.allowedDomains ?? [])], unsandboxedCommands: [...(host.sandbox?.unsandboxedCommands ?? []), ...(projectSandbox?.unsandboxedCommands ?? [])], allowLocalBinding: !!(host.sandbox?.allowLocalBinding || projectSandbox?.allowLocalBinding) } },
-        logPath: join(LOGS_DIR, session.id, `${agent.id}.log`), signal: options.signal, onPhase: setPhase, onPrepared: value => { prepared = value; }, ...options.remote });
-      setPhase("connecting to agent host");
-      await backend.prepare();
+        spec: value => buildRunSpec(specInputs, value), signal: options.signal, sleep: options.sleep,
+        onPrepared: value => { prepared = value; startRemoteRun(agent.id, { pushed: backend!.pushedSha, baseline }); }, ...options.remote } as RemoteBackendOptions);
+      if (reattach) prepared = { worktreePath: agent.remote_worktree_path ?? "", branch, base: agent.diff_base ?? "" };
+      else {
+        setPhase("connecting to agent host");
+        await backend.prepare();
+      }
       saveRemoteHost({ name: host.name, status: "ok", error: null, info: null, seenAt: new Date().toISOString() });
     } catch (error) {
       backend?.close(); backend = undefined;
@@ -298,6 +321,20 @@ export async function* runAgent(
       backend?.close();
     }
   };
+  const recordPrResult = async (result: PrResult) => {
+    const row = getAgent(agent.id)!;
+    if (result.status === "opened" && result.url && result.headBranch) {
+      await applyOpenedPr({ config, session, agent: row, project, pr: { url: result.url, number: result.number ?? null, headBranch: result.headBranch, title: result.title ?? "", body: result.body ?? "", draft: result.draft ?? true, baseSync: result.baseSync } });
+      recordSessionEvent({ sessionId: session.id, source: "agent", agentId: agent.id, type: "status", summary: `${agent.id} opened ${result.url}`, body: { pr: result } });
+    } else recordSessionEvent({ sessionId: session.id, source: "agent", agentId: agent.id, type: "status", summary: `${agent.id} PR ${result.status}${result.error ? `: ${result.error}` : ""}`, body: { pr: result } });
+  };
+  const recordRemotePostFix = (result: PostFixResult) => {
+    const row = getAgent(agent.id)!;
+    const pr = row.session_pr_id ? getSessionPr(row.session_pr_id) : null;
+    if (!pr) return;
+    recordPostFix(row, pr, listAgentPrFeedback(agent.id).filter(f => !f.handled_at), result, message => console.error(message));
+    if (getAgent(agent.id)?.post_fixed_at) releasePrimaryLock(agent.session_id, project.name, agent.id);
+  };
   try {
     const resolvedPersona = agentPersona(config, agent);
     const nodeToolchain = backend ? null : resolveNvmNodeBin(worktree.path);
@@ -365,7 +402,8 @@ export async function* runAgent(
     if (options.resume || continuation)
       appendAgentArtifact(session.id, agent.id, "transcript", `\n── resumed ${new Date().toISOString()} ──\n`);
 
-    setAgentStatus(agent.id, "running");
+    const cancelAtStart = agent.remote_cancel === 1;
+    if (!cancelAtStart) setAgentStatus(agent.id, "running");
     setAgentError(agent.id, null); // clear any error from a prior (failed) attempt
     const feed = (type: Parameters<typeof recordSessionEvent>[0]["type"], summary: string, body?: unknown) =>
       recordSessionEvent({ sessionId: session.id, source: "agent", agentId: agent.id, type, summary, body });
@@ -383,47 +421,38 @@ export async function* runAgent(
     // Remember the last error the runtime reported so a failure is legible in the
     // dashboard (persisted below) instead of only in the raw log.
     let lastError: string | null = null;
+    let finalOutput = "";
+    const usageBase = backend && options.reattach ? remoteRunState(agent)?.baseline : undefined;
+    const base = usageBase ?? { cost: agent.cost, input: agent.tokens_input, output: agent.tokens_output, cacheRead: agent.cache_read, cacheWrite: agent.cache_write };
 
-    setPhase(`starting ${model.runtime}`);
+    setPhase(backend ? "attaching to agent host" : `starting ${model.runtime}`);
     let firstEvent = true, firstResponse = false;
     setAgentRoutedModel(agent.id, null);
     if (backend && prepared) getDb().prepare("UPDATE agents SET remote_worktree_path = ? WHERE id = ?").run(prepared.worktreePath, agent.id);
-    const remoteEvents = async function* (): AsyncGenerator<AgentEvent> {
-      try { yield* backend!.run(); return; }
-      catch (error) {
-        if (options.signal?.aborted || !(error instanceof RemoteStageError) || !/channel closed|EPIPE|ECONNRESET/i.test(error.message)) throw error;
-        let lastError: unknown = error;
-        let synced = false;
-        try { backend!.sync(); synced = true; syncedRemote = true; } catch (syncError) { if (syncError instanceof RemoteCasError) throw syncError; }
-        backend!.close();
-        for (let attempt = 0; attempt < 2; attempt++) {
-          await (options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(5000 * (attempt + 1));
-          if (options.signal?.aborted) throw lastError;
-          if (!synced) {
-            try { backend!.sync(); synced = true; syncedRemote = true; }
-            catch (syncError) { if (syncError instanceof RemoteCasError) throw syncError; lastError = syncError; continue; }
-          }
-          const current = getAgent(agent.id)!;
-          const next = new RemoteBackend({ ...backend!.options, pushBranch: backend!.options.branch,
-            worktree: prepared ? { kind: "continue", remoteWorktreePath: prepared.worktreePath } : backend!.options.worktree,
-            run: { ...backend!.options.run, prompt: "You were interrupted; continue the task where you left off.", sessionRef: current.resume_ref ?? undefined, resume: !!current.resume_ref, fork: false } });
-          try {
-            await next.prepare();
-            backend = next;
-            yield* next.run();
-            return;
-          } catch (reconnectError) {
-            lastError = reconnectError;
-            if (backend === next) { synced = false; try { next.sync(); synced = true; syncedRemote = true; } catch (syncError) { if (syncError instanceof RemoteCasError) throw syncError; } }
-            next.close();
-            if (options.signal?.aborted || reconnectError instanceof RemoteStageError && reconnectError.stage === "run" && !/channel closed|EPIPE|ECONNRESET/i.test(reconnectError.message)) throw reconnectError;
-          }
+    const remote: { pr?: PrResult; postFix?: PostFixResult; finished?: { ok: boolean; seq: number }; queuedStop: boolean } = { queuedStop: false };
+    const boxFrames = async function* (): AsyncGenerator<AgentEvent> {
+      const box = backend!;
+      const inbox = startInboxSync({ backend: box, sessionId: session.id, agentId: agent.id });
+      const cancel = () => { void box.deliver({ type: "cancel", sessionId: session.id, agentId: agent.id }).then(delivered => { if (!delivered) setAgentRemoteCancel(agent.id, true); }); };
+      if (options.signal?.aborted) cancel(); else options.signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        for await (const frame of box.follow(getAgent(agent.id)!.remote_seq, { pendingCancel: () => getAgent(agent.id)?.remote_cancel === 1 })) {
+          if (frame.type === "event") yield frame.event as AgentEvent;
+          else if (frame.type === "phase") setPhase(frame.label);
+          else if (frame.type === "log") { mkdirSync(dirname(logPath), { recursive: true }); appendFileSync(logPath, frame.chunk); }
+          else if (frame.type === "coord") { applyCoordRecord(session.id, agent.id, frame.record, frame.data); if (frame.record === "amendment") inbox.track((frame.data as { id: string }).id); }
+          else if (frame.type === "pr_result") remote.pr = frame.result;
+          else if (frame.type === "post_fix_result") remote.postFix = frame.result;
+          else if (frame.type === "finished") { remote.finished = { ok: frame.ok, seq: frame.seq }; return; }
+          if (frame.type !== "pr_result" && frame.type !== "post_fix_result") setAgentRemoteSeq(agent.id, frame.seq);
         }
-        throw new RemoteStageError("mid-run", lastError instanceof Error ? lastError.message : String(lastError));
-      }
+      } catch (error) {
+        if (error instanceof RemoteStopQueued) remote.queuedStop = true;
+        else if (error instanceof RemoteRunLost) lastError = `Remote run lost: ${error.message}`;
+        else throw error;
+      } finally { inbox.stop(); options.signal?.removeEventListener("abort", cancel); }
     };
-    try {
-    for await (const ev of backend ? remoteEvents() : runtime.run({
+    for await (const ev of backend ? boxFrames() : runtime.run({
       routedPricing: (id) => routedPricing(id, config.models, billingSource(model)),
       prompt,
       cwd: worktree.path,
@@ -460,14 +489,14 @@ export async function* runAgent(
           // Events replace this invocation's running total. Add the immutable
           // pre-run snapshot, never the previous event, to preserve earlier turns.
           setAgentUsage(agent.id, {
-            input: agent.tokens_input + ev.input,
-            output: agent.tokens_output + ev.output,
-            cacheRead: agent.cache_read + ev.cacheRead,
-            cacheWrite: agent.cache_write + ev.cacheWrite,
+            input: base.input + ev.input,
+            output: base.output + ev.output,
+            cacheRead: base.cacheRead + ev.cacheRead,
+            cacheWrite: base.cacheWrite + ev.cacheWrite,
           });
           break;
         case "cost":
-          setAgentCost(agent.id, agent.cost + ev.usd, ev.source);
+          setAgentCost(agent.id, base.cost + ev.usd, ev.source);
           break;
         case "text":
           transcript += ev.text;
@@ -494,6 +523,7 @@ export async function* runAgent(
         case "done": {
           ok = ev.ok;
           const output = ev.summary?.trim() || transcript.trim();
+          finalOutput = output;
           if (output) outputRef = writeAgentArtifact(session.id, agent.id, "output", output);
           if (output) feed("output", output, output);
           break;
@@ -501,30 +531,38 @@ export async function* runAgent(
       }
       yield ev;
     }
-    } catch (error) {
-      if (!(error instanceof RemoteStageError) || error.stage !== "mid-run" || resolvedPersona.placement === "remote") throw error;
-      const reason = `fallback mid-run: ${error.message}`;
-      placement("local", null, reason);
-      try { if (backend) { backend.sync(); syncedRemote = true; } } catch (syncError) { if (syncError instanceof RemoteCasError) throw syncError; }
-      if (!syncedRemote && (!agent.branch || !agent.diff_base)) getDb().prepare("UPDATE agents SET diff_base = NULL WHERE id = ?").run(agent.id);
-      backend?.close();
-      releasePrimaryLock(session.id, project.name, agent.id);
-      finished = { diffRef: null };
-      getDb().prepare("UPDATE agents SET resume_ref = NULL WHERE id = ?").run(agent.id);
-      return yield* runAgent(agent.id, config, { ...options, resume: false, fallbackReason: reason, freshPromptSuffix: "\n\nA remote attempt was interrupted; the branch may contain partial work." });
-    }
 
     if (phase && options.startupLogging) console.error(`[startup] ${phase} ${Date.now() - phaseStarted}ms`);
+    if (remote.queuedStop) {
+      finished = { diffRef: null };
+      backend?.close();
+      releasePrimaryLock(session.id, project.name, agent.id);
+      feed("status", `${agent.id} stopped; the stop is queued for the agent host`, { status: "stopped" });
+      return { ok: false, agent: getAgent(agent.id)! };
+    }
+    if (backend && remote.finished) ok = ok && remote.finished.ok;
+    let localPr: PrResult | null = null;
+    if (!backend && ok && !options.signal?.aborted && isLifecycleBuilder(agent, resolvedPersona) && !agentHasOpenPr(agent)) {
+      setPhase(config.autoOpenPrs ? "opening pull request" : "pushing branch");
+      localPr = await runBuilderLifecycle({
+        repoPath: project.path, worktreePath: worktree.path, branch: worktree.branch, diffBase: worktree.base, sessionId: session.id,
+        pr: await builderPrInputs(config, agent, session, project, prompt), report: readPrReport(session.id, agent.id), outputText: finalOutput,
+      });
+    }
     const diffRef = finishWorktree();
     setAgentRefs(agent.id, { outputRef, diffRef });
+    const prResult = localPr ?? remote.pr ?? null;
+    if (prResult) await recordPrResult(prResult);
+    if (remote.postFix) recordRemotePostFix(remote.postFix);
+    if (remote.finished) { setAgentRemoteSeq(agent.id, remote.finished.seq); setAgentRemoteCancel(agent.id, false); }
     if (diffRef) feed("diff", `${agent.id} diff (${readArtifact(diffRef).split("\n").length} lines)`, readArtifact(diffRef));
     // On failure, persist a reason so the dashboard can show it inline; a transcript
     // tail is a reasonable fallback when the runtime emitted no explicit error.
-    if (!options.signal?.aborted) {
+    if (!options.signal?.aborted && !cancelAtStart) {
       if (!ok) setAgentError(agent.id, lastError ?? transcript.trim().slice(-500) ?? null);
       setAgentStatus(agent.id, ok ? "done" : "failed");
       feed("status", `${agent.id} ${ok ? "done" : "failed"}${!ok && lastError ? `: ${lastError}` : ""}`, { status: ok ? "done" : "failed", error: ok ? null : lastError });
-    } else feed("status", `${agent.id} stopped`, { status: "stopped" });
+    } else { if (cancelAtStart) setAgentStatus(agent.id, "stopped"); feed("status", `${agent.id} stopped`, { status: "stopped" }); }
     nudgePrWatch(agent, config, options.triggerPrWatch);
 
     return { ok, agent: getAgent(agent.id)! };

@@ -137,7 +137,13 @@ export async function openSessionPr(input: OpenPrInput): Promise<OpenPrResult> {
     throw new Error("`gh` CLI not found or not on PATH — cannot open a PR. Install and authenticate gh first.");
   const push = await pushBranch(input.repoPath, input.localBranch, input.prBranch);
   if (!push.ok) throw new Error(`git push failed: ${push.error}`);
+  return createGhPr(input);
+}
 
+/** `gh pr create` for a branch that is already pushed. */
+export async function createGhPr(input: Pick<OpenPrInput, "repoPath" | "prBranch" | "title" | "body" | "base" | "draft">): Promise<OpenPrResult> {
+  if (!ghAvailable())
+    throw new Error("`gh` CLI not found or not on PATH — cannot open a PR. Install and authenticate gh first.");
   const args = ["pr", "create", "--head", input.prBranch, "--title", input.title, "--body", input.body];
   if (input.base) args.push("--base", input.base);
   if (input.draft) args.push("--draft");

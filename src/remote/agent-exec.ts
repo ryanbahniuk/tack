@@ -1,29 +1,38 @@
-import { FrameDecoder, decodeInputFrame, encodeFrame, type AgentExecInput, type AgentExecOutput } from "./frames";
+import { FrameDecoder, decodeInputFrame, encodeFrame, type AgentExecInput, type AgentExecOutput, type RunState } from "./frames";
 import { incompatibility, REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "./protocol";
 import type { PreparedWorktree } from "./agent-worktree";
 
-export type RunFrame = Extract<AgentExecInput, { type: "run" }>;
+type Input<T extends AgentExecInput["type"]> = Extract<AgentExecInput, { type: T }>;
+export type InboxFrame = Input<"cancel"> | Input<"context"> | Input<"amendment_verdict"> | Input<"flag_decision">;
+
 export interface AgentExecDeps {
   hello(): Promise<Extract<AgentExecOutput, { type: "hello" }>>;
-  ensureProject(project: Extract<AgentExecInput, { type: "ensure_project" }>["project"]): Promise<string>;
-  prepare(repo: string, frame: Extract<AgentExecInput, { type: "prepare" }>): Promise<PreparedWorktree>;
-  run(frame: RunFrame, worktree: PreparedWorktree, signal: AbortSignal, emit: (frame: AgentExecOutput) => void): Promise<{ ok: boolean; headSha: string }>;
+  ensureProject(project: Input<"ensure_project">["project"]): Promise<string>;
+  prepare(repo: string, frame: Input<"prepare">): Promise<PreparedWorktree>;
+  dispatch(frame: Input<"dispatch">, repo: string): Promise<RunState>;
+  attach(frame: Input<"attach">, emit: (frame: AgentExecOutput) => void, signal: AbortSignal): Promise<void>;
+  inbox(frame: InboxFrame): void;
+  monitorStart(frame: Input<"monitor_start">): Promise<RunState>;
+  feed(frame: Input<"feed">): void;
   cleanup(sessionId: string): Promise<void>;
-  rpcResult?(frame: Extract<AgentExecInput, { type: "rpc_result" }>): void;
 }
 
+type Stage = Extract<AgentExecOutput, { type: "error" }>["stage"];
+const STAGES: Partial<Record<AgentExecInput["type"], Stage>> = {
+  ensure_project: "ensure_project", prepare: "prepare", dispatch: "dispatch", attach: "attach", cancel: "inbox", context: "inbox",
+  amendment_verdict: "inbox", flag_decision: "inbox", feed: "inbox", monitor_start: "monitor",
+};
+
+/** The short ssh control session: setup, dispatch, inbox messages and attach. It owns no run, so closing it never stops one. */
 export async function serveAgentExec(input: AsyncIterable<Uint8Array>, write: (data: string) => void, deps: AgentExecDeps, signal?: AbortSignal): Promise<void> {
   const decoder = new FrameDecoder(decodeInputFrame);
-  let hello = false, repo: string | null = null, worktree: PreparedWorktree | null = null;
-  let abort: AbortController | null = null, running: Promise<void> | null = null;
-  const cancel = () => { abort?.abort(); };
+  let hello = false, repo: string | null = null;
+  const viewer = new AbortController();
+  let attaching: Promise<void> | null = null;
   const emit = (frame: AgentExecOutput) => {
-    try { write(encodeFrame(frame)); } catch { cancel(); }
+    try { write(encodeFrame(frame)); } catch { viewer.abort(); }
   };
   const handle = async (frame: AgentExecInput) => {
-    if (frame.type === "cancel") { abort?.abort(); return; }
-    if (frame.type === "rpc_result") { deps.rpcResult?.(frame); return; }
-    if (running) throw new Error("A run is already active");
     if (frame.type === "hello") {
       hello = false;
       const mismatch = incompatibility(frame);
@@ -31,23 +40,24 @@ export async function serveAgentExec(input: AsyncIterable<Uint8Array>, write: (d
       emit(await deps.hello()); hello = true; return;
     }
     if (!hello) throw new Error("hello required");
-    if (frame.type === "cleanup") { await deps.cleanup(frame.sessionId); return; }
-    if (frame.type === "ensure_project") { repo = null; worktree = null; repo = await deps.ensureProject(frame.project); emit({ type: "project", repoPath: repo }); return; }
-    if (frame.type === "prepare") {
-      if (!repo) throw new Error("ensure_project required");
-      worktree = null;
-      worktree = await deps.prepare(repo, frame);
-      emit({ type: "prepared", ...worktree }); return;
+    switch (frame.type) {
+      case "cleanup": await deps.cleanup(frame.sessionId); emit({ type: "ack" }); return;
+      case "ensure_project": repo = null; repo = await deps.ensureProject(frame.project); emit({ type: "project", repoPath: repo }); return;
+      case "prepare":
+        if (!repo) throw new Error("ensure_project required");
+        emit({ type: "prepared", ...await deps.prepare(repo, frame) }); return;
+      case "dispatch":
+        if (!repo) throw new Error("ensure_project required");
+        emit({ type: "dispatched", state: await deps.dispatch(frame, repo) }); return;
+      case "monitor_start": emit({ type: "dispatched", state: await deps.monitorStart(frame) }); return;
+      case "feed": deps.feed(frame); emit({ type: "ack" }); return;
+      case "attach":
+        if (attaching) throw new Error("A run is already attached");
+        attaching = deps.attach(frame, emit, viewer.signal).catch(error => emit({ type: "error", stage: "attach", message: error instanceof Error ? error.message : String(error) }))
+          .finally(() => { attaching = null; });
+        return;
+      default: deps.inbox(frame); emit({ type: "ack" });
     }
-    if (!worktree) throw new Error("prepare required");
-    const prepared = worktree;
-    worktree = null;
-    abort = new AbortController();
-    const controller = abort;
-    running = deps.run(frame, prepared, controller.signal, emit).then(
-      result => emit({ type: "finished", ...result }),
-      error => emit({ type: "error", stage: "run", message: error instanceof Error ? error.message : String(error) }),
-    ).finally(() => { if (abort === controller) abort = null; running = null; });
   };
   const iterator = input[Symbol.asyncIterator]();
   let stopInput: (() => void) | undefined;
@@ -63,17 +73,14 @@ export async function serveAgentExec(input: AsyncIterable<Uint8Array>, write: (d
       for (const frame of decoder.push(next.value)) {
         if (signal?.aborted) break;
         try { await handle(frame); }
-        catch (error) {
-          const stage = frame.type === "ensure_project" ? "ensure_project" : frame.type === "prepare" ? "prepare" : frame.type === "run" ? "run" : "hello";
-          emit({ type: "error", stage, message: error instanceof Error ? error.message : String(error) });
-        }
+        catch (error) { emit({ type: "error", stage: STAGES[frame.type] ?? "hello", message: error instanceof Error ? error.message : String(error) }); }
       }
     }
     if (!signal?.aborted) decoder.finish();
   } finally {
     if (stopInput) signal?.removeEventListener("abort", stopInput);
-    cancel();
-    await running;
+    viewer.abort();
+    await attaching;
     if (signal?.aborted) void iterator.return?.().catch(() => {});
   }
 }

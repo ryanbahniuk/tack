@@ -21,8 +21,9 @@ function context(autoOpenPrs: boolean): string {
 describe("supervisor context: autoOpenPrs", () => {
   test("true frames the setting as the human's explicit authorization to commit/push/open PRs", () => {
     const body = context(true);
-    expect(body).toContain("explicit, standing request for you to commit the agents' work");
-    expect(body).toContain("is already satisfied by it");
+    expect(body).toContain("that IS their explicit, standing request to commit, push and open them");
+    expect(body).toContain("is already satisfied by");
+    expect(body).toContain("Do NOT call `open_pr` for an agent that already has a PR");
   });
 
   test("false keeps the ask-first flow and carries no standing authorization", () => {

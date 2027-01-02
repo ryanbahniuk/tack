@@ -110,7 +110,7 @@ test("migration assigns fixer only to fix-target agents outside workspaces", () 
   const db = new Database(":memory:");
   try {
     migrate(db);
-    db.exec("DELETE FROM _migrations WHERE version = 54");
+    db.exec("DELETE FROM _migrations WHERE version >= 54");
     const insert = db.prepare("INSERT INTO agents (id, session_id, project_name, status, persona, fix_target_pr_id, workspace_type, created_at, updated_at) VALUES (?, 's', 'p', 'done', 'builder', ?, ?, 'now', 'now')");
     insert.run("fix", "pr", null);
     insert.run("worker", null, null);

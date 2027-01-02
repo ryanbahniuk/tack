@@ -1,12 +1,16 @@
 import type { TackConfig } from "../config/schema";
-import { getSession, hasUnresolvedDependencies, isSessionOpen, listSessionPrs, listSessions } from "../db";
+import { getDb, getSession, hasUnresolvedDependencies, isSessionOpen, listSessionPrs, listSessions } from "../db";
 import { jiraWatchFinished, spawnJiraWatcher } from "../jirawatch/watch";
 import { isAlive } from "../process/self";
+import { returnMonitorToBox } from "../monitor/box-monitor-client";
 import { ensureSessionMonitorQuietly } from "../monitor/runner";
+import { sessionMonitor } from "../session/monitor";
 import { closeJiraClient, refreshSessionJiraTickets } from "../projects/jira";
 import { refreshSessionPrs } from "../projects/prs";
 import { isWatchablePr, spawnPrWatcher } from "../prwatch/watch";
 import { pingAgentHosts } from "../remote/health";
+import { spawnAgentRunner } from "../agent/detached";
+import type { AgentRow } from "../db";
 import { startBaseCacheRefresher } from "../worktree/base-cache";
 import { updateState } from "../dashboard/state";
 
@@ -22,8 +26,24 @@ function ensurePrWatchers(config: TackConfig, sessionIds: string[]): void {
   }
 }
 
+/** Remote agents whose laptop runner is gone (sleep, reboot) are still running on the box: re-attach a viewer, which also delivers a queued stop. */
+export function reattachOrphanedRemoteRuns(deps: { spawn?: typeof spawnAgentRunner; alive?: typeof isAlive } = {}): string[] {
+  const spawnRunner = deps.spawn ?? spawnAgentRunner, alive = deps.alive ?? isAlive;
+  const rows = getDb().prepare(`SELECT * FROM agents WHERE placement = 'remote' AND workspace_type IS NULL AND
+    (status IN ('running', 'pending') OR (status = 'stopped' AND remote_cancel = 1)) AND remote_state IS NOT NULL`).all() as AgentRow[];
+  const started: string[] = [];
+  for (const agent of rows) {
+    if (alive(agent.pid)) continue;
+    try { spawnRunner(agent.session_id, agent.id, { reattach: true }); started.push(agent.id); } catch {}
+  }
+  return started;
+}
+
 function ensureMonitors(config: TackConfig, sessionIds: string[]): void {
-  for (const id of sessionIds) ensureSessionMonitorQuietly(id, config);
+  for (const id of sessionIds) {
+    try { returnMonitorToBox(config, sessionMonitor(id)); } catch {}
+    ensureSessionMonitorQuietly(id, config);
+  }
 }
 
 function ensureJiraWatchers(config: TackConfig, sessionIds: string[]): void {
@@ -54,6 +74,7 @@ export function startBackgroundDuties(config: TackConfig | null): () => Promise<
       })
       .catch(() => {})
       .finally(() => {
+        try { reattachOrphanedRemoteRuns(); } catch {}
         ensureJiraWatchers(config, ids);
         ensureMonitors(config, ids);
         refreshingPrs = false;
