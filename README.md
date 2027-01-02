@@ -611,6 +611,7 @@ connections: [{ name: "jira", kind: "mcp", mcpServers: [{ name: "atlassian", com
 - `hosts[0].duties.monitor`: the monitor's model passes run on the box in an empty scratch
   directory, read-only, no shell, no network. Only reading the session feed and `flag_run` are
   relayed back. Cost, usage, resume and the review cursor are recorded on the laptop.
+- `hosts[0].duties.watch` (work in progress): hands a session's PR and Jira watching to the box. Today only the handoff exists: the laptop sends the session, its PRs, feedback, contract and a config snapshot (no secrets or paths), the box keeps a shadow copy and the laptop marks those rows `watch_host`. A failed or unreachable handoff leaves the laptop watching; fixes for the session are refused while one is in flight.
 - `connections[].mcpServers[].host`: a stdio MCP server (for example Atlassian) runs on the box
   and Tack speaks MCP to it over SSH. The host must be an entry in `hosts`.
 
@@ -620,7 +621,7 @@ dashboard and verification sessions. Because the duty loops run on the laptop, a
 pauses while it sleeps. The box needs `gh auth login`, its own git signing setup and any
 Atlassian login.
 
-Laptop and box must run the same Tack (remote protocol v4); upgrade both together.
+Laptop and box must run the same Tack (remote protocol v5); upgrade both together.
 `tack host check` and `tack host list` report the version.
 
 **Fallbacks.** If the box is unreachable or not on v4, `gh` and pushes run locally as before,

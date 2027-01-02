@@ -1,3 +1,4 @@
+import { handOffSessionQuietly } from "../watch/handoff";
 import { runConnector } from "../connectors/run";
 import { agentRole, MONITOR_PERSONA } from "../db";
 import { isManualWorkspace, isScreenshotAgent } from "../db";
@@ -884,6 +885,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       try { triggerJiraWatch(sessionId, config); } catch {}
       const downstreamPr = listSessionPrs(sessionId).find(p => p.url === pr.url);
       if (downstreamPr) for (const dep of dependencies) insertPrDependency(sessionId, downstreamPr.id, dep.upstreamPr.id, dep.inferred.ecosystem, dep.inferred.package);
+      void handOffSessionQuietly(config, sessionId);
       // Keep the PR description and (re)write the session summary so it covers every
       // PR so far — the record `search_past_sessions` / `read_past_session` serve to
       // later sessions. Best-effort: the PR is already open, so this must never turn
@@ -1493,6 +1495,7 @@ export function createSupervisorServer(sessionId: string, config: TackConfig, co
       const config = await reloader.get();
       requireSession();
       const result = await linkSessionPr({ sessionId, config, url, project, autoFix, review });
+      void handOffSessionQuietly(config, sessionId);
       try {
         spawnPrWatcher(sessionId, config); // no-op when disabled or already running
       } catch {

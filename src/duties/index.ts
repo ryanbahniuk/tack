@@ -7,6 +7,7 @@ import { closeJiraClient, refreshSessionJiraTickets } from "../projects/jira";
 import { refreshSessionPrs } from "../projects/prs";
 import { isWatchablePr, spawnPrWatcher } from "../prwatch/watch";
 import { pingAgentHosts } from "../remote/health";
+import { handOffEligibleSessions } from "../watch/handoff";
 import { startBaseCacheRefresher } from "../worktree/base-cache";
 import { updateState } from "../dashboard/state";
 
@@ -54,6 +55,7 @@ export function startBackgroundDuties(config: TackConfig | null): () => Promise<
       })
       .catch(() => {})
       .finally(() => {
+        void handOffEligibleSessions(config, ids).catch(() => {});
         ensureJiraWatchers(config, ids);
         ensureMonitors(config, ids);
         refreshingPrs = false;

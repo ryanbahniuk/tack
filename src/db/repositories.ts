@@ -130,6 +130,7 @@ export interface AgentRow {
   placement_host: string | null;
   placement_reason: string | null;
   remote_worktree_path: string | null;
+  origin_host: string | null;
   continues_agent_id: string | null;
   continuation_prompt_ref: string | null;
   continuation_started_at: string | null;
@@ -867,6 +868,33 @@ export function insertSharedContextVersion(input: {
      ON CONFLICT(session_id, version) DO UPDATE SET body_ref = excluded.body_ref,
        authored_by = excluded.authored_by, created_at = excluded.created_at`,
   ).run(input.sessionId, input.version, input.bodyRef, input.authoredBy, input.createdAt);
+}
+
+export interface WatchSnapshotRow { session_id: string; watch_epoch: number; snapshot_hash: string; snapshot_ref: string; updated_at: string }
+
+export function getWatchSnapshot(sessionId: string): WatchSnapshotRow | null {
+  return (getDb().prepare(`SELECT * FROM watch_snapshots WHERE session_id = ?`).get(sessionId) as WatchSnapshotRow | null) ?? null;
+}
+
+export interface WatchHandoffRow { session_id: string; host: string; epoch: number; state: "handing_off" | "watched" | "failed"; error: string | null; updated_at: string }
+
+/** A handoff this old is treated as abandoned (its process died), so fixes are not refused forever. */
+export const WATCH_HANDOFF_STALE_MS = 5 * 60_000;
+
+export function getWatchHandoff(sessionId: string): WatchHandoffRow | null {
+  return (getDb().prepare(`SELECT * FROM watch_handoffs WHERE session_id = ?`).get(sessionId) as WatchHandoffRow | null) ?? null;
+}
+
+export function watchHandoffInFlight(sessionId: string, now = Date.now()): boolean {
+  const row = getWatchHandoff(sessionId);
+  return row?.state === "handing_off" && now - Date.parse(row.updated_at) < WATCH_HANDOFF_STALE_MS;
+}
+
+export function setWatchHandoff(input: { sessionId: string; host: string; epoch: number; state: WatchHandoffRow["state"]; error?: string | null }): void {
+  getDb().prepare(
+    `INSERT INTO watch_handoffs (session_id, host, epoch, state, error, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(session_id) DO UPDATE SET host = excluded.host, epoch = excluded.epoch, state = excluded.state, error = excluded.error, updated_at = excluded.updated_at`,
+  ).run(input.sessionId, input.host, input.epoch, input.state, input.error ?? null, new Date().toISOString());
 }
 
 export function latestSharedContext(sessionId: string): SharedContextRow | null {
@@ -1844,6 +1872,11 @@ export function insertPrDependency(sessionId: string, downstream: string, upstre
   const now = nowIso();
   getDb().prepare(`INSERT OR IGNORE INTO pr_dependencies (id, session_id, downstream_pr_id, upstream_pr_id, ecosystem, package, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(shortId("dep"), sessionId, downstream, upstream, ecosystem, pkg, now, now);
 }
+/** Other sessions tracking the same Jira key. */
+export function listOtherSessionsForJiraKey(key: string, exceptSessionId: string): string[] {
+  return (getDb().prepare(`SELECT DISTINCT session_id FROM session_jira_tickets WHERE key = ? AND session_id != ?`).all(key, exceptSessionId) as Array<{ session_id: string }>).map(r => r.session_id);
+}
+
 export function listPrDependencies(sessionId: string): PrDependencyRow[] {
   return getDb().prepare(`SELECT * FROM pr_dependencies WHERE session_id = ? ORDER BY created_at`).all(sessionId) as PrDependencyRow[];
 }

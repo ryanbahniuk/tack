@@ -716,6 +716,10 @@ const migrations: Migration[] = [
       session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
       watch_epoch INTEGER NOT NULL, snapshot_hash TEXT NOT NULL, snapshot_ref TEXT NOT NULL, updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS watch_handoffs (
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+      host TEXT NOT NULL, epoch INTEGER NOT NULL, state TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS box_change_log (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, op TEXT NOT NULL, at TEXT NOT NULL
     );
@@ -723,6 +727,7 @@ const migrations: Migration[] = [
     for (const table of ["session_prs", "pr_feedback", "pr_fix_runs", "pr_dependencies", "agents", "session_jira_tickets", "run_flags", "session_events", "operational_runs"]) {
       for (const [operation, row] of [["INSERT", "NEW"], ["UPDATE", "NEW"], ["DELETE", "OLD"]] as const) {
         db.exec(`CREATE TRIGGER IF NOT EXISTS box_change_${table}_${operation.toLowerCase()} AFTER ${operation} ON ${table}
+          WHEN EXISTS (SELECT 1 FROM watch_snapshots)
           BEGIN INSERT INTO box_change_log (tbl, pk, op, at) VALUES ('${table}', ${row}.id, '${operation.toLowerCase()}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END`);
       }
     }

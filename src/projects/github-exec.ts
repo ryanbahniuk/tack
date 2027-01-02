@@ -51,6 +51,11 @@ export function githubDutyHost(config: Pick<TackConfig, "hosts"> | undefined): H
   return host?.duties?.github ? host : undefined;
 }
 
+export function watchDutyHost(config: Pick<TackConfig, "hosts"> | undefined): HostConfig | undefined {
+  const host = config?.hosts?.[0];
+  return host?.duties?.watch ? host : undefined;
+}
+
 /** The box could not be used at all: callers fall back to running locally. */
 export class DutyUnavailable extends Error {}
 
@@ -376,4 +381,15 @@ export async function pushToPr(input: PushToPrInput): Promise<PushToPrResult> {
     finally { await git(input.repoPath, ["update-ref", "-d", staging]).catch(() => {}); }
   }
   return { ok: true, where: "box", pushedSha };
+}
+
+export type WatchAckFrame = Extract<DutyOutput, { type: "watch_ack" }>;
+
+/** Sends a `watch_session` over the shared box connection. Throws `DutyUnavailable` when the box can't be reached, and a plain error for anything after it was reached. */
+export async function sendWatchSession(host: HostConfig, frame: (id: string) => Extract<DutyInput, { type: "watch_session" }>): Promise<WatchAckFrame> {
+  const conn = await acquire(host);
+  if (!conn.hello.watch) throw new Error(`devbox ${host.name} does not support session handoff`);
+  const { result } = conn.request(frame, "watch_ack");
+  try { return await result; }
+  catch (error) { throw new Error(`handoff to devbox ${host.name} failed: ${error instanceof Error ? error.message : String(error)}`); }
 }

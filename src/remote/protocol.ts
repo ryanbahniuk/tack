@@ -1,6 +1,6 @@
 import pkg from "../../package.json";
 
-export const REMOTE_PROTOCOL_VERSION = 4;
+export const REMOTE_PROTOCOL_VERSION = 5;
 export const TACK_VERSION: string = pkg.version;
 export interface ServerInfo { tackVersion: string; protocolVersion: number; hostName: string; tackHome: string; projects: string[] }
 

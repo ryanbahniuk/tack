@@ -4,6 +4,7 @@ import { ensureStarterConfig } from "../config/ensure";
 import { FETCH_TIMEOUT_MS, ensureSignedCommits } from "../worktree/worktree";
 import { networkGitEnvAsync } from "../worktree/git-env";
 import { serveDutyExec, type DutyExecDeps, type GhResult, type PushResult } from "./duty-exec";
+import { applyWatchSession } from "../watch/box";
 import { ensureProjectByRepo } from "./materialize";
 
 type Spawned = { status: number | null; stdout: string; stderr: string };
@@ -33,9 +34,11 @@ export function createDutyExecDeps(options: DutyExecRuntimeOptions = {}): DutyEx
   const git = async (repo: string, args: string[], network = false): Promise<Spawned> =>
     run("git", args, repo, (network ? await networkGitEnvAsync(repo) : { ...process.env, GIT_TERMINAL_PROMPT: "0" }) as NodeJS.ProcessEnv, undefined, network ? FETCH_TIMEOUT_MS : undefined);
   const lastLine = (r: Spawned) => (r.stderr || r.stdout).trim().split("\n").filter(Boolean).pop() ?? `git exited ${r.status}`;
+  const ensureProject: DutyExecDeps["ensureProject"] = project => (options.ensureProject ?? ensureProjectByRepo)(project);
   return {
+    watchSession: frame => applyWatchSession(frame, ensureProject),
     hello: async () => ({ hostName: hostname(), gh: options.ghAvailable ? options.ghAvailable() : spawnSync("gh", ["--version"], { encoding: "utf8" }).status === 0 }),
-    ensureProject: project => (options.ensureProject ?? ensureProjectByRepo)(project),
+    ensureProject,
     gh: async (repo, args, stdin): Promise<GhResult> => {
       const r = await run("gh", args, repo, await networkGitEnvAsync(repo) as NodeJS.ProcessEnv, stdin);
       return { code: r.status ?? 127, stdout: r.stdout, stderr: r.stderr };

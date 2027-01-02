@@ -1743,7 +1743,7 @@ projects support `auto` and `local`. Agent rows record `placement`, `placement_h
 `placement_reason` and `remote_worktree_path`; placement and fallback also record a
 session status event.
 
-The laptop launches `tack __agent-exec` over SSH stdio. The protocol (v4) is NDJSON, with
+The laptop launches `tack __agent-exec` over SSH stdio. The protocol (v5) is NDJSON, with
 stdout reserved for frames. Laptop frames are `hello`, `ensure_project`, `prepare`,
 `run`, `rpc_result`, `cancel` and `cleanup` (prepare also supports `scratch`, for the monitor). Box frames are `hello` (including runtime
 versions), `project`, `prepared`, `phase`, `event`, `log`, `rpc`, `finished` and
@@ -1774,13 +1774,13 @@ failure. Continuations stick to their placement when possible. Session archive a
 send best-effort box cleanup. An approximately 60-second hello health ping updates
 `remote_hosts`; dashboard badges, per-host counts and health read local state.
 
-### Duties on the box (protocol v4)
+### Duties on the box (protocol v5)
 
 `REMOTE_PROTOCOL_VERSION` is 4: the laptop and box must upgrade together, and `hello` uses
 `incompatibility()` on both channels. `tack host check` and `list` report v4. Everything below is
 opt-in; with the settings unset behavior is unchanged.
 
-Config: `hosts[0].duties: { github?, monitor? }` (both default false; rejected at load on any other
+Config: `hosts[0].duties: { github?, monitor?, watch? }` (all default false; rejected at load on any other
 entry) and `connections[].mcpServers[].host` (must name an entry in `hosts`; stdio servers only).
 
 `tack __duty-exec` is a second hidden NDJSON-over-SSH command with the agent transport's options. Laptop

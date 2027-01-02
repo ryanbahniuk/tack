@@ -209,7 +209,7 @@ remote-only placement fails. The box streams normalized events and relays coordi
 and gate checks to the laptop. `run_task` runs in the box worktree under its merged
 sandbox; the gate relay fails closed. Push before running and fetch plus CAS afterward;
 keep the local primary lock and compute diffs locally. Tests inject SSH, git and runtimes.
-Opt-in duties on the box (`hosts[0].duties`, `mcpServers[].host`), protocol v4, laptop and box upgrade together:
+Opt-in duties on the box (`hosts[0].duties`, `mcpServers[].host`), protocol v5, laptop and box upgrade together:
 - `gh` and pushes go through `src/projects/github-exec.ts` (`runGh`, `pushToPr`) to `tack __duty-exec`
   (`src/remote/duty-exec*.ts`); never call `gh` or push directly in new code. Fall back locally only when
   the box is unusable, never after a box-side failure; never force-push; re-signed pushes CAS the local ref.
@@ -218,7 +218,8 @@ Opt-in duties on the box (`hosts[0].duties`, `mcpServers[].host`), protocol v4, 
   values must never reach an argv.
 - The monitor runs remotely only with `duties.monitor` (prepare kind `scratch`, relay allowlist
   `MONITOR_RELAY_TOOLS`, enforced on box and laptop). The monitor loop, ingest and DB writes stay local.
-- Tests inject SSH, git, gh and runtimes (`test/remote-fake.ts`, `test/duty-fake.ts`).
+- `duties.watch` handoff (`src/watch/`): `handoff.ts` builds and sends `watch_session` and flips `watch_host` only after the box's ack; `box.ts` applies it in one transaction; `overlay.ts` merges the stored per-session snapshot over the box config (`loadConfigForSession` in the `__watch-*`, `__run-agent`, `__monitor` entry points). `box_change_log` triggers log only on a DB holding a `watch_snapshots` row.
+- Tests inject SSH, git, gh and runtimes (`test/remote-fake.ts`, `test/duty-fake.ts`); handoff tests run `tack __duty-exec` as a subprocess with its own `TACK_HOME`.
 `tack host add` and `tack host check` preflight the host; `tack host list` probes every configured host in parallel and records its health; `tack host serve` is optional
 and runs background duties under `duties.lock` without opening a port.
 

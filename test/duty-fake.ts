@@ -47,7 +47,7 @@ export const staticHello = (protocolVersion = REMOTE_PROTOCOL_VERSION): DutyTran
       await sent;
       if (answered) return new Promise<null>(() => {});
       answered = true;
-      return { type: "hello", protocolVersion, tackVersion: TACK_VERSION, hostName: "box", gh: true };
+      return { type: "hello", protocolVersion, tackVersion: TACK_VERSION, hostName: "box", gh: true, watch: true };
     },
     close: () => {},
   };

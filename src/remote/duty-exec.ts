@@ -4,6 +4,7 @@ import { incompatibility, REMOTE_PROTOCOL_VERSION, TACK_VERSION } from "./protoc
 type Of<T extends DutyInput["type"]> = Extract<DutyInput, { type: T }>;
 export type DutyProject = Of<"ensure_project">["project"];
 export type GhResult = { code: number; stdout: string; stderr: string };
+export type WatchAck = Omit<Extract<DutyOutput, { type: "watch_ack" }>, "type" | "id">;
 export type PushResult = Omit<Extract<DutyOutput, { type: "push_result" }>, "type" | "id">;
 
 export interface DutyExecDeps {
@@ -11,6 +12,7 @@ export interface DutyExecDeps {
   ensureProject(project: DutyProject): Promise<string>;
   gh(repoPath: string, args: string[], stdin?: string): Promise<GhResult>;
   push(repoPath: string, frame: Of<"push">): Promise<PushResult>;
+  watchSession?(frame: Of<"watch_session">): Promise<WatchAck>;
 }
 
 /** Serves duty requests concurrently; each reply carries the request's `id`. */
@@ -33,7 +35,7 @@ export async function serveDutyExec(input: AsyncIterable<Uint8Array>, write: (da
       const mismatch = incompatibility(frame);
       if (mismatch) throw new Error(mismatch);
       const info = await deps.hello();
-      emit({ type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION, ...info });
+      emit({ type: "hello", protocolVersion: REMOTE_PROTOCOL_VERSION, tackVersion: TACK_VERSION, watch: Boolean(deps.watchSession), ...info });
       hello = true;
       return;
     }
@@ -44,6 +46,9 @@ export async function serveDutyExec(input: AsyncIterable<Uint8Array>, write: (da
       emit({ type: "project", id: frame.id, repoPath });
     } else if (frame.type === "gh") {
       emit({ type: "gh_result", id: frame.id, ...await deps.gh(repoFor(frame.project), frame.args, frame.stdin) });
+    } else if (frame.type === "watch_session") {
+      if (!deps.watchSession) throw new Error("this devbox does not accept watch_session");
+      emit({ type: "watch_ack", id: frame.id, ...await deps.watchSession(frame) });
     } else if (frame.type === "push") {
       emit({ type: "push_result", id: frame.id, ...await deps.push(repoFor(frame.project), frame) });
     }

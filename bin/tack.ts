@@ -35,6 +35,7 @@ import { basename, join, resolve } from "node:path";
 import { CONFIG_PATH, SERVE_LOG, collapseHome, expandHome } from "../src/paths";
 import { ensureConfigExists, ensureStarterConfig } from "../src/config/ensure";
 import { ConfigError, loadConfig, modelForRole, modelForPersona, resolvePersona, resolveModel, roleModelKeys } from "../src/config/load";
+import { loadConfigForSession } from "../src/watch/overlay";
 import { formatConfigFile } from "../src/config/format";
 import { currentConfigVersion } from "../src/process/version";
 import {
@@ -2555,7 +2556,7 @@ if (hidden === "__agent-exec") {
   process.exit(0);
 } else if (hidden === "__run-agent") {
   const [, , , agentId] = process.argv;
-  const config = await loadConfig();
+  const config = await loadConfigForSession(getAgent(agentId!)?.session_id);
   await runAgentToCompletion(agentId!, config, { resume: process.argv[4] === "--resume", preflight: decodePreflight(process.env.TACK_RUNNER_PREFLIGHT) });
 } else if (hidden === "__run-supervisor") {
   const [, , , sessionId, mode] = process.argv;
@@ -2563,17 +2564,17 @@ if (hidden === "__agent-exec") {
   await runSupervisorToCompletion(sessionId!, mode === "resume" ? "resume" : "fresh", config);
 } else if (hidden === "__monitor") {
   const [, , , sessionId] = process.argv;
-  await runMonitor(sessionId!, await loadConfig());
+  await runMonitor(sessionId!, await loadConfigForSession(sessionId));
   process.exit(0);
 } else if (hidden === "__watch-jira") {
   const [, , , sessionId] = process.argv;
-  await runJiraWatcher(sessionId!, await loadConfig());
+  await runJiraWatcher(sessionId!, await loadConfigForSession(sessionId));
   process.exit(0);
 } else if (hidden === "__watch-prs") {
   // The session's detached PR watcher (spawned by `spawnPrWatcher`): polls open PRs,
   // spawns fix agents, pushes + replies. Exits on its own when nothing is left to watch.
   const [, , , sessionId] = process.argv;
-  const config = await loadConfig();
+  const config = await loadConfigForSession(sessionId);
   await runPrWatcher(sessionId!, config);
   process.exit(0);
 } else if (hidden === "__projection-run") {

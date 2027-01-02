@@ -60,6 +60,7 @@ import {
   type PrMergeable,
   type SessionPrRow,
   type SessionRow,
+  watchHandoffInFlight,
 } from "../db";
 import { readArtifact, writeContinuationPrompt, writePrFeedbackArtifact, writePrDescription, readPrDescription, clearPrDescription, writeSessionPrBody } from "../artifacts/store";
 import { prepareAgent } from "../agent/execute";
@@ -787,6 +788,9 @@ async function startPrFixRun(
   agent: AgentRow; items: number; continued: string | null; lineage: PrFixLineage; requeued: boolean;
   fallbackReason?: string; reuseFallbackReason?: string; reopenedExisting: number;
 }> {
+  const handingOff = () => watchHandoffInFlight(session.id) ? new Error("This session is being handed off to the devbox; try again once it finishes.") : null;
+  const blocked = handingOff();
+  if (blocked) throw blocked;
   if (prFixBusy(pr.id)) throw new Error("A PR fix is already running or awaiting post-fix.");
   const model = opts.model ?? modelForPersona(config, fixerPersona(config));
   const forceFresh = opts.forceFresh ?? false;
@@ -799,6 +803,8 @@ async function startPrFixRun(
     if (current?.state === "merged" || current?.state === "closed") {
       throw new Error(`PR #${current.number} is ${current.state}; nothing to fix.`);
     }
+    const inFlight = handingOff();
+    if (inFlight) throw inFlight;
     if (prFixBusy(pr.id)) throw new Error("A PR fix is already running or awaiting post-fix.");
     for (const item of opts.fresh ?? []) {
       insertPrFeedback({
