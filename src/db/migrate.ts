@@ -699,6 +699,34 @@ const migrations: Migration[] = [
     DROP TABLE IF EXISTS mirror_sessions;
   ` },
   { version: 54, name: "fixer_persona", sql: `UPDATE agents SET persona = 'fixer' WHERE fix_target_pr_id IS NOT NULL AND workspace_type IS NULL` },
+  { version: 55, name: "watch_ownership", sql: "", addColumns: [
+    { table: "session_prs", column: "watch_host", type: "TEXT" },
+    { table: "session_jira_tickets", column: "watch_host", type: "TEXT" },
+    { table: "agents", column: "origin_host", type: "TEXT" },
+    { table: "session_events", column: "origin_host", type: "TEXT" },
+    { table: "session_events", column: "origin_id", type: "INTEGER" },
+  ], postSql: `
+    CREATE INDEX IF NOT EXISTS agents_origin_host ON agents(origin_host);
+    CREATE UNIQUE INDEX IF NOT EXISTS session_events_origin ON session_events(origin_host, origin_id)
+      WHERE origin_host IS NOT NULL AND origin_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS remote_watch_cursors (
+      host TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, host_epoch TEXT, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS watch_snapshots (
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+      watch_epoch INTEGER NOT NULL, snapshot_hash TEXT NOT NULL, snapshot_ref TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS box_change_log (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, op TEXT NOT NULL, at TEXT NOT NULL
+    );
+  `, run: (db) => {
+    for (const table of ["session_prs", "pr_feedback", "pr_fix_runs", "pr_dependencies", "agents", "session_jira_tickets", "run_flags", "session_events", "operational_runs"]) {
+      for (const [operation, row] of [["INSERT", "NEW"], ["UPDATE", "NEW"], ["DELETE", "OLD"]] as const) {
+        db.exec(`CREATE TRIGGER IF NOT EXISTS box_change_${table}_${operation.toLowerCase()} AFTER ${operation} ON ${table}
+          BEGIN INSERT INTO box_change_log (tbl, pk, op, at) VALUES ('${table}', ${row}.id, '${operation.toLowerCase()}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END`);
+      }
+    }
+  } },
 ];
 
 /** Applies any pending migrations in a single transaction. */

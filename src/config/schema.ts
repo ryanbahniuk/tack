@@ -84,7 +84,7 @@ export const HostSchema = z.strictObject({
   /** Sandbox paths on the agent host. */
   sandbox: AgentSandboxSchema.optional(),
   /** Background duties that run their outside work on this box. Only `hosts[0]` is honored. */
-  duties: z.strictObject({ github: z.boolean().default(false), monitor: z.boolean().default(false) }).optional(),
+  duties: z.strictObject({ github: z.boolean().default(false), monitor: z.boolean().default(false), watch: z.boolean().default(false) }).optional(),
 });
 export type HostConfig = z.infer<typeof HostSchema>;
 

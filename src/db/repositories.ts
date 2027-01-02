@@ -854,6 +854,21 @@ export function addSharedContext(input: {
   return latestSharedContext(input.sessionId)!;
 }
 
+export function insertSharedContextVersion(input: {
+  sessionId: string;
+  version: number;
+  bodyRef: string;
+  authoredBy: string;
+  createdAt: string;
+}): void {
+  getDb().prepare(
+    `INSERT INTO shared_context (session_id, version, body_ref, authored_by, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(session_id, version) DO UPDATE SET body_ref = excluded.body_ref,
+       authored_by = excluded.authored_by, created_at = excluded.created_at`,
+  ).run(input.sessionId, input.version, input.bodyRef, input.authoredBy, input.createdAt);
+}
+
 export function latestSharedContext(sessionId: string): SharedContextRow | null {
   return (
     (getDb()
